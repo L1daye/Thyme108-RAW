@@ -89,25 +89,49 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     var rulerKind by remember { mutableStateOf<String?>(null) }
     var hint by remember { mutableStateOf("") }
 
+    // Snapshot work stays OFF the main thread. The compact UI fingerprint ignores diagnostic
+    // counters (previewFrames / analyzerMs / histSeq / levelGx/y/z ...), so state changes only
+    // when a field the UI actually renders changes — no more 80 ms full-screen recomposition.
     LaunchedEffect(activity) {
+        var lastFingerprint = state.uiFingerprint()
         while (isActive) {
-            state = CameraState.fromSnapshotJson(activity.pollSnapshotJson())
-            delay(80L)
+            val next = withContext(Dispatchers.Default) {
+                CameraState.fromSnapshotJson(activity.pollSnapshotJson())
+            }
+            val fp = next.uiFingerprint()
+            if (fp != lastFingerprint) {
+                lastFingerprint = fp
+                state = next
+            }
+            delay(if (isCaptureActive(next)) 120L else 500L)
         }
     }
-    LaunchedEffect(activity) {
+    // Histogram: one decode only when its sequence changes, off-main and only while the screen
+    // is visible. The old 220 ms unconditional decode reallocated a 96x40 bitmap every tick.
+    LaunchedEffect(activity, settingsOpen) {
+        if (settingsOpen) return@LaunchedEffect
+        var lastSeq = state.histSeq.toInt()
         while (isActive) {
-            hist = withContext(Dispatchers.Default) { decodeHistogramImage(activity.histogramJson()) }
-            rawStatsJson = activity.rawStatsJson()
-            delay(220L)
+            val seq = withContext(Dispatchers.Default) { activity.histogramSeq() }
+            if (seq != lastSeq) {
+                val img = withContext(Dispatchers.Default) { decodeHistogramImage(activity.histogramJson()) }
+                hist = img
+                lastSeq = seq
+            }
+            delay(200L)
         }
     }
-    LaunchedEffect(activity) {
-        while (isActive) {
-            val b = withContext(Dispatchers.Default) { activity.thumbnailBitmap() }
-            if (b != null) thumbnail = b.asImageBitmap()
-            delay(1000L)
-        }
+    // Thumbnail only changes on a new saved capture (sequence/media id); never re-decode every s.
+    LaunchedEffect(activity, state.captureSavedSeq, state.latestMediaId) {
+        val b = withContext(Dispatchers.Default) { activity.thumbnailBitmap() }
+        if (b != null) thumbnail = b.asImageBitmap()
+    }
+    // Raw stats is a pull-on-new-seq payload, not a 220 ms hot loop.
+    LaunchedEffect(state.rawStatsSeq) {
+        if (state.rawStatsSeq > 0) rawStatsJson = withContext(Dispatchers.Default) { activity.rawStatsJson() }
+    }
+    LaunchedEffect(state.peaking, state.zebra, state.falseColorEnabled) {
+        activity.invalidateAnalysisOverlay()
     }
 
     // Splash plate avoidance: only overlays that really cover the bottom Thyme wordmark.
@@ -159,7 +183,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     hideRawStackMarker = rawMenuOpen,
                     onTapFocus = { nx, ny -> activity.focus(nx * 430f, 48f + ny * 573.333f) },
                 )
-                LevelOverlay(state, unit, onHaptic = { activity.hapticDial(0) })
+                LevelOverlay(state, unit, onHaptic = { activity.hapticDial(0) }, activity = activity)
                 HistogramCard(
                     state, hist, unit, state.rotation,
                     onClick = { activity.histNext() },

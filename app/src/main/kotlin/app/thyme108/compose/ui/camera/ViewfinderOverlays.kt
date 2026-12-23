@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,7 +73,9 @@ import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.max
 import kotlin.math.sqrt
 import org.json.JSONArray
@@ -114,23 +117,14 @@ fun ViewfinderOverlays(
         if (focusEpoch == 0) return@LaunchedEffect
         focusLocked = false
         focusVisible = true
-        // Wait for this tap's AF trigger to go pending -> settle/lock (max 1.2s), then let
-        // the matrix linger 1000ms (inside the required 0.9-1.1s window) and fade out.
-        val startedAt = System.nanoTime()
-        var sawPending = false
-        while (isActive) {
-            val cur = latestState
-            if (cur.afPending) sawPending = true
-            if (sawPending && !cur.afPending) {
-                focusLocked = cur.afState == 2 || cur.afState == 4
-                break
-            }
-            if ((System.nanoTime() - startedAt) / 1_000_000L > 1200L) {
-                focusLocked = cur.afState == 2 || cur.afState == 4
-                break
-            }
-            delay(16L)
+        // Event-driven wait: no 16 ms polling loop while idle. snapshotFlow suspends until
+        // afPending actually flips; the 1.2 s timeout only bounds an in-flight AF wait.
+        withTimeoutOrNull(1200L) {
+            snapshotFlow { latestState.afPending }.first { it }
+            snapshotFlow { latestState.afPending }.first { !it }
         }
+        val cur = latestState
+        focusLocked = cur.afState == 2 || cur.afState == 4
         delay(1000L)
         focusVisible = false
     }
@@ -414,13 +408,16 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
         label = "captureLinearProgress",
     )
     val u = unit.value
+    val rot = rememberShortestRotation(state.rotation)
     val deg = ((state.rotation % 360) + 360) % 360
-    val dx: Float; val dy: Float; val angle: Float
+    val dx: Float; val dy: Float
     when (deg) {
-        90 -> { dx = -145.333f; dy = 0f; angle = -90f }
-        180 -> { dx = 0f; dy = -145.333f; angle = 180f }
-        270 -> { dx = 145.333f; dy = 0f; angle = 90f }
-        else -> { dx = 0f; dy = 145.333f; angle = 0f }
+        // v0.5.2: user-view TOP safe seat (opposite of the old bottom seat), below the
+        // top-right WAVEFORM / RAW: DNG stack and never over the top bar.
+        90 -> { dx = 145.333f; dy = 0f }
+        180 -> { dx = 0f; dy = 145.333f }
+        270 -> { dx = -145.333f; dy = 0f }
+        else -> { dx = 0f; dy = -145.333f }
     }
     val shape = RoundedCornerShape((16f * u).dp)
     Box(Modifier.fillMaxSize()) {
@@ -428,7 +425,7 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
             visible = visible && !stackDuplicate,
             modifier = Modifier.align(Alignment.Center)
                 .offset(x = (dx * u).dp, y = (dy * u).dp)
-                .graphicsLayer { rotationZ = angle },
+                .graphicsLayer { rotationZ = rot },
             enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) +
                 slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 5 },
             exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) +
@@ -535,10 +532,17 @@ private fun fmtRawPct(v: Double): String {
 
 private data class RawStatsSeat(val x: Float, val y: Float)
 
-/** Top-left seat inside the 430 x 573.333 viewfinder; sideways seats are inset to stay unclipped. */
+/**
+ * v0.5.2: the card sits in the USER-VIEW bottom-left corner in all four orientations.
+ * These are layout top-lefts before the centre-pivot counter-rotation (layouts are 192 x
+ * 96 design px after the v0.5.2 compact padding). The values are the rotated equivalents of the portrait corner (6, 474):
+ * 90 -> (-37, 49), 180 -> (232, 6), 270 -> (275, 418). All bounds stay inside 430 x 573.333.
+ */
 private fun rawStatsSeat(rotation: Int): RawStatsSeat = when (((rotation % 360) + 360) % 360) {
-    90, 270 -> RawStatsSeat(6f, 46f)
-    else -> RawStatsSeat(6f, 7f)
+    90 -> RawStatsSeat(-37f, 49f)
+    180 -> RawStatsSeat(232f, 6f)
+    270 -> RawStatsSeat(275f, 418f)
+    else -> RawStatsSeat(6f, 474f)
 }
 
 /** 176x42 histogram canvas: gray sqrt-scaled Luma bars plus red/green/blue channel curves. */
@@ -588,9 +592,9 @@ private fun RawStatsChart(data: RawStatsData, unit: Dp) {
 /**
  * Post-capture true-RAW statistics card.  Values come only from the real native JSON
  * (64-bin R/G/B/Luma); the card is sequence-bound: a click or its 6.5 s lifetime closes
- * only the current rawStatsSeq, and the next new capture re-arms it.  The whole card
- * counter-rotates for 0/90/180/270 and its sideways seats stay clear of the top-right
- * histogram and the centre electronic level.
+ * only the current rawStatsSeq, and the next new capture re-arms it.  v0.5.2 moves the whole
+ * card to the user-view bottom-left corner with four-way counter-rotation; compact vertical
+ * metrics keep it clear of the bottom parameter bar and the electronic-level readout.
  */
 @Composable
 fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: Int) {
@@ -631,8 +635,8 @@ fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: 
                     .semantics {
                         contentDescription = "真 RAW 统计：过曝 ${fmtRawPct(data.clippedPct)}%，零值 ${data.zeros}，最大连续零 ${data.maxRun}；轻点收起"
                     }
-                    .padding(horizontal = (8f * u).dp, vertical = (7f * u).dp),
-                verticalArrangement = Arrangement.spacedBy((4f * u).dp),
+                    .padding(horizontal = (8f * u).dp, vertical = (4f * u).dp),
+                verticalArrangement = Arrangement.spacedBy((2f * u).dp),
             ) {
                 Row(
                     Modifier.fillMaxWidth(),

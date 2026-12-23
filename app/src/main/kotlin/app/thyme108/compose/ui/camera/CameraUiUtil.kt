@@ -14,6 +14,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 
 /** v0.9.36 layout is authored at a 430 px-wide design viewport. All geometry is a multiple of u. */
@@ -37,7 +38,9 @@ fun rememberShortestRotation(rotation: Int): Float {
         while (d < -180f) d += 360f
         target += d
     }
-    val a by animateFloatAsState(targetValue = target, animationSpec = ThymeSlowSpatialSpring, label = "cameraRotation")
+    // Critically damped, still driven by the global motionStyle/motionSpeed factory: a
+    // shortest-path 90/180/270° rotation must not overshoot its target.
+    val a by animateFloatAsState(targetValue = target, animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(), label = "cameraRotation")
     return a
 }
 

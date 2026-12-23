@@ -200,6 +200,8 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val lookError: String get() = json.optString("lookError", "")
     val quickReviewOpen: Boolean get() = json.optBoolean("quickReviewOpen", false)
     val captureRecordCount: Int get() = json.optInt("captureRecordCount", 0)
+    val captureSavedSeq: Long get() = json.optLong("captureSavedSeq", 0L)
+    val latestMediaId: Long get() = json.optLong("latestMediaId", 0L)
     val safCubeSeq: Int get() = json.optInt("safCubeSeq", 0)
     val safCubeResult: String get() = json.optString("safCubeResult", "")
     val safCubeState: String get() = json.optString("safCubeState", "")
@@ -231,6 +233,35 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val whiteBalance: WhiteBalanceState get() = WhiteBalanceState(wbIndex, wbAuto, wbMode, wbTempK, wbTint, awbLocked)
     val histogram: HistogramState get() = HistogramState(histMode, histSeq.toLong(), histMs, waveformMode == "on")
     val level: LevelState get() = LevelState(levelEnabled, levelStyle, levelTopdownEnabled, levelReady, levelGx, levelGy, levelGz)
+
+    /**
+     * Cheap equality key for the UI-visible state only. High-frequency diagnostics / counters
+     * (previewFrames, analyzerMs, histSeq, levelGx/y/z, resultGain*) are intentionally absent:
+     * they must not drive full-screen recomposition. LevelOverlay reads live level samples
+     * through its own local state instead.
+     */
+    fun uiFingerprint(): Int = listOf<Any?>(
+        versionName, aeLockAvailable, aeLocked, aebActive, aebArmed, aebCount, aebEtaSec,
+        aebIndex, aebStepEv, aebStepTenths, autoQuickReview, awbLockAvailable, awbLocked,
+        b2Active, backlightOffCapture, burstActive, burstCount, burstIntervalSec, busy,
+        captureCallActive, captureSavedSeq, latestMediaId, countdown, countdownRemaining,
+        countdownRunning, cropAspect, dngLookMetadataEnabled, dngLosslessEnabled, ettrEnabled,
+        evUnits, ettrAppliedEv, exifArtistEnabled, exifArtistText, exifCopyrightEnabled, exifCopyrightText,
+        exifGpsEnabled, fDiopter, falseColorEnabled, flashMode, focusAuto, focusBracket.toString(),
+        afPending, afState, manualIso, manualShutterNs,
+        focusD, focusPeakingMode, grayFrames, grayFramesDone, grayFramesTarget, grayProbePending,
+        grayZonePct, grid, gyroWarn, handshakeWarningEnabled, hapticGear, histMode,
+        independentAeEnabled, independentAeNx, independentAeNy, isoIndex, isoManual, keepState,
+        levelEnabled, levelReady, levelStyle, levelTopdownEnabled, lookCubeName, lookCubeSize,
+        loupeEnabled, lowTempChargeLimit, lscEnabled, maxRegionsAe, metering, minShutter,
+        motionSpeed, motionStyle, peaking, peakingColor, peakingSensitivity, presetC1Name,
+        presetC1Saved, presetC2Name, presetC2Saved, presetC3Name, presetC3Saved, previewLook,
+        rawComputeActive, rawComputeLabel, rawComputeMode, rawComputePhase, rawComputeStackFrames,
+        rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, splashSpeedTier, status,
+        tripodStabilityTrigger, tripodWaitElapsedMs, tripodWaitTimeoutMs, tripodWaitingStable,
+        volumeShutter, waveformMode, wbAuto, wbIndex, wbMode, wbTempK, wbTint, zebra,
+        zebraThreshold,
+    ).hashCode()
 
     companion object {
         @JvmStatic

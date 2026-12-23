@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -193,6 +194,20 @@ fun ParamRuler(
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLow
     val pillColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .90f)
     val textMeasurer = rememberTextMeasurer()
+    // Static tick labels are measured once per (kind, size), never inside Canvas on every frame.
+    val staticLabelLayouts: Map<Int, TextLayoutResult> = remember(textMeasurer, kind, u) {
+        val style = TextStyle(
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Bold,
+            fontSize = (11f * u).sp,
+        ).tabularNums()
+        (0..lastIndex).mapNotNull { i ->
+            if (!rulerIsMajor(kind, i)) return@mapNotNull null
+            val text = rulerLabel(kind, i)
+            if (text.isEmpty()) null else i to textMeasurer.measure(text, style)
+        }.toMap()
+    }
+    val dynamicTextLayouts = remember(textMeasurer, u) { HashMap<String, TextLayoutResult>() }
     val latestState = rememberUpdatedState(state)
     val pointerGlow by animateFloatAsState(if (dragging) 1f else 0f, animationSpec = ThymeSlowEffectsSpring, label = "rulerPointerGlow")
 
@@ -282,16 +297,7 @@ fun ParamRuler(
             val labelCandidates = ArrayList<Triple<Int, androidx.compose.ui.text.TextLayoutResult, Float>>()
             for (i in minIndex..maxIndex) {
                 if (!rulerIsMajor(kind, i)) continue
-                val text = rulerLabel(kind, i)
-                if (text.isEmpty()) continue
-                val layout = textMeasurer.measure(
-                    text,
-                    style = TextStyle(
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = (11f * u).sp,
-                    ).tabularNums(),
-                )
+                val layout = staticLabelLayouts[i] ?: continue
                 labelCandidates.add(Triple(i, layout, xOf(i)))
             }
             labelCandidates.sortBy { kotlin.math.abs(it.third - center) }
@@ -312,7 +318,7 @@ fun ParamRuler(
                 val live = state.focusD
                 if (state.focusAuto && !(live > 0f)) {
                     val msg = "AUTO · 等待实时对焦距离"
-                    val lay = textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp))
+                    val lay = dynamicTextLayouts.getOrPut(msg) { textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp)) }
                     drawText(lay, color = onSurface.copy(alpha = .78f), topLeft = Offset(center - lay.size.width / 2f, 67f * s - lay.size.height / 2f))
                 } else {
                     val fd = if (state.focusAuto) live else RULER_FOCUS_DIOPTERS[pos.roundToInt().coerceIn(0, lastIndex)]
@@ -331,7 +337,7 @@ fun ParamRuler(
                     }
                     drawPath(p, Color(0xFFF5BE00))
                     val msg = "景深 ${dofDistanceLabel(dof.nearM)} – ${dofDistanceLabel(dof.farM)} · 超焦距 ${dofDistanceLabel(dof.hyperfocalM)} · 估 CoC0.0083mm"
-                    val lay = textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp))
+                    val lay = dynamicTextLayouts.getOrPut(msg) { textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp)) }
                     val padX = 8f * s; val padY = 2.5f * s
                     drawRoundRect(pillColor, Offset(center - lay.size.width / 2f - padX, 66f * s - lay.size.height / 2f - padY), Size(lay.size.width + 2 * padX, lay.size.height + 2 * padY), CornerRadius(lay.size.height / 2f + padY))
                     drawRoundRect(onSurface.copy(alpha = .18f), Offset(center - lay.size.width / 2f - padX, 66f * s - lay.size.height / 2f - padY), Size(lay.size.width + 2 * padX, lay.size.height + 2 * padY), CornerRadius(lay.size.height / 2f + padY), style = Stroke(1f * s))

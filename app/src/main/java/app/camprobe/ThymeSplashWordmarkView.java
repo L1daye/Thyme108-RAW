@@ -37,6 +37,8 @@ public final class ThymeSplashWordmarkView extends View {
 
     private static final String WORD = "Thyme";
     private static final int TEXT_COLOR = 0xFFF5F5F7;
+    private static final float GLOW_RADIUS_DP = 6f;
+    private static final int GLOW_COLOR = 0x66F5F5F7;
     private static final float TEXT_SIZE_SP = 42f;
     private static final float LETTER_SPACING_EM = 0.06f;
     private static final float REFERENCE_TEXT_PX = 115.5f;
@@ -194,8 +196,9 @@ public final class ThymeSplashWordmarkView extends View {
         super(context);
         setWillNotDraw(false);
         float density = getResources().getDisplayMetrics().density;
-        padX = Math.round(OVERFLOW_X_DP * density);
-        padY = Math.round(OVERFLOW_Y_DP * density);
+        int glowPad = (int) Math.ceil(GLOW_RADIUS_DP * density);
+        padX = Math.round(OVERFLOW_X_DP * density) + glowPad;
+        padY = Math.round(OVERFLOW_Y_DP * density) + glowPad;
         textSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, TEXT_SIZE_SP,
                 getResources().getDisplayMetrics());
 
@@ -205,6 +208,8 @@ public final class ThymeSplashWordmarkView extends View {
         textPaint.setColor(TEXT_COLOR);
         textPaint.setLetterSpacing(LETTER_SPACING_EM);
         textPaint.setTextAlign(Paint.Align.LEFT);
+        // Restrained same-family white micro-glow. Padding above reserves its full radius.
+        textPaint.setShadowLayer(GLOW_RADIUS_DP * density, 0f, 0f, GLOW_COLOR);
 
         maskLayerPaint = new Paint();
         maskLayerPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));

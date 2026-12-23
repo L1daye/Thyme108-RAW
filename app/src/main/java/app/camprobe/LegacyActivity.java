@@ -290,6 +290,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private volatile String histBase64 = "";
     private volatile int histSeq = 0;
     private volatile float histBuildMs = 0f;
+    private long lastHistBuildAtMs = 0L;
     private final int[] histOut = new int[96 * 40];
     private final int[] histBinsR = new int[64], histBinsG = new int[64], histBinsB = new int[64];
     private final int[] wfR = new int[256 * 96], wfG = new int[256 * 96], wfB = new int[256 * 96];
@@ -3274,9 +3275,19 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         });
     }
 
+    private static final float[] SRGB_LINEAR_LUT = buildSrgbLinearLut();
+    private static float[] buildSrgbLinearLut() {
+        float[] lut = new float[1024];
+        for (int i = 0; i < lut.length; i++) {
+            float v = i / (4f * 255f);
+            lut[i] = v <= 0.04045f ? v / 12.92f : (float) Math.pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+        return lut;
+    }
     private static float srgbLinear(float y) {
-        float v = Math.max(0f, Math.min(1f, y / 255f));
-        return v <= 0.04045f ? v / 12.92f : (float) Math.pow((v + 0.055f) / 1.055f, 2.4f);
+        int i = Math.round(y * 4f);
+        if (i < 0) i = 0; else if (i > 1023) i = 1023;
+        return SRGB_LINEAR_LUT[i];
     }
 
     static String normalizeFocusPeakingMode(String value) {
@@ -3997,8 +4008,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                         float invN = 1f / Math.max(1, dst.length);
                         lookProbeMeanR = pr * invN; lookProbeMeanG = pg * invN; lookProbeMeanB = pb * invN; lookProbeMeanLuma = (float) (pl * invN);
                         lookProbeSeq++;
-                        // Quarter-code p99.x statistics also stay available while controls are OFF for A/B calibration.
-                        computeExposureStats(dst);
+                        // Quarter-code p99.x statistics are only consumed by the min-shutter / ETTR
+                        // controller. The old unconditional 110,592-pixel Math.pow pass burned
+                        // ~30% CPU every 85 ms while both controls were OFF — gate it explicitly.
+                        if (ettrEnabled || !ThymeSettings.MIN_SHUTTER_OFF.equals(minShutter)) computeExposureStats(dst);
                         postExposureTick(got != null);
                         if (fullManual) updateMeterFromLuma(dst);
                         if (grayProbePending) finishGrayProbe(grayProbeNx, grayProbeNy);
@@ -4086,7 +4099,13 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                         edgeCount, zebraCount, analyzerLastProcessedMode, zebraThreshold, zY, peakingColor, peakingSensitivity));
                             }
                         }
-                        try { buildHistogramFrame(sharedPreviewPixels, dst); } catch (Throwable th) { ThymeLogger.w(TAG, "HIST_FAIL " + th); }
+                        // Histogram rebuild is a UI-visible refresh only; polling it at every 85 ms
+                        // sampling tick wasted ~5% CPU on identical bins. 180 ms (5.5 Hz) is ample.
+                        long histNow = SystemClock.uptimeMillis();
+                        if (histNow - lastHistBuildAtMs >= 180L) {
+                            lastHistBuildAtMs = histNow;
+                            try { buildHistogramFrame(sharedPreviewPixels, dst); } catch (Throwable th) { ThymeLogger.w(TAG, "HIST_FAIL " + th); }
+                        }
                         logMonitorMetricsIfDue();
                         if (mfLoupeEnabled && mfLoupeRequested) {
                             try {
@@ -4123,9 +4142,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         double sumLin = 0.0;
         for (int i = 0; i < lum.length; i++) {
             float y = lum[i];
-            int bin = Math.max(0, Math.min(1023, Math.round(y * 4f)));
+            int bin = Math.round(y * 4f);
+            if (bin < 0) bin = 0; else if (bin > 1023) bin = 1023;
             ettrHist[bin]++;
-            sumLin += srgbLinear(y);
+            sumLin += SRGB_LINEAR_LUT[bin];
         }
         int total = lum.length;
         ettrP995 = (float) histPercentile(ettrHist, total, 0.995);

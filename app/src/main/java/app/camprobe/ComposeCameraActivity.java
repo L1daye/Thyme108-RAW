@@ -99,6 +99,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private static final float SPLASH_PLATE_EXTRA_PX = 8f;
     private static final float SPLASH_PLATE_TRACKING = 0.14f;
     private static final int SPLASH_PLATE_COLOR = 0xFFF5F5F7;
+    private static final float SPLASH_PLATE_GLOW_RADIUS_DP = 6f;
+    private static final float SPLASH_PLATE_GLOW_PAD_DP = 8f;
+    private static final int SPLASH_PLATE_GLOW_COLOR = 0x66F5F5F7;
     private static final long SPLASH_OVERLAY_POLL_MS = 72L;
 
     private FrameLayout splashBackdropLayer, splashWordmarkLayer;
@@ -178,6 +181,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private volatile boolean levelRegistered = false;
     private volatile boolean levelReady = false;
     private volatile float levelGx = 0f, levelGy = 0f, levelGz = 0f;
+    private volatile long captureSavedSeq = 0L;
+    private volatile long latestMediaId = 0L;
     private android.hardware.SensorManager levelSensorManager;
     private android.hardware.Sensor levelRotationSensor;
     private android.hardware.Sensor levelFallbackSensor;
@@ -217,6 +222,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         try { if (levelSensorManager != null && levelRegistered) levelSensorManager.unregisterListener(levelListener); } catch (Throwable ignored) {}
         levelRegistered = false; levelReady = false;
     }
+    public float levelGxLive() { return levelGx; }
+    public float levelGyLive() { return levelGy; }
+    public float levelGzLive() { return levelGz; }
+    public boolean levelReadyLive() { return levelReady; }
 
     @Override public Lifecycle getLifecycle() { return lifecycleRegistry; }
     @Override public SavedStateRegistry getSavedStateRegistry() { return savedStateRegistryController.getSavedStateRegistry(); }
@@ -356,7 +365,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         splashPlate.setLetterSpacing(SPLASH_PLATE_TRACKING);
         splashPlate.setIncludeFontPadding(false);
         splashPlate.setTextColor(SPLASH_PLATE_COLOR);
-        splashPlate.setPadding(0, 0, 0, 0);
+        splashPlate.setShadowLayer(splashDp(SPLASH_PLATE_GLOW_RADIUS_DP), 0f, 0f, SPLASH_PLATE_GLOW_COLOR);
+        int splashPlateGlowPad = splashDp(SPLASH_PLATE_GLOW_PAD_DP);
+        splashPlate.setPadding(splashPlateGlowPad, splashPlateGlowPad, splashPlateGlowPad, splashPlateGlowPad);
         splashPlate.setSingleLine(true);
         splashPlate.setGravity(Gravity.CENTER);
         splashPlate.setAlpha(0f);
@@ -1081,7 +1092,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         if (lifecycleRegistry.getCurrentState() != Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.RESUMED);
         startLevelSensorIfEnabled();
         if (splashWordmarkLayer != null && composeFirstFrameReady) startSplashOverlayPoll();
-        getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, 800L);
+        scheduleBridgeProofIfEnabled();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -1089,8 +1100,24 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         if (hasFocus) applyImmersiveFullscreen();
     }
 
+    private static final long BRIDGE_PROOF_INTERVAL_MS = 1000L;
+    private static final String BRIDGE_PROOF_FLAG_FILE = "phase2_debug_enabled.txt";
     private int bridgeProofCount = 0;
+    private boolean bridgeProofScheduled = false;
+    private boolean bridgeProofEnabled() {
+        try { java.io.File d = getExternalFilesDir(null); return d != null && new java.io.File(d, BRIDGE_PROOF_FLAG_FILE).isFile(); }
+        catch (Throwable ignored) { return false; }
+    }
+    private void scheduleBridgeProofIfEnabled() {
+        if (bridgeProofScheduled || !bridgeProofEnabled()) return;
+        bridgeProofScheduled = true;
+        bridgeProofCount = 0;
+        getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, 800L);
+    }
     private void writeBridgeProof() {
+        // Default OFF: no periodic two-file JSON writes and no BRIDGE_POLL_OK logcat line unless
+        // the explicit external debug flag file exists (test instrumentation only).
+        if (!bridgeProofEnabled()) { bridgeProofScheduled = false; return; }
         try {
             String json = pollSnapshotJson();
             JSONObject o = new JSONObject(json);
@@ -1101,7 +1128,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             Log.i(TAG, "BRIDGE_POLL_OK fields=" + o.length() + " bytes=" + json.length() + " previewFrames=" + o.optInt("previewFrames") + " actualIso=" + o.optInt("actualIso") + " actualExpNs=" + o.optLong("actualExpNs"));
         } catch (Throwable t) { Log.e(TAG, "BRIDGE_POLL_FAIL " + t, t); }
         pollDebugCommand();
-        if (bridgeProofCount < 1000000) { bridgeProofCount++; getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, 1000L); }
+        if (bridgeProofCount < 1000000) { bridgeProofCount++; getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, BRIDGE_PROOF_INTERVAL_MS); }
+        else bridgeProofScheduled = false;
     }
 
     // Phase 2 debug-build verification channel: a command file in the app's own external files dir.
@@ -1122,6 +1150,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             else if ("meter".equals(p[0])) { meter(); res = "meter"; }
             else if ("shutter".equals(p[0])) { shutter(); res = "shutter"; }
             else if ("thumbnail".equals(p[0])) { thumbnail(); res = "thumbnail"; }
+            else if ("rotate".equals(p[0]) && p.length >= 2) { int d = Math.floorMod(Integer.parseInt(p[1]), 360); field("deviceRotation").setInt(this, d); call("applyOverlayOrientation", d); res = "rotate " + d; }
             else if ("setting".equals(p[0]) && p.length >= 3) { setting(p[1], p[2]); res = "setting " + p[1] + "=" + p[2]; }
             else if ("rawCompute".equals(p[0]) && p.length >= 3) { rawComputeConfig(p[1], Integer.parseInt(p[2])); res = "rawCompute " + p[1] + "/" + p[2]; }
             Log.i(TAG, "DEBUG_CMD " + res);
@@ -1245,6 +1274,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private final class AnalysisOverlayView extends View {
         private final Paint paint = new Paint();
         private Field bitmapField;
+        private int lastOverlaySeq = -1;
         AnalysisOverlayView(android.content.Context c) {
             super(c); setClickable(false); setFocusable(false);
             try { bitmapField = Class.forName("app.camprobe.LegacyActivity$Overlay").getDeclaredField("analysisBitmap"); bitmapField.setAccessible(true); } catch (Throwable t) { bitmapField = null; }
@@ -1253,14 +1283,18 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             try {
                 Object ov = getVal("overlay");
                 Bitmap bm = bitmapField == null || ov == null ? null : (Bitmap) bitmapField.get(ov);
-                if (bm != null && !bm.isRecycled() && (getBool("peakingEnabled") || getBool("zebraEnabled") || getBool("falseColorEnabled"))) {
+                boolean any = getBool("peakingEnabled") || getBool("zebraEnabled") || getBool("falseColorEnabled");
+                int seq = getInt("overlayPublishSeq");
+                if (bm != null && !bm.isRecycled() && any && seq != lastOverlaySeq) {
                     float s = getWidth() / 1080f;
                     c.drawBitmap(bm, null, new android.graphics.RectF(0f, 120f * s, getWidth(), 1560f * s), paint);
+                    lastOverlaySeq = seq;
                 }
+                if (any) postInvalidateDelayed(85L); else lastOverlaySeq = -1;
             } catch (Throwable ignored) {}
-            postInvalidateDelayed(55L);
         }
     }
+    public void invalidateAnalysisOverlay() { if (analysisView != null) analysisView.invalidate(); }
 
     // ---------- reflection helpers (only read/write LegacyActivity private fields) ----------
     private Field field(String name) throws Exception {
@@ -1313,6 +1347,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         try { o.put("seq", getInt("histSeq")); o.put("mode", getInt("histMode")); o.put("waveform", ThymeSettings.WAVEFORM_ON.equals(getVal("waveformMode"))); o.put("ms", ((Number) getVal("histBuildMs")).doubleValue()); o.put("data", String.valueOf(getVal("histBase64"))); } catch (Throwable t) {}
         return o.toString();
     }
+    public int histogramSeq() { try { return getInt("histSeq"); } catch (Throwable t) { return -1; } }
     public String rawStatsJson() { try { return String.valueOf(getVal("lastRawStatsJson")); } catch (Throwable t) { return "{}"; } }
     public void histNext() { post(new Runnable() { public void run() { try { int m = (getInt("histMode") + 1) % 3; field("histMode").setInt(ComposeCameraActivity.this, m); p0().edit().putInt("hist_mode", m).apply(); Log.i(TAG, "HIST_MODE " + m); } catch (Throwable t) { Log.w(TAG, "histNext " + t); } } }); }
     public void monitorDraw(String kind, double ms) { if ("waveform".equals(kind)) recordWaveformDraw(ms); }
@@ -1372,6 +1407,11 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public void setParam(String kind, int value) { post(new Runnable() { public void run() { try { nativeSetParam(kind, value); } catch (Throwable t) { Log.e(TAG, "setParam " + kind, t); } } }); }
     public void resetParam(String kind) { post(new Runnable() { public void run() { try { nativeResetParam(kind); } catch (Throwable t) { Log.e(TAG, "resetParam " + kind, t); } } }); }
     public void setting(String key, String value) { post(new Runnable() { public void run() { try { applySetting(key, value); } catch (Throwable t) { Log.e(TAG, "setting " + key, t); } } }); }
+
+    @Override protected void onCaptureSaved(CaptureRecord rec) {
+        captureSavedSeq++;
+        if (rec != null) latestMediaId = rec.id;
+    }
 
     private void nativeSetParam(final String kind, final int value) throws Exception {
         if ("iso".equals(kind)) { field("pickerKind").setInt(this, 0); method("setPickerValue", int.class).invoke(this, value); }
@@ -1641,6 +1681,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             } catch (Throwable ignored) {}
             try { o.put("hapticGear", getInt("hapticGear")); } catch (Throwable ignored) { o.put("hapticGear", 1); }
             try { o.put("rawStatsSeq", getInt("rawStatsSeq")); } catch (Throwable ignored) { o.put("rawStatsSeq", 0); }
+            o.put("captureSavedSeq", captureSavedSeq);
+            o.put("latestMediaId", latestMediaId);
             o.put("exifArtistEnabled", p.getBoolean("exif_artist_enabled", false));
             o.put("exifArtistText", p.getString("exif_artist_text", ""));
             o.put("exifCopyrightEnabled", p.getBoolean("exif_copyright_enabled", false));
