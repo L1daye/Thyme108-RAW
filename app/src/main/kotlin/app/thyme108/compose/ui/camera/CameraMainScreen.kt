@@ -24,13 +24,16 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +53,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -140,17 +144,39 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     val camAlpha by animateFloatAsState(if (settingsOpen) .70f else 1f, ThymeSlowEffectsSpring, label = "cameraUnderSettingsAlpha")
     val camScale by animateFloatAsState(if (settingsOpen) .96f else 1f, ThymeSlowSpatialSpring, label = "cameraUnderSettingsScale")
 
+    // Hotfix v0.4.2: the viewfinder must stay fully transparent so the legacy previewView
+    // (and the analysisView above it) shows through.  Only the two system-bar strips get
+    // their own surfaceContainerLow bed; never paint the viewfinder band.
+    val density = LocalDensity.current
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    val navigationBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+
+    Box(Modifier.fillMaxSize()) {
+        if (statusBarTopPx > 0) {
+            Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .height(with(density) { statusBarTopPx.toDp() })
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            )
+        }
+        if (navigationBarBottomPx > 0) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .height(with(density) { navigationBarBottomPx.toDp() })
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            )
+        }
     // lockViewport() installs a full-consume nestedScroll that intentionally blocks the
     // viewfinder from scrolling — but the settings pages need real LazyColumn scroll.
     // While settings are open the lock is lifted so the two page lists can scroll.
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().then(if (settingsOpen) Modifier else Modifier.lockViewport())) {
         val unit = maxWidth / 430f
         val u = unit.value
-        Column(Modifier.fillMaxSize().graphicsLayer { alpha = camAlpha; scaleX = camScale; scaleY = camScale }.background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Column(Modifier.fillMaxSize().graphicsLayer { alpha = camAlpha; scaleX = camScale; scaleY = camScale }) {
             Box(Modifier.fillMaxWidth().height((48f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
                 CameraTopBar(state, { activity.flash(); hint = "闪光灯 · ${flashLabel(state.flashMode)}" }, { activity.meter(); hint = "测光 · ${meterLabel(state.metering)}" }, { drawerOpen = !drawerOpen }, unit, Modifier.fillMaxSize())
             }
-            Box(Modifier.fillMaxWidth().height((573.333f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+            Box(Modifier.fillMaxWidth().height((573.333f * u).dp).background(Color.Transparent)) {
                 ViewfinderOverlays(
                     state, unit,
                     onAeDrag = { nx, ny -> activity.aePoint(nx, ny) },
@@ -246,6 +272,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
         ) {
             SettingsScreen(activity, state, settingsStartPage, palette, onPalette, onClose = { settingsOpen = false })
         }
+    }
     }
     if (hint.isNotEmpty()) {
         LaunchedEffect(hint) { delay(1800L); if (hint.isNotEmpty()) hint = "" }

@@ -274,7 +274,12 @@ private fun ExposureCard(activity: ComposeCameraActivity, state: CameraState) {
     ProCard("曝光闭环 · 快门下限与 ETTR", "下限 ${minShutter.uppercase()} · ETTR ${if (state.ettrEnabled) "ON" else "OFF"}") {
         ProHint("软件伺服只在未 AE-L、非 AEB/闪光自动且至少一项曝光参数可调时接管。预览与 108MP 抓拍共用同一等效 ISO / 快门契约；用户手动锁优先，上限触顶才允许慢于下限并标记 ceiling_fallback。")
         ProFieldHead("最低快门下限 min_shutter", if (minShutter == "off") "OFF" else minShutter)
-        ThymeSegment(listOf("off", "1/30", "1/60", "1/125", "1/250", "1/500").map { SegmentOption(it, if (it == "off") "OFF" else it) }, minShutter, height = 38.dp) { activity.setting("minShutter", it) }
+        // Phase 4.5 hotfix: six-way ThymeSegment truncated 1/125→1/12 etc. Use a compact
+        // 2×3 grouped layout (same 38dp row height, same labels) so all six stay readable.
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ThymeSegment(listOf("off", "1/30", "1/60").map { SegmentOption(it, if (it == "off") "OFF" else it) }, minShutter, height = 38.dp) { activity.setting("minShutter", it) }
+            ThymeSegment(listOf("1/125", "1/250", "1/500").map { SegmentOption(it, if (it == "off") "OFF" else it) }, minShutter, height = 38.dp) { activity.setting("minShutter", it) }
+        }
         ProToggleRow("半自动 ETTR · 高光保护", "复用同一 288×384 亮度帧的 p99.5 与 p99.0；默认目标带 228–242（中心 235 ± 死区 7），步进阻尼并限速。EV 作为目标带微调，每 EV 移动中心约 6 灰阶；全手动或 AE-L 时挂起。", state.ettrEnabled) { activity.setting("ettrEnabled", if (it) "1" else "0") }
         ProToggleRow("手持抖动提醒", "仅开启时在 onResume 注册 TYPE_GYROSCOPE（UI 延迟），onPause/onDestroy 强制注销；5 样本滑动平均，安全阈值 ω = 0.0002 / 快门秒（rad/s），回差 35%。无陀螺仪自动降级。", state.handshakeWarningEnabled) { activity.setting("handshakeWarningEnabled", if (it) "1" else "0") }
         ProToggleRow("三脚架稳态快门", "开启后先进入 waiting_stable：连续 400 ms gyroRate < gyroThreshold 才触发拍摄，6 s 超时取消；等待期间可点画面上的“取消”。无陀螺仪时自动禁用。", state.tripodStabilityTrigger) { activity.setting("tripodStabilityTrigger", if (it) "1" else "0") }

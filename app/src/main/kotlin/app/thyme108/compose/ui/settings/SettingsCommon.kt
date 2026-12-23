@@ -223,8 +223,13 @@ fun ThymeSegment(
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp).graphicsLayer { alpha = checkAlpha; scaleX = checkScale; scaleY = checkScale })
-                    Spacer(Modifier.width(3.dp))
+                    // Phase 4.5 hotfix: the 14dp check + 3dp spacer must exist only for the
+                    // selected segment; an always-present invisible icon pushed every
+                    // unselected label off-centre.
+                    if (on) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp).graphicsLayer { alpha = checkAlpha; scaleX = checkScale; scaleY = checkScale })
+                        Spacer(Modifier.width(3.dp))
+                    }
                     Text(
                         o.label,
                         color = fg,

@@ -550,6 +550,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                     if (previewView != null) previewView.setAlpha(1f);
                 } else if (state == 4) {
                     splashCamGate = true; splashCamReason = "error";
+                    if (previewView != null) previewView.setAlpha(1f);
                 }
             }
             if (splashCamGate && !splashCamLogged) {
@@ -576,6 +577,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         splashBgFading = true;
         splashBgReason = reason;
         splashHandler.removeCallbacks(splashGatePoll);
+        // Hotfix v0.4.2 alpha fallback: a timeout fade can start before the camera gate
+        // ever saw a frame (showColdSplash left previewView at alpha 0f). Never fade the
+        // backdrop away onto a transparent preview — force it visible for the reveal.
+        if (previewView != null) previewView.setAlpha(1f);
         if (splashIntroAnim != null) {
             try { splashIntroAnim.cancel(); } catch (Throwable ignored) {}
             splashIntroAnim = null;
@@ -656,6 +661,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     private void finishSplashBgGone(String reason, boolean lifecycleCleanup) {
         boolean wasOpen = !splashBgGone;
+        // Hotfix v0.4.2 alpha fallback: splash gone always ends the alpha-0 window.
+        if (previewView != null) previewView.setAlpha(1f);
         if (splashIconExitAnim != null) {
             try { splashIconExitAnim.removeAllUpdateListeners(); splashIconExitAnim.removeAllListeners(); splashIconExitAnim.cancel(); } catch (Throwable ignored) {}
             splashIconExitAnim = null;
@@ -991,6 +998,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     }
 
     private void cleanupSplashForLifecycle(String why) {
+        // Hotfix v0.4.2 alpha fallback: a lifecycle interruption must not strand the
+        // previewView at the alpha 0f installed by showColdSplash.
+        if (previewView != null) previewView.setAlpha(1f);
         splashHandler.removeCallbacks(splashGatePoll);
         splashHandler.removeCallbacks(splashOverlayPoll);
         if (splashStartWordRunnable != null) { splashHandler.removeCallbacks(splashStartWordRunnable); splashStartWordRunnable = null; }
@@ -1027,14 +1037,21 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     }
 
     private void maybeShowComposeSplash(boolean cold) {
-        if (!cold || composeSplashShown) return;
+        if (!cold || composeSplashShown) {
+            if (previewView != null) previewView.setAlpha(1f);
+            return;
+        }
         composeSplashShown = true;
-        try { showColdSplash(SystemClock.elapsedRealtime()); } catch (Throwable t) { Log.w(TAG, "SPLASH_STATE show fail " + t); }
+        try { showColdSplash(SystemClock.elapsedRealtime()); } catch (Throwable t) {
+            Log.w(TAG, "SPLASH_STATE show fail " + t);
+            if (previewView != null) previewView.setAlpha(1f);
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
         splashUiResumed = true;
+        if (!splashActive && previewView != null) previewView.setAlpha(1f);
         if (lifecycleRegistry.getCurrentState() != Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.RESUMED);
         startLevelSensorIfEnabled();
         if (splashWordmarkLayer != null && composeFirstFrameReady) startSplashOverlayPoll();
@@ -1574,6 +1591,19 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("splashActive", splashActive);
             o.put("splashComposeFirstFrame", composeFirstFrameReady);
             o.put("splashPlateAlpha", splashPlate == null ? 0.0 : (double) splashPlate.getAlpha());
+            // Hotfix v0.4.2 evidence fields: previewView alpha / view-stack z-order.
+            o.put("previewAlpha", previewView == null ? -1.0 : (double) previewView.getAlpha());
+            o.put("previewVisible", previewView != null && previewView.getVisibility() == View.VISIBLE);
+            o.put("analysisVisible", analysisView != null && analysisView.getVisibility() == View.VISIBLE);
+            try {
+                ViewGroup content = findViewById(android.R.id.content);
+                ViewGroup legacy = content != null && content.getChildCount() > 0 && content.getChildAt(0) instanceof ViewGroup ? (ViewGroup) content.getChildAt(0) : null;
+                if (legacy != null) {
+                    o.put("legacyChildCount", legacy.getChildCount());
+                    o.put("previewIndex", legacy.indexOfChild(previewView));
+                    o.put("analysisIndex", legacy.indexOfChild(analysisView));
+                }
+            } catch (Throwable ignored) {}
             try { o.put("hapticGear", getInt("hapticGear")); } catch (Throwable ignored) { o.put("hapticGear", 1); }
             try { o.put("rawStatsSeq", getInt("rawStatsSeq")); } catch (Throwable ignored) { o.put("rawStatsSeq", 0); }
             o.put("exifArtistEnabled", p.getBoolean("exif_artist_enabled", false));
