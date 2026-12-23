@@ -72,6 +72,45 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private volatile boolean levelRegistered = false;
     private volatile boolean levelReady = false;
     private volatile float levelGx = 0f, levelGy = 0f, levelGz = 0f;
+    private android.hardware.SensorManager levelSensorManager;
+    private android.hardware.Sensor levelRotationSensor;
+    private android.hardware.Sensor levelFallbackSensor;
+    private final android.hardware.SensorEventListener levelListener = new android.hardware.SensorEventListener() {
+        @Override public void onSensorChanged(android.hardware.SensorEvent event) {
+            try {
+                float gx, gy, gz;
+                if (event.sensor.getType() == android.hardware.Sensor.TYPE_ROTATION_VECTOR) {
+                    float[] R = new float[9];
+                    android.hardware.SensorManager.getRotationMatrixFromVector(R, event.values);
+                    gx = R[6]; gy = R[7]; gz = R[8];
+                } else {
+                    float n = (float) Math.sqrt(event.values[0] * event.values[0] + event.values[1] * event.values[1] + event.values[2] * event.values[2]);
+                    if (n < 0.1f) return; gx = event.values[0] / n; gy = event.values[1] / n; gz = event.values[2] / n;
+                }
+                float a = levelReady ? 0.18f : 1f;
+                levelGx += (gx - levelGx) * a; levelGy += (gy - levelGy) * a; levelGz += (gz - levelGz) * a;
+                levelReady = true;
+            } catch (Throwable ignored) {}
+        }
+        @Override public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {}
+    };
+    private void startLevelSensorIfEnabled() {
+        try {
+            if (!p0().getBoolean("level_enabled", false)) { stopLevelSensor(); return; }
+            if (levelSensorManager == null) levelSensorManager = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+            if (levelSensorManager == null) return;
+            if (levelRotationSensor == null) levelRotationSensor = levelSensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR);
+            if (levelFallbackSensor == null) levelFallbackSensor = levelSensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY);
+            if (levelFallbackSensor == null) levelFallbackSensor = levelSensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
+            android.hardware.Sensor use = levelRotationSensor != null ? levelRotationSensor : levelFallbackSensor;
+            if (use == null) return;
+            if (!levelRegistered) { levelReady = false; levelRegistered = levelSensorManager.registerListener(levelListener, use, android.hardware.SensorManager.SENSOR_DELAY_UI); }
+        } catch (Throwable t) { Log.w(TAG, "level start " + t); }
+    }
+    private void stopLevelSensor() {
+        try { if (levelSensorManager != null && levelRegistered) levelSensorManager.unregisterListener(levelListener); } catch (Throwable ignored) {}
+        levelRegistered = false; levelReady = false;
+    }
 
     @Override public Lifecycle getLifecycle() { return lifecycleRegistry; }
     @Override public SavedStateRegistry getSavedStateRegistry() { return savedStateRegistryController.getSavedStateRegistry(); }
@@ -89,6 +128,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     @Override protected void onResume() {
         super.onResume();
         if (lifecycleRegistry.getCurrentState() != Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.RESUMED);
+        startLevelSensorIfEnabled();
         getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, 800L);
     }
 
@@ -125,6 +165,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             else if ("meter".equals(p[0])) { meter(); res = "meter"; }
             else if ("shutter".equals(p[0])) { shutter(); res = "shutter"; }
             else if ("thumbnail".equals(p[0])) { thumbnail(); res = "thumbnail"; }
+            else if ("setting".equals(p[0]) && p.length >= 3) { setting(p[1], p[2]); res = "setting " + p[1] + "=" + p[2]; }
+            else if ("rawCompute".equals(p[0]) && p.length >= 3) { rawComputeConfig(p[1], Integer.parseInt(p[2])); res = "rawCompute " + p[1] + "/" + p[2]; }
             Log.i(TAG, "DEBUG_CMD " + res);
             java.io.File lf = new java.io.File(ext, "phase2_command_log.txt");
             java.io.FileOutputStream lo = new java.io.FileOutputStream(lf, true); lo.write((res + "\n").getBytes("UTF-8")); lo.close();
@@ -132,6 +174,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     }
 
     @Override protected void onPause() {
+        stopLevelSensor();
         super.onPause();
         if (lifecycleRegistry.getCurrentState() == Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.STARTED);
     }
@@ -304,6 +347,17 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public void tripodCancel() { }
     public void hapticDial(int major) { post(new Runnable() { public void run() { call("nativeDialHaptic", major == 0 ? 0 : 1); } }); }
     public void thumbnail() { post(new Runnable() { public void run() { call("openLatestThumbnail"); } }); }
+    /** Phase 3 live thumbnail tile: snapshot of LegacyActivity's own thumb ImageView (no extra decode). */
+    public Bitmap thumbnailBitmap() {
+        try {
+            Object v = getVal("thumb");
+            if (v instanceof android.widget.ImageView) {
+                android.graphics.drawable.Drawable d = ((android.widget.ImageView) v).getDrawable();
+                if (d instanceof android.graphics.drawable.BitmapDrawable) return ((android.graphics.drawable.BitmapDrawable) d).getBitmap();
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
     public void openQuickReview() { thumbnail(); }
     public String lookProbe() { return lookProbeJson().toString(); }
     public String captureRecords() { JSONArray a = new JSONArray(); synchronized (captureRecordsLock) { for (CaptureRecord r : captureRecords) a.put(r.toJson()); } return a.toString(); }
@@ -339,11 +393,27 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("grid".equals(key)) { int v = "off".equals(value) ? 0 : "thirds".equals(value) ? 1 : 2; field("gridType").setInt(this, v); p.edit().putInt("grid_type", v).apply(); }
         else if ("meter".equals(key)) { int v = "average".equals(value) ? 0 : "center".equals(value) ? 1 : 2; field("meteringMode").setInt(this, v); p.edit().putInt("metering_mode", v).apply(); call("updateToolButtons"); call("applyPreviewEvNow"); }
         else if ("histMode".equals(key)) { int m = Math.max(0, Math.min(2, Integer.parseInt(value))); field("histMode").setInt(this, m); p.edit().putInt("hist_mode", m).apply(); }
-        else if ("levelEnabled".equals(key)) p.edit().putBoolean("level_enabled", "1".equals(value)).apply();
+        else if ("levelEnabled".equals(key)) { p.edit().putBoolean("level_enabled", "1".equals(value)).apply(); if ("1".equals(value)) startLevelSensorIfEnabled(); else stopLevelSensor(); }
         else if ("levelStyle".equals(key)) p.edit().putString(ThymeSettings.PREF_LEVEL_STYLE, ThymeSettings.normalizeLevelStyle(value)).apply();
         else if ("levelTopdownEnabled".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_LEVEL_TOPDOWN_ENABLED, "1".equals(value)).apply();
         else if ("lscEnabled".equals(key)) p.edit().putBoolean("lsc_enabled", "1".equals(value)).apply();
         else if ("dngLosslessEnabled".equals(key)) p.edit().putBoolean("dng_lossless_enabled", "1".equals(value)).apply();
+        else if ("peaking".equals(key) || "focusPeakingMode".equals(key)) { String mode = "peaking".equals(key) ? ("1".equals(value) ? "always" : "off") : value; field("focusPeakingMode").set(this, mode); p.edit().putString("focus_peaking", mode).apply(); refreshAssistState("setting_" + key); }
+        else if ("peakingColor".equals(key)) { field("peakingColor").set(this, value); p.edit().putString("peaking_color", value).apply(); }
+        else if ("peakingSensitivity".equals(key)) { field("peakingSensitivity").set(this, value); p.edit().putString("peaking_sensitivity", value).apply(); }
+        else if ("zebra".equals(key)) { boolean on = "1".equals(value); field("zebraEnabled").setBoolean(this, on); p.edit().putBoolean("zebra_enabled", on).apply(); refreshAssistState("setting_zebra"); }
+        else if ("zebraThreshold".equals(key)) { int v = Integer.parseInt(value); field("zebraThreshold").setInt(this, v); p.edit().putInt("zebra_threshold", v).apply(); }
+        else if ("falseColorEnabled".equals(key)) configureFalseColor("1".equals(value), "setting");
+        else if ("waveformMode".equals(key)) configureWaveformMode(value, "setting");
+        else if ("cropAspect".equals(key)) configureCropAspect(value, "setting");
+        else if ("previewLook".equals(key)) configurePreviewLook(value, "setting");
+        else if ("dngLookMetadataEnabled".equals(key)) configureDngLookMetadata("1".equals(value), "setting");
+        else if ("autoQuickReview".equals(key)) configureAutoQuickReview("1".equals(value), "setting");
+        else if ("handshakeWarningEnabled".equals(key)) { field("handshakeWarningEnabled").setBoolean(this, "1".equals(value)); p.edit().putBoolean(ThymeSettings.PREF_HANDSHAKE_WARNING, "1".equals(value)).apply(); }
+        else if ("backlightOffCapture".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE, "1".equals(value)).apply();
+        else if ("lowTempChargeLimit".equals(key)) { p.edit().putBoolean(ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT, "1".equals(value)).apply(); if ("1".equals(value)) engageLowTempChargeLimit("setting_on"); else restoreLowTempChargeLimit("setting_off"); }
+        else if ("loupeEnabled".equals(key)) { p.edit().putBoolean("mf_loupe_enabled", "1".equals(value)).apply(); field("mfLoupeEnabled").setBoolean(this, "1".equals(value)); }
+        else if ("volumeShutter".equals(key)) p.edit().putBoolean("volume_shutter_enabled", "1".equals(value)).apply();
         else p.edit().putString(key, value == null ? "" : value).apply();
     }
 
