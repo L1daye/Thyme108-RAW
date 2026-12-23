@@ -38,7 +38,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,12 +64,15 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import android.view.View
+import android.view.WindowManager
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymePalette
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
+import kotlinx.coroutines.delay
 
 /** The two pages of the native Compose settings view (v0.9.33 dual-page layout). */
 enum class SettingsPage(val label: String) {
@@ -260,6 +265,33 @@ fun settingChoiceSpec(key: String, state: CameraState): SettingChoiceSpec? = whe
     else -> null
 }
 
+/** MIUI/Android 13: a Dialog window ignores the Activity's decor-fits flags unless both the
+ *  legacy FLAG_FULLSCREEN and the controller hide are applied to the dialog itself.
+ *  Re-applied after attach because ModalBottomSheet's window can regain focus late. */
+private fun applyChoiceSheetFullscreen(window: android.view.Window) {
+    try {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val decor = window.decorView
+        @Suppress("DEPRECATION")
+        decor.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+        val controller = WindowCompat.getInsetsController(window, decor)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    } catch (_: Throwable) {}
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingChoiceSheet(spec: SettingChoiceSpec, onDismiss: () -> Unit, onPick: (String) -> Unit) {
@@ -271,18 +303,28 @@ fun SettingChoiceSheet(spec: SettingChoiceSpec, onDismiss: () -> Unit, onPick: (
         // LocalView here lives inside the ModalBottomSheet Dialog window (the outer call-site
         // context is still the Activity window). Apply the same immersive policy to this Dialog.
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { if (dialogWindow != null) applyChoiceSheetFullscreen(dialogWindow) }
         LaunchedEffect(dialogWindow) {
             if (dialogWindow != null) {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                    val lp = dialogWindow.attributes
-                    lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    dialogWindow.attributes = lp
+                val decor = dialogWindow.decorView
+                val listener = View.OnSystemUiVisibilityChangeListener { visibility ->
+                    if ((visibility and View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
+                        decor.post { applyChoiceSheetFullscreen(dialogWindow) }
+                    }
                 }
-                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
-                val controller = WindowCompat.getInsetsController(dialogWindow, dialogWindow.decorView)
-                controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE)
-                controller.hide(WindowInsetsCompat.Type.statusBars())
-                controller.hide(WindowInsetsCompat.Type.navigationBars())
+                decor.setOnSystemUiVisibilityChangeListener(listener)
+                repeat(16) {
+                    applyChoiceSheetFullscreen(dialogWindow)
+                    delay(120)
+                }
+            }
+        }
+        DisposableEffect(dialogWindow) {
+            onDispose {
+                if (dialogWindow != null) {
+                    try { dialogWindow.decorView.setOnSystemUiVisibilityChangeListener(null) } catch (_: Throwable) {}
+                    try { dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN) } catch (_: Throwable) {}
+                }
             }
         }
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 26.dp)) {

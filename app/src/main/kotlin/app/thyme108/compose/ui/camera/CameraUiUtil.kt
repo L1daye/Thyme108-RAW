@@ -13,6 +13,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 
 /** v0.9.36 layout is authored at a 430 px-wide design viewport. All geometry is a multiple of u. */
@@ -66,3 +67,44 @@ fun flashLabel(mode: Int): String = when (mode and 3) { 0 -> "关"; 1 -> "自动
 fun meterLabel(mode: Int): String = when (mode) { 0 -> "平均"; 1 -> "中央重点"; else -> "点测" }
 fun histLabel(mode: Int): String = when (mode) { 0 -> "HISTOGRAM"; 1 -> "RGB HIST"; else -> "WAVEFORM" }
 fun gridLabel(grid: Int): String = when (grid) { 0 -> "关"; 1 -> "三分"; else -> "黄金" }
+
+/** True for the whole real capture window: prepare, capture request, B2 wait, DNG encode/write. */
+fun isCaptureActive(state: CameraState): Boolean = state.busy || state.captureCallActive || state.b2Active
+
+/**
+ * Coarse real capture phase derived from the live camera status/booleans. These are the
+ * actual stages broadcast by LegacyActivity while a DNG is being produced; the wavy
+ * progress bar and shutter ring animate between these measured checkpoints (never a fake
+ * indefinite spinner). The returned value is clamped to 0..1.
+ */
+fun captureProgressOf(state: CameraState): Float {
+    val s = state.status
+    if (!isCaptureActive(state)) {
+        return if (s.contains("已保存") || s.contains("完成")) 1f else 0f
+    }
+    return when {
+        s.contains("正在封装") || s.contains("封装 DNG") -> .78f
+        s.contains("正在抓拍") -> .30f
+        s.contains("拍摄中") -> .52f
+        s.contains("准备拍摄") -> .42f
+        s.contains("对焦") -> .36f
+        s.contains("切换到") -> .22f
+        s.contains("准备 B2") -> .08f
+        state.b2Active -> .32f
+        state.captureCallActive -> .16f
+        else -> .06f
+    }.coerceIn(0f, 1f)
+}
+
+/** Coarse phase name used only in diagnostics/evidence. */
+fun capturePhaseOf(state: CameraState): String {
+    val s = state.status
+    return when {
+        !isCaptureActive(state) && (s.contains("已保存") || s.contains("完成")) -> "done"
+        !isCaptureActive(state) -> "idle"
+        s.contains("正在封装") -> "encode"
+        s.contains("正在抓拍") || s.contains("拍摄中") || s.contains("对焦") || s.contains("准备拍摄") || s.contains("切换到") -> "capture"
+        state.b2Active -> "capture"
+        else -> "prepare"
+    }
+}

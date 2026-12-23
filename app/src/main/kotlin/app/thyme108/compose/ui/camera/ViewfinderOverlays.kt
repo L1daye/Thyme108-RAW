@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,13 +45,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -60,8 +70,13 @@ import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.max
+import kotlin.math.sqrt
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val VfWhite = Color(0xFFF5F5F7)
 private val VfGreen = Color(0xFF8FE3A7)
@@ -363,7 +378,13 @@ private fun BoxScope.TripodWait(elapsedMs: Int, timeoutMs: Int, unit: Dp, onCanc
     }
 }
 
-/** Bottom-centre capture status pill; single-line ellipsis, four-way anchored like v0.9.30. */
+/**
+ * Bottom-centre capture status: Material 3 1.5.0 Expressive LoadingIndicator (the current
+ * AAR really exposes LoadingIndicator/LoadingIndicatorKt), one live status line and the
+ * official LinearWavyProgressIndicator determined from the actual capture stage.
+ * Four-way anchored exactly like v0.9.30; the whole block follows the same uiAngle.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CaptureStatus(state: CameraState, unit: Dp) {
     // v0.9.36 has ONE hint: while the raw-stack marker is visible (armed, not active) the
@@ -371,9 +392,27 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
     val stackDuplicate = !state.rawComputeActive &&
         (state.rawComputeMode.startsWith("stack") || state.rawComputeMode.startsWith("hdr")) &&
         state.status.startsWith("此模式请使用静止机位拍摄")
-    if (stackDuplicate) return
-    val active = state.busy || state.status.isNotEmpty()
-    if (!active) return
+    val active = isCaptureActive(state)
+    val statusText = state.status
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(active, statusText) {
+        if (active || statusText.isNotEmpty()) {
+            visible = true
+            // Completion/final states stay readable briefly, then fade out by themselves.
+            if (!active && statusText.isNotEmpty()) {
+                delay(1800L)
+                visible = false
+            }
+        } else {
+            visible = false
+        }
+    }
+    val targetProgress = captureProgressOf(state)
+    val progress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
+        label = "captureLinearProgress",
+    )
     val u = unit.value
     val deg = ((state.rotation % 360) + 360) % 360
     val dx: Float; val dy: Float; val angle: Float
@@ -383,24 +422,55 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
         270 -> { dx = 145.333f; dy = 0f; angle = 90f }
         else -> { dx = 0f; dy = 145.333f; angle = 0f }
     }
-    val shape = RoundedCornerShape((15f * u).dp)
+    val shape = RoundedCornerShape((16f * u).dp)
     Box(Modifier.fillMaxSize()) {
-        Box(
-            Modifier.align(Alignment.Center).offset(x = (dx * u).dp, y = (dy * u).dp).graphicsLayer { rotationZ = angle },
-            contentAlignment = Alignment.Center,
+        AnimatedVisibility(
+            visible = visible && !stackDuplicate,
+            modifier = Modifier.align(Alignment.Center)
+                .offset(x = (dx * u).dp, y = (dy * u).dp)
+                .graphicsLayer { rotationZ = angle },
+            enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) +
+                slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 5 },
+            exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) +
+                slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 5 },
         ) {
-            Text(
-                text = state.status.ifEmpty { if (state.busy) "拍摄中…" else "" },
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = (11.5f * u).sp,
-                maxLines = 1,
-                softWrap = false,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .78f), shape)
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .32f), shape)
-                    .padding(horizontal = (12f * u).dp, vertical = (4f * u).dp),
-            )
+            Column(
+                Modifier.width((238f * u).dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .82f), shape)
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .34f), shape)
+                    .padding(horizontal = (12f * u).dp, vertical = (7f * u).dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy((5f * u).dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy((6f * u).dp),
+                ) {
+                    if (active) {
+                        LoadingIndicator(
+                            modifier = Modifier.size((17f * u).dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = statusText.ifEmpty { if (active) "拍摄中…" else "" },
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = (11.5f * u).sp,
+                        lineHeight = (14f * u).sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LinearWavyProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height((6f * u).dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = .20f),
+                )
+            }
         }
     }
 }
@@ -417,16 +487,173 @@ fun PreviewHint(text: String, visible: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+private data class RawStatsData(
+    val total: Long,
+    val clipped: Long,
+    val clippedPct: Double,
+    val zeros: Long,
+    val maxRun: Long,
+    val belowBlack: Long,
+    val belowBlackPct: Double,
+    val histR: FloatArray,
+    val histG: FloatArray,
+    val histB: FloatArray,
+    val histLuma: FloatArray,
+)
+
+private fun rawStatsArray(a: JSONArray?): FloatArray {
+    if (a == null) return FloatArray(0)
+    return FloatArray(a.length()) { i -> a.optDouble(i, 0.0).toFloat().coerceAtLeast(0f) }
+}
+
+private fun parseRawStats(json: String?): RawStatsData? {
+    if (json.isNullOrBlank()) return null
+    return runCatching {
+        val o = JSONObject(json)
+        val total = o.optLong("total", 0L)
+        if (total <= 0L) return null
+        RawStatsData(
+            total = total,
+            clipped = o.optLong("clipped", 0L),
+            clippedPct = o.optDouble("clippedPct", 0.0),
+            zeros = o.optLong("zeros", 0L),
+            maxRun = o.optLong("maxRun", 0L),
+            belowBlack = o.optLong("belowBlack", 0L),
+            belowBlackPct = o.optDouble("belowBlackPct", 0.0),
+            histR = rawStatsArray(o.optJSONArray("histR")),
+            histG = rawStatsArray(o.optJSONArray("histG")),
+            histB = rawStatsArray(o.optJSONArray("histB")),
+            histLuma = rawStatsArray(o.optJSONArray("histLuma")),
+        )
+    }.getOrNull()
+}
+
+private fun fmtRawPct(v: Double): String {
+    if (v > 0.0 && v < 0.0001) return String.format(Locale.US, "%.6f", v)
+    return String.format(Locale.US, "%.4f", v)
+}
+
+private data class RawStatsSeat(val x: Float, val y: Float)
+
+/** Top-left seat inside the 430 x 573.333 viewfinder; sideways seats are inset to stay unclipped. */
+private fun rawStatsSeat(rotation: Int): RawStatsSeat = when (((rotation % 360) + 360) % 360) {
+    90, 270 -> RawStatsSeat(6f, 46f)
+    else -> RawStatsSeat(6f, 7f)
+}
+
+/** 176x42 histogram canvas: gray sqrt-scaled Luma bars plus red/green/blue channel curves. */
 @Composable
-fun BoxScope.RawStatsToast(rawStatsJson: String?, visible: Boolean) {
-    AnimatedVisibility(
-        visible = visible && !rawStatsJson.isNullOrBlank(),
-        modifier = Modifier.align(Alignment.TopStart),
-        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 2 },
-        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 2 },
+private fun RawStatsChart(data: RawStatsData, unit: Dp) {
+    val shape = RoundedCornerShape((7f * unit.value).dp)
+    Canvas(
+        Modifier.fillMaxWidth().height((42f * unit.value).dp)
+            .clip(shape).background(Color(0x33000000))
     ) {
-        Box(Modifier.padding(top = 150.dp, start = 8.dp).background(Color(0xCC101014), RoundedCornerShape(10.dp)).padding(8.dp)) {
-            Text("真 RAW · 10-bit Bayer · 轻点收起", color = VfWhite, fontSize = 10.sp)
+        val w = size.width
+        val h = size.height
+        val sc = w / 176f
+        val luma = data.histLuma
+        val maxL = max(1f, luma.maxOrNull() ?: 1f)
+        val barColor = Color(224, 219, 233, 46)
+        if (luma.isNotEmpty()) {
+            val n = luma.size.toFloat()
+            for (i in luma.indices) {
+                val bh = sqrt(luma[i] / maxL) * (h - 3f * sc)
+                val x0 = i * w / n
+                val x1 = (i + 1) * w / n - .5f * sc
+                drawRect(barColor, Offset(x0, h - bh), Size(max(.6f * sc, x1 - x0), bh))
+            }
+        }
+        val channels = listOf(
+            Triple(data.histR, Color(255, 116, 116, 235), "r"),
+            Triple(data.histG, Color(124, 231, 151, 235), "g"),
+            Triple(data.histB, Color(120, 180, 255, 235), "b"),
+        )
+        for ((hist, color, _) in channels) {
+            if (hist.isEmpty()) continue
+            val mx = max(1f, hist.maxOrNull() ?: 1f)
+            val path = Path()
+            val n = hist.size.toFloat()
+            for (i in hist.indices) {
+                val x = (i + .5f) * w / n
+                val y = h - 1f * sc - sqrt(hist[i] / mx) * (h - 4f * sc)
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color, style = Stroke(width = 1.05f * sc, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        drawRect(Color.White.copy(alpha = .24f), Offset(w - 1f * sc, 0f), Size(1f * sc, h))
+    }
+}
+
+/**
+ * Post-capture true-RAW statistics card.  Values come only from the real native JSON
+ * (64-bin R/G/B/Luma); the card is sequence-bound: a click or its 6.5 s lifetime closes
+ * only the current rawStatsSeq, and the next new capture re-arms it.  The whole card
+ * counter-rotates for 0/90/180/270 and its sideways seats stay clear of the top-right
+ * histogram and the centre electronic level.
+ */
+@Composable
+fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: Int) {
+    val data = remember(rawStatsJson) { parseRawStats(rawStatsJson) }
+    var dismissedSeq by remember { mutableIntStateOf(-1) }
+    val show = seq > 0 && seq != dismissedSeq && data != null
+    LaunchedEffect(seq, show) {
+        if (show) {
+            delay(6500L)
+            if (dismissedSeq != seq) dismissedSeq = seq
+        }
+    }
+    val rot = rememberShortestRotation(rotation)
+    val seat = rawStatsSeat(rotation)
+    val u = unit.value
+    val shape = RoundedCornerShape((16f * u).dp)
+    AnimatedVisibility(
+        visible = show,
+        modifier = Modifier.align(Alignment.TopStart)
+            .offset(x = (seat.x * u).dp, y = (seat.y * u).dp)
+            .graphicsLayer { rotationZ = rot },
+        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) +
+            slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 8 },
+        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) +
+            slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 8 },
+    ) {
+        if (data != null) {
+            val clipped = data.clipped
+            val warnColor = if (clipped == 0L) Color(0xFFAEE8C1) else Color(0xFFFFD18C)
+            val zeroColor = if (data.zeros > 0L || data.belowBlack > 0L) Color(0xFF9EDCFF) else Color(0xFFD5D1DF)
+            val warnLine = "高光 ≥1023：${fmtRawPct(data.clippedPct)}%" +
+                if (clipped > 0L) " · $clipped 点" else " · 无溢出"
+            val zeroLine = "零值：${data.zeros} 点 · 连续maxRun=${data.maxRun} · <黑64：${fmtRawPct(data.belowBlackPct)}%"
+            Column(
+                Modifier.width((192f * u).dp).clip(shape).background(Color(0xE018181D))
+                    .border(1.dp, Color.White.copy(alpha = .12f), shape)
+                    .pointerInput(seq) { detectTapGestures { dismissedSeq = seq } }
+                    .semantics {
+                        contentDescription = "真 RAW 统计：过曝 ${fmtRawPct(data.clippedPct)}%，零值 ${data.zeros}，最大连续零 ${data.maxRun}；轻点收起"
+                    }
+                    .padding(horizontal = (8f * u).dp, vertical = (7f * u).dp),
+                verticalArrangement = Arrangement.spacedBy((4f * u).dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "真 RAW · 10-bit Bayer",
+                        color = Color(0xFFD9D3E3),
+                        style = TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontSize = (9f * u).sp, lineHeight = (11f * u).sp, letterSpacing = (.035f * 9f * u).sp),
+                    )
+                    Text(
+                        "轻点收起",
+                        color = Color(0xFFD9D3E3).copy(alpha = .62f),
+                        style = TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontSize = (8.5f * u).sp, lineHeight = (10f * u).sp),
+                    )
+                }
+                RawStatsChart(data, unit)
+                Text(warnLine, color = warnColor, maxLines = 1, softWrap = false, style = TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontSize = (10f * u).sp, lineHeight = (12.2f * u).sp).tabularNums())
+                Text(zeroLine, color = zeroColor, maxLines = 1, softWrap = false, style = TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontSize = (8.0f * u).sp, lineHeight = (12.2f * u).sp, letterSpacing = (-.012f * 8.0f * u).sp).tabularNums())
+            }
         }
     }
 }

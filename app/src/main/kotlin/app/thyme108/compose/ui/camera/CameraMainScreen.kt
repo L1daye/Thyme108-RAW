@@ -3,12 +3,11 @@ package app.thyme108.compose.ui.camera
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -51,7 +50,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
@@ -202,7 +200,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     )
                 }
                 PreviewHint(hint, hint.isNotEmpty(), Modifier.align(Alignment.BottomCenter).padding(bottom = (10f * u).dp))
-                RawStatsToast(rawStatsJson, state.rawStatsSeq > 0)
+                RawStatsToast(rawStatsJson, state.rawStatsSeq, unit, state.rotation)
             }
             Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
                 val onSlotClick: (String) -> Unit = { kind ->
@@ -232,19 +230,20 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                 BottomControls(state, activity, thumbnail, unit, rulerKind, onSlotClick, onSlotDoubleClick)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = rulerKind != null,
-                    enter = expandVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>(), expandFrom = Alignment.Top) +
-                        slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 4 } +
+                    enter = slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 10 } +
                         fadeIn(ThymeSlowEffectsSpring),
-                    exit = shrinkVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>(), shrinkTowards = Alignment.Top) +
-                        slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 4 } +
+                    exit = slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 10 } +
                         fadeOut(ThymeSlowEffectsSpring),
                     modifier = Modifier.align(Alignment.TopStart).offset(y = (82f * u).dp),
                 ) {
                     AnimatedContent(
                         targetState = rulerKind ?: "",
                         transitionSpec = {
-                            (slideInHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 4 } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
-                                (slideOutHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 4 } + fadeOut(ThymeSlowEffectsSpring))
+                            val order = listOf("wb", "focus", "shutter", "iso", "ev")
+                            val dir = if (order.indexOf(targetState) > order.indexOf(initialState)) 1 else -1
+                            ((slideInHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it * dir / 14 } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                                (slideOutHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it * dir / 14 } + fadeOut(ThymeSlowEffectsSpring)))
+                                .using(SizeTransform(clip = false))
                         },
                         label = "rulerKindSwitch",
                     ) { kind ->

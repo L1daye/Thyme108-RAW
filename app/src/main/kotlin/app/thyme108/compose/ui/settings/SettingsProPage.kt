@@ -35,6 +35,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -356,9 +359,11 @@ private fun RawComputeCard(activity: ComposeCameraActivity, state: CameraState) 
 private fun PresetCard(activity: ComposeCameraActivity, state: CameraState) {
     var json by remember { mutableStateOf("") }
     ProCard("参数预设 C1 / C2 / C3", "JSON v1") {
-        PresetSlotRow("C1", state.presetC1Name, state.presetC1Saved, activity)
-        PresetSlotRow("C2", state.presetC2Name, state.presetC2Saved, activity)
-        PresetSlotRow("C3", state.presetC3Name, state.presetC3Saved, activity)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PresetSlotRow("C1", state.presetC1Name, state.presetC1Saved, activity)
+            PresetSlotRow("C2", state.presetC2Name, state.presetC2Saved, activity)
+            PresetSlotRow("C3", state.presetC3Name, state.presetC3Saved, activity)
+        }
         ProHint("快照：ISO、快门、EV、对焦、WB K/色调、定时、AEB、LSC、SOF3、峰值、斑马、水平仪、直方图、触感、假色/波形/画幅、minShutter、ETTR、握稳提醒、灰卡、previewLook、dngLookMetadataEnabled、autoQuickReview、focusBracketShots/Step/Direction，以及 rawComputeMode、rawStackFrames。旧 schemaVersion=1 的 23/26/31/34/37 字段文件仍可导入；新字段缺失回退 off / 3；当前导出 39 字段。武装/运行态、自定义 .cube 数据、隐私 EXIF/GPS、动态抖动告警和临时锁定不写入。")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ProButton("导出预设到文件…", primary = true, modifier = Modifier.weight(1f)) { activity.exportPresetsSaf() }
@@ -380,43 +385,112 @@ private fun PresetCard(activity: ComposeCameraActivity, state: CameraState) {
     }
 }
 
+private enum class PresetActionStyle { PRIMARY, SECONDARY, OUTLINED }
+
+@Composable
+private fun PresetActionButton(text: String, style: PresetActionStyle, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val bg = when (style) {
+        PresetActionStyle.PRIMARY -> MaterialTheme.colorScheme.primary
+        PresetActionStyle.SECONDARY -> MaterialTheme.colorScheme.secondaryContainer
+        PresetActionStyle.OUTLINED -> Color.Transparent
+    }
+    val fg = when (style) {
+        PresetActionStyle.PRIMARY -> MaterialTheme.colorScheme.onPrimary
+        PresetActionStyle.SECONDARY -> MaterialTheme.colorScheme.onSecondaryContainer
+        PresetActionStyle.OUTLINED -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val press by animateFloatAsState(if (pressed) .96f else 1f, ThymeSlowSpatialSpring, label = "presetActionPress")
+    val shape = RoundedCornerShape(18.dp)
+    val m = modifier.height(36.dp).graphicsLayer { scaleX = press; scaleY = press }.clip(shape).background(bg)
+    val outlined = if (style == PresetActionStyle.OUTLINED) m.border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .72f), shape) else m
+    Box(
+        outlined
+            .clickable(interactionSource = interaction, indication = null) { onClick() }.padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+    }
+}
+
 @Composable
 private fun PresetSlotRow(slot: String, name: String, saved: Boolean, activity: ComposeCameraActivity) {
     var local by remember(slot) { mutableStateOf(name) }
     LaunchedEffect(name) { if (name != local) local = name }
-    val shape = RoundedCornerShape(19.dp)
+    val shape = RoundedCornerShape(16.dp)
+    val fieldShape = RoundedCornerShape(20.dp)
     val borderColor = if (local != name) MaterialTheme.colorScheme.primary.copy(alpha = .55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .60f)
-    Column(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(slot, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+    val statusText = if (saved) (if (name.isBlank()) "已保存" else "已保存 · $name") else "未保存"
+    val statusBg = if (saved) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest
+    val statusFg = if (saved) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .24f), shape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.weight(1f).height(38.dp).clip(shape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .border(1.dp, borderColor, shape)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart,
+                Modifier.height(26.dp).clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = .14f))
+                    .padding(horizontal = 9.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                BasicTextField(
-                    value = local,
-                    onValueChange = { if (it.length <= 24) local = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, lineHeight = 16.sp),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                            if (local.isEmpty()) Text("可选短名称", fontSize = 10.5.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            inner()
-                        }
-                    },
-                )
+                Text(slot, fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             }
-            Text(if (saved) (name.ifBlank { "已保存" }) else "未保存", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp), maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.height(22.dp).clip(RoundedCornerShape(11.dp)).background(statusBg).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(statusText, fontSize = 10.5.sp, lineHeight = 13.sp, color = statusFg, maxLines = 1)
+            }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ProButton("保存", primary = true, modifier = Modifier.weight(1f)) { activity.savePreset(slot, local) }
-            ProButton("应用", modifier = Modifier.weight(1f)) { activity.applyPreset(slot) }
-            ProButton("重置", modifier = Modifier.weight(1f)) { activity.resetPreset(slot) }
+        Box(
+            Modifier.fillMaxWidth().height(40.dp).clip(fieldShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .border(1.dp, borderColor, fieldShape)
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            BasicTextField(
+                value = local,
+                onValueChange = { if (it.length <= 24) local = it },
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        if (local.isEmpty()) {
+                            Text(
+                                "可选短名称",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Serif,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                ),
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PresetActionButton("保存", PresetActionStyle.PRIMARY, Modifier.weight(1f)) { activity.savePreset(slot, local) }
+            PresetActionButton("应用", PresetActionStyle.SECONDARY, Modifier.weight(1f)) { activity.applyPreset(slot) }
+            PresetActionButton("重置", PresetActionStyle.OUTLINED, Modifier.weight(1f)) { activity.resetPreset(slot) }
         }
     }
 }

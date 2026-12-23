@@ -40,7 +40,8 @@ import kotlin.math.sin
  *
  * Coordinates are design pixels inside the 430 x 573.333 viewfinder (centre 215 / 286.67).
  * Every hairline is drawn as a two-pass "sharp dark under-stroke (core + 1.8px) then core
- * colour" pair for bright-field contrast (v0.9.29 pair).  There are NO corner brackets here.
+ * colour" pair for bright-field contrast (v0.9.29 pair).  The optical dial also carries
+ * four rounded square corner brackets around the centre diamond (half 34u, arm 9u).
  */
 private const val LEVEL_GOOD_ENTER = .5f
 private const val LEVEL_GOOD_EXIT = .8f
@@ -194,6 +195,24 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                         withTransform({ translate(0f, py); rotate(45f, Offset.Zero) }) {
                             val r = 4.3f * s
                             coreBlend(Path().apply { addRect(androidx.compose.ui.geometry.Rect(-r, -r, r, r)) }, 1.15f, .99f)
+                        }
+                        // Four restrained rounded L corner brackets around the centre diamond.
+                        // They live in the same uiAngle transform as the optical dial and reuse
+                        // coreBlend's dark under-stroke so they stay legible on bright scenes;
+                        // the normal good-lock n blend turns their cores green with the dial.
+                        val bracketHalf = 34f * s
+                        val bracketArm = 9f * s
+                        val bracketRadius = 2.5f * s
+                        for (sx in listOf(-1f, 1f)) for (sy in listOf(-1f, 1f)) {
+                            val bx = sx * bracketHalf
+                            val by = sy * bracketHalf
+                            val bp = Path().apply {
+                                moveTo(bx - sx * bracketArm, by)
+                                lineTo(bx - sx * bracketRadius, by)
+                                quadraticBezierTo(bx, by, bx, by - sy * bracketRadius)
+                                lineTo(bx, by - sy * bracketArm)
+                            }
+                            coreBlend(bp, 1.25f, .95f)
                         }
                         val ofont = 12f
                         val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (ofont * u).sp)).size.width

@@ -1,7 +1,14 @@
 package app.thyme108.compose.ui.camera
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -29,6 +36,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,9 +45,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -57,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.LocalThymeMotionConfig
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
@@ -70,6 +83,27 @@ private fun wbText(s: CameraState): String = when { !s.wbAuto -> if (s.wbMode ==
 private fun fText(s: CameraState): String = if (s.focusAuto) "AUTO" else focusLabelFromDiopter(s.fDiopter)
 private fun sText(s: CameraState): String = if (!s.shutterManual) "AUTO" else rulerShutterLabel(s.shutterIndex)
 private fun isoText(s: CameraState): String = if (!s.isoManual) "AUTO" else s.manualIso.toString()
+
+/** Real soft radial glow (not the nearly invisible Compose shadow() on a dark scene). */
+private fun Modifier.softRadialGlow(color: Color, alpha: Float, radiusScale: Float): Modifier = drawBehind {
+    if (alpha <= .001f) return@drawBehind
+    val glowRadius = radiusScale * size.minDimension
+    drawCircle(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to color.copy(alpha = alpha),
+                .34f to color.copy(alpha = alpha * .62f),
+                .68f to color.copy(alpha = alpha * .22f),
+                1f to Color.Transparent,
+            ),
+            center = center,
+            radius = glowRadius,
+        ),
+        radius = glowRadius,
+        center = center,
+    )
+}
+
 /** v0.9.36 measurementEv(): live metering readout shown only when ISO and shutter are both manual. */
 fun measurementEvText(s: CameraState): String {
     val iso = s.manualIso.coerceAtLeast(1)
@@ -137,7 +171,7 @@ fun BottomControls(
 
         // ── action row: exact v0.9.36 geometry (left/top in the 430-wide design frame) ──
         AmButton(state, activity, unit, rot)
-        ShutterButton(activity, unit, rot) { r -> activity.setSplashShutterRingGeometry(r.left, r.top, r.right, r.bottom, safeBottom) }
+        ShutterButton(state, activity, unit, rot) { r -> activity.setSplashShutterRingGeometry(r.left, r.top, r.right, r.bottom, safeBottom) }
         ThumbnailButton(activity, thumbnail, unit, rot)
 
         // Phase 4.5: the old static Text("Thyme") duplicate was removed — the only bottom
@@ -163,6 +197,7 @@ private fun RowScope.ParamSlot(
     val labelColor by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paramSlotLabel")
     val bg by animateColorAsState(if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paramSlotBg")
     val borderColor by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .34f) else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paramSlotBorder")
+    val glowAlpha by animateFloatAsState(if (selected) .11f else 0f, ThymeSlowEffectsSpring, label = "paramSlotGlow")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(if (pressed) .94f else 1f, ThymeSlowSpatialSpring, label = "paramSlotPress")
@@ -170,6 +205,7 @@ private fun RowScope.ParamSlot(
         val m = Modifier
             .size((76f * u).dp, (62f * u).dp)
             .graphicsLayer { rotationZ = rot; scaleX = press; scaleY = press }
+            .softRadialGlow(MaterialTheme.colorScheme.primary, glowAlpha, .98f)
             .clip(shape)
             .background(bg, shape)
             .border(1.dp, borderColor, shape)
@@ -213,11 +249,20 @@ private fun AmButton(state: CameraState, activity: ComposeCameraActivity, unit: 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) .91f else 1f, ThymeSlowSpatialSpring, label = "amScale")
+    val glowColor by animateColorAsState(
+        if (manual) MaterialTheme.colorScheme.primary else Color(0xFF8FA7C4),
+        ThymeMotionTokens.slowEffectsSpring<Color>(), label = "amGlowColor",
+    )
+    val glowAlpha by animateFloatAsState(
+        if (manual) .32f else .16f,
+        ThymeSlowEffectsSpring, label = "amGlowAlpha",
+    )
     Box(
         Modifier
             .offset(x = (52f * u).dp, y = (186.667f * u).dp)
             .size((60f * u).dp)
             .graphicsLayer { rotationZ = rot; scaleX = scale; scaleY = scale }
+            .softRadialGlow(glowColor, glowAlpha, 1.18f)
             .background(if (manual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, CircleShape)
             .clickable(interactionSource = interaction, indication = null) { activity.master() },
         contentAlignment = Alignment.Center,
@@ -233,29 +278,73 @@ private fun AmButton(state: CameraState, activity: ComposeCameraActivity, unit: 
 }
 
 @Composable
-private fun ShutterButton(activity: ComposeCameraActivity, unit: Dp, rot: Float, onShutterBounds: (androidx.compose.ui.geometry.Rect) -> Unit) {
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private fun ShutterButton(state: CameraState, activity: ComposeCameraActivity, unit: Dp, rot: Float, onShutterBounds: (androidx.compose.ui.geometry.Rect) -> Unit) {
     val u = unit.value
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) .92f else 1f, ThymeSlowSpatialSpring, label = "shutterScale")
     val corner by animateFloatAsState(if (pressed) 46f else 50f, ThymeSlowSpatialSpring, label = "shutterCorner")
     val shape = RoundedCornerShape(percent = corner.roundToInt())
+    val capturing = isCaptureActive(state)
+    val waveAlpha by animateFloatAsState(if (capturing) 1f else 0f, ThymeSlowEffectsSpring, label = "shutterWaveAlpha")
+    val wavyProgress by animateFloatAsState(
+        targetValue = if (capturing) captureProgressOf(state) else 0f,
+        animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
+        label = "shutterWavyProgress",
+    )
+    val speedScale = LocalThymeMotionConfig.current.speed.stiffnessScale
+    val infinite = rememberInfiniteTransition(label = "shutterBreath")
+    val pulse by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween((1500f / speedScale).toInt(), easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "shutterGlowPulse",
+    )
+    val waveSpin by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween((2600f / speedScale).toInt(), easing = LinearEasing), RepeatMode.Restart),
+        label = "shutterWaveSpin",
+    )
+    val glowAlpha by animateFloatAsState(
+        when {
+            capturing -> .28f + .08f * pulse
+            pressed -> .34f
+            else -> .28f
+        },
+        ThymeSlowEffectsSpring, label = "shutterGlowAlpha",
+    )
     Box(
         Modifier
             .offset(x = (162f * u).dp, y = (163.667f * u).dp)
             .size((106f * u).dp)
             .onGloballyPositioned { coords -> onShutterBounds(coords.boundsInWindow()) }
-            .graphicsLayer { rotationZ = rot },
+            .graphicsLayer { rotationZ = rot }
+            .softRadialGlow(MaterialTheme.colorScheme.primary, glowAlpha, .72f),
         contentAlignment = Alignment.Center,
     ) {
         // 106.dp circular flat progress ring: diameter 102, thickness 5.
         val ringTrack = MaterialTheme.colorScheme.surfaceContainerHighest
         val ringColor = MaterialTheme.colorScheme.primary
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - waveAlpha }) {
             val sw = 5f * size.width / 106f
             val r = (102f * size.width / 106f - sw) / 2f
             drawCircle(color = ringTrack, radius = r, style = Stroke(sw))
             drawCircle(color = ringColor, radius = r, style = Stroke(sw))
+        }
+        // Material 3 1.5.0 supplies the official CircularWavyProgressIndicator (verified in
+        // the local material3-1.5.0 material3.aar classes). It gives the closed sinusoidal
+        // wavy ring; we rotate it slowly and drive progress from the real capture stage.
+        if (waveAlpha > .001f) {
+            CircularWavyProgressIndicator(
+                progress = { wavyProgress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = waveAlpha; rotationZ = waveSpin },
+                color = ringColor,
+                trackColor = ringTrack,
+                stroke = Stroke(width = 5f * u, cap = StrokeCap.Round),
+                trackStroke = Stroke(width = 5f * u, cap = StrokeCap.Round),
+            )
         }
         // Pure solid primary 78.dp disc — no "拍摄" text. Expressive press morphs scale + corner.
         Box(

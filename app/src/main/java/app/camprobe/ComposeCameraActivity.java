@@ -96,7 +96,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private static final long SPLASH_PLATE_FADE_MS = 150L;
     private static final float SPLASH_PLATE_ALPHA = 0.44f;
     private static final float SPLASH_PLATE_SP = 10.5f;
-    private static final float SPLASH_PLATE_EXTRA_PX = 5f;
+    private static final float SPLASH_PLATE_EXTRA_PX = 8f;
     private static final float SPLASH_PLATE_TRACKING = 0.14f;
     private static final int SPLASH_PLATE_COLOR = 0xFFF5F5F7;
     private static final long SPLASH_OVERLAY_POLL_MS = 72L;

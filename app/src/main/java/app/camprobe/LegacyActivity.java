@@ -912,6 +912,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private static final int STATUS_ROT_TOP_DP = 118, STATUS_ROT_RIGHT_DP = 18;
     private volatile int deviceRotation = 0;
     private OrientationEventListener overlayOrientationListener;
+    private volatile int lastOrientationRaw = OrientationEventListener.ORIENTATION_UNKNOWN;
     private ValueAnimator overlayAnimator;
     private int overlayAppliedDeg = -1;
     private static final long OVERLAY_ANIM_MS = 320L;
@@ -1266,14 +1267,38 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             @Override public void onOrientationChanged(int orientation) {
                 if (forcedOverlayForTest) return;
                 if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return;
-                int deg = (((orientation + 45) / 90) * 90) % 360;
-                if (deg != deviceRotation) {
-                    deviceRotation = deg;
-                    ThymeLogger.i(TAG, "ORIENT deg=" + deg);
-                    runOnUiThread(new Runnable() { public void run() { applyOverlayOrientation(deviceRotation); } });
-                }
+                lastOrientationRaw = orientation;
+                applyOrientationSample(orientation, "sensor");
             }
         };
+    }
+
+    /**
+     * Orientation update with 10-degree hysteresis around the 45-degree quadrant boundaries.
+     * The old hard (orientation + 45) / 90 rounding could flip 0<->90<->270 while the phone
+     * was held near a boundary, making the level's 0/180-degree arcs look pinned while the
+     * rest of the UI remained in the previous quadrant.  We only accept a new quadrant when
+     * the raw sample is at least 55 degrees away from the current quadrant, so the static
+     * arc layer and the gravity-derived roll share one stable rotation value.
+     */
+    private void applyOrientationSample(int orientation, String source) {
+        if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return;
+        int deg = (((orientation + 45) / 90) * 90) % 360;
+        if (deg != deviceRotation) {
+            int d = ((orientation - deviceRotation) % 360 + 360) % 360;
+            if (d > 180) d -= 360;
+            if (Math.abs(d) >= 55) {
+                int old = deviceRotation;
+                deviceRotation = deg;
+                ThymeLogger.i(TAG, "ORIENT deg=" + deg + " raw=" + orientation + " from=" + old + " source=" + source);
+                runOnUiThread(new Runnable() { public void run() { applyOverlayOrientation(deviceRotation); } });
+            }
+        }
+    }
+
+    private void syncDeviceRotationFromLastOrientation() {
+        if (lastOrientationRaw != OrientationEventListener.ORIENTATION_UNKNOWN)
+            applyOrientationSample(lastOrientationRaw, "config");
     }
 
     // ===================== handoff #10 task 1: realtime preview parameters =====================
@@ -4641,6 +4666,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         if (overlayOrientationListener != null) {
             try { if (overlayOrientationListener.canDetectOrientation()) overlayOrientationListener.enable(); } catch (Throwable t) {}
         }
+        syncDeviceRotationFromLastOrientation();
         applyOverlayOrientation(deviceRotation);
         engageLowTempChargeLimit("onResume");
     }
@@ -4976,6 +5002,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         super.onConfigurationChanged(nc);
         // Overlay rotation/position is driven by the physical orientation sensor (works while the
         // Activity itself stays portrait-locked), not by Configuration.orientation.
+        syncDeviceRotationFromLastOrientation();
         applyOverlayOrientation(deviceRotation);
     }
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { previewSurfaceReady = false; ThymeLogger.i(TAG, "CAMERA_SURFACE_DESTROYED"); return true; }
