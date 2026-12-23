@@ -330,16 +330,34 @@ internal object TonalMath {
 		),
     )
 
+    /**
+     * Phase 4 secondaryContainer / onSecondaryContainer audit (all six palettes re-checked).
+     *
+     * The measured m3e-theme secondary-container for blueprint is #132a23 (H≈157°, dark
+     * green) while its surface family is ink-navy — on the PRO chips and the
+     * `仅 DNG · 已收口` chip that reads as a foreign green. Replace only that pair with a
+     * restrained blue-grey (same value family as surfaceContainerHigh #161f36):
+     *   #24324B on #C7D5F3, contrast 8.72:1 (was 6.10:1).
+     * Other five palettes were checked against their own theme: iris/lagoon/pine/ember keep
+     * their measured secondaryContainer (harmonious family); graphite is #474747/#e2e2e2
+     * (neutral charcoal) — no change. No other pair overridden.
+     */
+    private val SECONDARY_CONTAINER_OVERRIDE: Map<String, LongArray> = mapOf(
+        "blueprint" to longArrayOf(0xFF24324BL, 0xFFC7D5F3L),
+    )
+
     fun darkColorScheme(seed: Color, variant: ThymePaletteVariant): ColorScheme {
         val key = SEED_KEY[seed.toArgb()] ?: return legacyDarkColorScheme(seed, variant)
         val m = MEASURED[key] ?: return legacyDarkColorScheme(seed, variant)
         fun c(name: String): Color = Color(m.getValue(name))
+        val so = SECONDARY_CONTAINER_OVERRIDE[key]
         return darkColorScheme(
             primary = c("primary"), onPrimary = c("onPrimary"),
             primaryContainer = c("primaryContainer"), onPrimaryContainer = c("onPrimaryContainer"),
             inversePrimary = c("inversePrimary"),
             secondary = c("secondary"), onSecondary = c("onSecondary"),
-            secondaryContainer = c("secondaryContainer"), onSecondaryContainer = c("onSecondaryContainer"),
+            secondaryContainer = if (so != null) Color(so[0]) else c("secondaryContainer"),
+            onSecondaryContainer = if (so != null) Color(so[1]) else c("onSecondaryContainer"),
             tertiary = c("tertiary"), onTertiary = c("onTertiary"),
             tertiaryContainer = c("tertiaryContainer"), onTertiaryContainer = c("onTertiaryContainer"),
             background = c("background"), onBackground = c("onBackground"),

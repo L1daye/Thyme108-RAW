@@ -19,8 +19,8 @@ android {
         applicationId = "app.thyme108.compose"
         minSdk = 29
         targetSdk = 33
-        versionCode = 4
-        versionName = "0.3.1-compose"
+        versionCode = 5
+        versionName = "0.4.0-compose"
     }
 
     buildTypes {

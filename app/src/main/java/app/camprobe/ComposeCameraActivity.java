@@ -53,6 +53,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private View quickReviewRoot;
     private String cachedVersionName = "";
     private String splashSpeedTier = "medium";
+    private static boolean composeSplashShown = false;
+    private View composeSplashView;
+    private ThymeSplashWordmarkView composeSplashWordmark;
 
     // Fields that belonged to the deleted Web UI host, kept as inert defaults for the snapshot contract.
     private volatile boolean tripodWaitingStable = false;
@@ -119,10 +122,48 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         savedStateRegistryController.performRestore(b);
         super.onCreate(b);
         try { cachedVersionName = String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Throwable ignored) { cachedVersionName = ""; }
+        try { splashSpeedTier = getSharedPreferences("thyme108_prefs", MODE_PRIVATE).getString("splash_speed_tier", "medium"); } catch (Throwable ignored) { splashSpeedTier = "medium"; }
+        if (!"fast".equals(splashSpeedTier) && !"slow".equals(splashSpeedTier)) splashSpeedTier = "medium";
         lifecycleRegistry.setCurrentState(Lifecycle.State.CREATED);
         cameraBridge = new NativeCameraBridge(this);
         attachComposeShell();
+        maybeShowComposeSplash(b == null);
         maybeStartMcpBridge();
+    }
+
+    /**
+     * 开屏独立板块（Phase 4 轻量挂载）：只实例化既有 ThymeSplashWordmarkView 并按原有
+     * configureSpeedTier/startWriting 原参数播放；完全不经过 Compose 的 MotionScheme。
+     * 不复制 v0.9.36 的 icon 淡入 / 飞行 / ring 反色全流程（留 Phase 5 精调）。
+     */
+    private void maybeShowComposeSplash(boolean cold) {
+        if (!cold || composeSplashShown) return;
+        composeSplashShown = true;
+        try {
+            ViewGroup content = (ViewGroup) findViewById(android.R.id.content);
+            FrameLayout layer = new FrameLayout(this);
+            layer.setBackgroundColor(Color.BLACK);
+            layer.setClickable(true); layer.setFocusable(true);
+            ThymeSplashWordmarkView wm = new ThymeSplashWordmarkView(this);
+            wm.configureSpeedTier(splashSpeedTier);
+            wm.setClickable(false); wm.setFocusable(false);
+            layer.addView(wm, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER));
+            content.addView(layer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            composeSplashView = layer; composeSplashWordmark = wm;
+            Log.i(TAG, "COMPOSE_SPLASH show tier=" + splashSpeedTier + " totalMs=" + wm.getActiveWriteTotalMs());
+            wm.post(new Runnable() { public void run() {
+                wm.startWriting(wm.getActiveWriteTotalMs(), new ThymeSplashWordmarkView.WritingListener() {
+                    public void onWritingStart(long realtimeMs, long plannedDurationMs) { Log.i(TAG, "COMPOSE_SPLASH start tier=" + splashSpeedTier + " plannedMs=" + plannedDurationMs); }
+                    public void onWritingProgress(long realtimeMs, float progress) { }
+                    public void onWritingComplete(long realtimeMs, long writeMs) {
+                        Log.i(TAG, "COMPOSE_SPLASH complete writeMs=" + writeMs);
+                        View v = composeSplashView;
+                        if (v != null) v.animate().alpha(0f).setDuration(180L).withEndAction(new Runnable() { public void run() { try { ViewGroup c = (ViewGroup) findViewById(android.R.id.content); c.removeView(v); } catch (Throwable ignored) {} } }).start();
+                        composeSplashView = null; composeSplashWordmark = null;
+                    }
+                });
+            }});
+        } catch (Throwable t) { Log.w(TAG, "COMPOSE_SPLASH fail " + t); }
     }
 
     @Override protected void onResume() {
@@ -183,6 +224,40 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         if (mcpBridgeServer != null) { try { mcpBridgeServer.shutdown(); } catch (Throwable ignored) {} mcpBridgeServer = null; }
         super.onDestroy();
         lifecycleRegistry.setCurrentState(Lifecycle.State.DESTROYED);
+    }
+
+    /** Real SAF document plumbing for the preset/cube actions (Activity result path). */
+    @Override protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        try {
+            android.net.Uri uri = data.getData();
+            if (requestCode == REQ_SAF_PRESET_EXPORT) {
+                byte[] b = exportPresets().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                java.io.OutputStream os = getContentResolver().openOutputStream(uri);
+                try { os.write(b); os.flush(); } finally { os.close(); }
+                safPresetSeq++; safPresetResult = "exported " + b.length + " bytes"; safPresetState = "ok";
+                Log.i(TAG, "SAF_PRESET_EXPORT " + b.length + " bytes");
+            } else if (requestCode == REQ_SAF_PRESET_IMPORT) {
+                byte[] b = readSafBytes(uri, 32768);
+                String res = importPresets(new String(b, java.nio.charset.StandardCharsets.UTF_8));
+                safPresetSeq++; safPresetResult = res; safPresetState = "ok";
+                Log.i(TAG, "SAF_PRESET_IMPORT " + res);
+            } else if (requestCode == REQ_SAF_CUBE_IMPORT) {
+                byte[] b = readSafBytes(uri, 4 * 1024 * 1024);
+                String nm = uri.getLastPathSegment(); if (nm == null || nm.isEmpty()) nm = "custom.cube"; else { int k = nm.lastIndexOf('/'); if (k >= 0) nm = nm.substring(k + 1); }
+                String res = importCubeFromBytes(b, nm);
+                safCubeSeq++; safCubeResult = res; safCubeState = "ok";
+                Log.i(TAG, "SAF_CUBE_IMPORT " + res);
+            }
+        } catch (Throwable t) { Log.w(TAG, "onActivityResult " + requestCode + " " + t); safPresetResult = "error " + t; safCubeResult = "error " + t; }
+    }
+    private byte[] readSafBytes(android.net.Uri uri, int max) throws Exception {
+        java.io.InputStream in = getContentResolver().openInputStream(uri);
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192]; int n;
+        try { while ((n = in.read(buf)) > 0) { if (bo.size() + n > max) throw new IllegalArgumentException("file too large > " + max); bo.write(buf, 0, n); } } finally { in.close(); }
+        return bo.toByteArray();
     }
 
     // ---------- opt-in loopback ThymeMcpBridgeServer debug bridge (default off) ----------
@@ -341,8 +416,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public String importPresets(String json) { return invokeStringOnUi("importPresetBackup", json == null ? "" : json); }
     public String exportPresetFile() { return invokeStringOnUi("exportPresetBackupFile"); }
     public String importPresetFile() { return invokeStringOnUi("importPresetBackupFile"); }
-    public void exportPresetsSaf() { toast("Phase 2: 预设导出 UI 后续接入"); }
-    public void importPresetsSaf() { toast("Phase 2: 预设导入 UI 后续接入"); }
+    private static final int REQ_SAF_PRESET_EXPORT = 6101, REQ_SAF_PRESET_IMPORT = 6102, REQ_SAF_CUBE_IMPORT = 6103;
+
+    public void exportPresetsSaf() { post(new Runnable() { public void run() { try { android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT); i.addCategory(android.content.Intent.CATEGORY_OPENABLE); i.setType("application/json"); i.putExtra(android.content.Intent.EXTRA_TITLE, "thyme108_presets.json"); startActivityForResult(i, REQ_SAF_PRESET_EXPORT); } catch (Throwable t) { Log.w(TAG, "exportPresetsSaf " + t); } } }); }
+    public void importPresetsSaf() { post(new Runnable() { public void run() { try { android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT); i.addCategory(android.content.Intent.CATEGORY_OPENABLE); i.setType("application/json"); startActivityForResult(i, REQ_SAF_PRESET_IMPORT); } catch (Throwable t) { Log.w(TAG, "importPresetsSaf " + t); } } }); }
     public void shutter() { post(new Runnable() { public void run() { call("onShutterClick"); } }); }
     public void tripodCancel() { }
     public void hapticDial(int major) { post(new Runnable() { public void run() { call("nativeDialHaptic", major == 0 ? 0 : 1); } }); }
@@ -362,7 +439,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public String lookProbe() { return lookProbeJson().toString(); }
     public String captureRecords() { JSONArray a = new JSONArray(); synchronized (captureRecordsLock) { for (CaptureRecord r : captureRecords) a.put(r.toJson()); } return a.toString(); }
     public String quickReviewInfo() { JSONObject o = new JSONObject(); try { o.put("open", false); o.put("zoom100", false); } catch (Throwable ignored) {} return o.toString(); }
-    public void importLookCubeSaf() { toast("Phase 2: Look 导入 UI 后续接入"); }
+    public void importLookCubeSaf() { post(new Runnable() { public void run() { try { android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT); i.addCategory(android.content.Intent.CATEGORY_OPENABLE); i.setType("*/*"); startActivityForResult(i, REQ_SAF_CUBE_IMPORT); } catch (Throwable t) { Log.w(TAG, "importLookCubeSaf " + t); } } }); }
     public void master() { post(new Runnable() { public void run() { call("onMasterToggle"); } }); }
     public void flash() { post(new Runnable() { public void run() { call("onFlashClick"); } }); }
     public void meter() { post(new Runnable() { public void run() { call("onMeterClick"); } }); }
@@ -414,8 +491,31 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("lowTempChargeLimit".equals(key)) { p.edit().putBoolean(ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT, "1".equals(value)).apply(); if ("1".equals(value)) engageLowTempChargeLimit("setting_on"); else restoreLowTempChargeLimit("setting_off"); }
         else if ("loupeEnabled".equals(key)) { p.edit().putBoolean("mf_loupe_enabled", "1".equals(value)).apply(); field("mfLoupeEnabled").setBoolean(this, "1".equals(value)); }
         else if ("volumeShutter".equals(key)) p.edit().putBoolean("volume_shutter_enabled", "1".equals(value)).apply();
+        else if ("exifArtistEnabled".equals(key)) p.edit().putBoolean("exif_artist_enabled", "1".equals(value)).apply();
+        else if ("exifArtistText".equals(key)) p.edit().putString("exif_artist_text", value == null ? "" : value).apply();
+        else if ("exifCopyrightEnabled".equals(key)) p.edit().putBoolean("exif_copyright_enabled", "1".equals(value)).apply();
+        else if ("exifCopyrightText".equals(key)) p.edit().putString("exif_copyright_text", value == null ? "" : value).apply();
+        else if ("exifGpsEnabled".equals(key)) p.edit().putBoolean("exif_gps_enabled", "1".equals(value)).apply();
+        else if ("hapticGear".equals(key)) method("setHapticGear", int.class).invoke(this, Integer.parseInt(value));
+        else if ("hapticTest".equals(key)) method("hapticTest", int.class).invoke(this, Integer.parseInt(value));
+        else if ("splashSpeedTier".equals(key)) { String t = "fast".equals(value) || "slow".equals(value) ? value : "medium"; splashSpeedTier = t; p.edit().putString("splash_speed_tier", t).apply(); }
+        else if ("minShutter".equals(key)) { String t = ThymeSettings.normalizeMinShutter(value); field("minShutter").set(this, t); p.edit().putString(ThymeSettings.PREF_MIN_SHUTTER, t).apply(); }
+        else if ("ettrEnabled".equals(key)) { field("ettrEnabled").setBoolean(this, "1".equals(value)); p.edit().putBoolean(ThymeSettings.PREF_ETTR_ENABLED, "1".equals(value)).apply(); }
+        else if ("tripodStabilityTrigger".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_TRIPOD_STABILITY_TRIGGER, "1".equals(value)).apply();
+        else if ("grayFrames".equals(key)) { int v = ThymeSettings.normalizeGrayFrames(Integer.parseInt(value)); field("grayFrames").setInt(this, v); p.edit().putInt(ThymeSettings.PREF_GRAY_FRAMES, v).apply(); }
+        else if ("grayZonePct".equals(key)) { int v = ThymeSettings.normalizeGrayZonePct(Integer.parseInt(value)); field("grayZonePct").setInt(this, v); p.edit().putInt(ThymeSettings.PREF_GRAY_ZONE_PCT, v).apply(); }
+        else if ("burstCount".equals(key)) method("setBurstCountValue", int.class).invoke(this, Integer.parseInt(value));
+        else if ("burstInterval".equals(key)) method("setBurstIntervalValue", int.class).invoke(this, Integer.parseInt(value));
         else p.edit().putString(key, value == null ? "" : value).apply();
     }
+
+    /** ToolsDrawer 开始定时连拍 / 停止连拍 入口：直连 LegacyActivity 的既有串行连拍状态机。 */
+    public void burstAction() { post(new Runnable() { public void run() { try { method("onBurstAction").invoke(ComposeCameraActivity.this); } catch (Throwable t) { Log.w(TAG, "burstAction " + t); } } }); }
+
+    /** 诊断日志：直接接 ThymeLogger 的异步导出（真实写 Download/Thyme108_logs）。 */
+    public void exportDiagnostics() { ThymeLogger.exportAsync(this, "manual", new ThymeLogger.Callback() { public void onDone(String message, boolean ok) { Log.i(TAG, "DIAG_EXPORT ok=" + ok + " " + message); android.widget.Toast.makeText(ComposeCameraActivity.this, "导出诊断日志：" + message, android.widget.Toast.LENGTH_LONG).show(); } }); }
+    /** 诊断日志：清空 App 私有 logs、内存 PRV 环与 Download/Thyme108_logs 导出文件。 */
+    public void clearDiagnostics() { ThymeLogger.clearAsync(this, new ThymeLogger.Callback() { public void onDone(String message, boolean ok) { Log.i(TAG, "DIAG_CLEAR ok=" + ok + " " + message); android.widget.Toast.makeText(ComposeCameraActivity.this, message, android.widget.Toast.LENGTH_SHORT).show(); } }); }
 
     private JSONObject snapshot() {
         JSONObject o = new JSONObject();
@@ -559,6 +659,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("aebEmaShotMs", ((Number) getVal("aebEmaShotMs")).longValue());
             o.put("aebDone", getInt("aebDone"));
             o.put("aebIndex", getInt("aebIndex"));
+            o.put("burstActive", getBool("burstActive"));
+            o.put("burstCount", getInt("burstCount"));
+            o.put("burstIntervalSec", getInt("burstIntervalSec"));
             o.put("focusBracket", focusBracketStateJson());
             o.put("rawCompute", rawComputeStateJson());
             o.put("levelEnabled", p0().getBoolean("level_enabled", false));

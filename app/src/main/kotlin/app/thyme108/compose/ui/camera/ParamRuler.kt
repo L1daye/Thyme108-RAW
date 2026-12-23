@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.tabularNums
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -287,8 +288,12 @@ fun ParamRuler(
                     strokeWidth = (if (major) 1.3f else 1f) * s, cap = StrokeCap.Round,
                 )
             }
-            // Major value labels only; tabular numerals.
+            // Major value labels only; tabular numerals.  Collision guard: walk from the
+            // centre outward and require >= 6 design-px between two label boxes (minimum
+            // pixel spacing).  This kills the old `1/131/10 ... 1/31/2.50.6s` clump.
+            val labelCandidates = ArrayList<Triple<Int, androidx.compose.ui.text.TextLayoutResult, Float>>()
             for (i in minIndex..maxIndex) {
+                if (!rulerIsMajor(kind, i)) continue
                 val text = rulerLabel(kind, i)
                 if (text.isEmpty()) continue
                 val layout = textMeasurer.measure(
@@ -297,12 +302,21 @@ fun ParamRuler(
                         fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = (11f * u).sp,
-                    ),
+                    ).tabularNums(),
                 )
+                labelCandidates.add(Triple(i, layout, xOf(i)))
+            }
+            labelCandidates.sortBy { kotlin.math.abs(it.third - center) }
+            val placedLabels = ArrayList<Pair<Float, Float>>()
+            for ((i, layout, x) in labelCandidates) {
                 val half = layout.size.width / 2f
-                val x = xOf(i)
                 if (x - half < -1f * s || x + half > size.width + 1f * s) continue
-                drawText(layout, color = onSurface.copy(alpha = .86f), topLeft = Offset(x - half, (if (dofMode) 51f else 58f) * s - layout.size.height / 2f))
+                val l = x - half; val r = x + half
+                if (placedLabels.any { l < it.second + 6f * s && r > it.first - 6f * s }) continue
+                placedLabels.add(l to r)
+                // Label centre moved 58 -> 62 design-px (+4dp) so the centre pointer never
+                // touches numbers such as 100 (pointer itself is also shortened below).
+                drawText(layout, color = onSurface.copy(alpha = .86f), topLeft = Offset(l, (if (dofMode) 51f else 62f) * s - layout.size.height / 2f))
             }
 
             // F-mode DOF band + hyperfocal diamond + estimate line (v0.9.26).
@@ -343,10 +357,11 @@ fun ParamRuler(
             drawRect(Brush.horizontalGradient(listOf(bgColor, bgColor.copy(alpha = 0f)), startX = 0f, endX = fadeW), Offset(0f, 0f), Size(fadeW, size.height))
             drawRect(Brush.horizontalGradient(listOf(bgColor.copy(alpha = 0f), bgColor), startX = size.width - fadeW, endX = size.width), Offset(size.width - fadeW, 0f), Size(fadeW, size.height))
 
-            // Fixed centre pointer: 2px primary bar, 48px tall, from y=6.
+            // Fixed centre pointer: 2px primary bar; bottom ends at 44 design-px, clear of
+            // the label band which starts around 53 design-px after the +4dp shift.
             val px = center
-            drawLine(primary.copy(alpha = .20f), Offset(px, 6f * s), Offset(px, 54f * s), strokeWidth = 6f * s, cap = StrokeCap.Round)
-            drawLine(primary, Offset(px, 6f * s), Offset(px, 54f * s), strokeWidth = 2f * s, cap = StrokeCap.Round)
+            drawLine(primary.copy(alpha = .20f), Offset(px, 6f * s), Offset(px, 44f * s), strokeWidth = 6f * s, cap = StrokeCap.Round)
+            drawLine(primary, Offset(px, 6f * s), Offset(px, 44f * s), strokeWidth = 2f * s, cap = StrokeCap.Round)
         }
     }
 }

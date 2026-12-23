@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.settings.SettingsPage
 
 /**
  * Two-page pull-down tool drawer (常用 / 快捷) — v0.9.36 iconography.
@@ -65,7 +66,7 @@ import app.thyme108.compose.bridge.CameraState
  * stand-in geometric glyphs anywhere.  Closed state is not composed at all.
  */
 @Composable
-fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraActivity, unit: Dp, onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
+fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraActivity, unit: Dp, onDismiss: () -> Unit, onOpenSettings: (SettingsPage) -> Unit) {
     if (!visible) return
     val u = unit.value
     var page by remember { mutableIntStateOf(0) }
@@ -116,7 +117,7 @@ private fun DrawerTabs(page: Int, onPage: (Int) -> Unit, u: Float) {
 }
 
 @Composable
-private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burstOpen: Boolean, onBurstOpen: (Boolean) -> Unit, burstAeb: Boolean, onBurstAeb: (Boolean) -> Unit, aebCount: Int, onAebCount: (Int) -> Unit, aebStep: Int, onAebStep: (Int) -> Unit, onOpenSettings: () -> Unit, u: Float) {
+private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burstOpen: Boolean, onBurstOpen: (Boolean) -> Unit, burstAeb: Boolean, onBurstAeb: (Boolean) -> Unit, aebCount: Int, onAebCount: (Int) -> Unit, aebStep: Int, onAebStep: (Int) -> Unit, onOpenSettings: (SettingsPage) -> Unit, u: Float) {
     Row(Modifier.fillMaxWidth().height((42f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(50)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((2f * u).dp)) {
         listOf(0 to "关", 2 to "2S", 5 to "5S", 10 to "10S").forEach { (sec, label) ->
             val on = state.countdown == sec
@@ -132,7 +133,7 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
     Spacer(Modifier.height((10f * u).dp))
     Column(verticalArrangement = Arrangement.spacedBy((6f * u).dp)) {
         Row(Modifier.fillMaxWidth()) {
-            DrawerTile("设置", Icons.Filled.Settings, false, Modifier.weight(1f), u) { onOpenSettings() }
+            DrawerTile("设置", Icons.Filled.Settings, false, Modifier.weight(1f), u) { onOpenSettings(SettingsPage.CAMERA) }
             DrawerTile("参考线", Icons.Filled.GridOn, state.grid != 0, Modifier.weight(1f), u) { activity.setting("grid", when (state.grid) { 0 -> "thirds"; 1 -> "golden"; else -> "off" }) }
             DrawerTile("定时连拍", Icons.Filled.Timer, burstOpen, Modifier.weight(1f), u) { onBurstOpen(!burstOpen) }
         }
@@ -145,16 +146,36 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
     if (burstOpen) {
         Spacer(Modifier.height((8f * u).dp))
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(18.dp)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((4f * u).dp)) {
-            Text("定时连拍", Modifier.weight(1f).background(if (!burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape((14f * u).dp)).clickable { onBurstAeb(false) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (!burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("包围曝光 AEB", Modifier.weight(1f).background(if (burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape((14f * u).dp)).clickable { onBurstAeb(true) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("定时连拍", Modifier.weight(1f).clip(RoundedCornerShape((14f * u).dp)).background(if (!burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { if (state.aebActive || state.aebArmed) activity.aebCancel(); onBurstAeb(false) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (!burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("包围曝光 AEB", Modifier.weight(1f).clip(RoundedCornerShape((14f * u).dp)).background(if (burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { onBurstAeb(true) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (burstAeb) {
-            Row(horizontalArrangement = Arrangement.spacedBy((5f * u).dp)) { listOf(3 to "3 张", 5 to "5 张").forEach { (v, l) -> Text(l, Modifier.clickable { onAebCount(v) }.padding((4f * u).dp), fontSize = (11f * u).sp, color = if (aebCount == v) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) } }
-            Row(horizontalArrangement = Arrangement.spacedBy((5f * u).dp)) { listOf(5 to "±0.5 EV", 10 to "±1 EV", 20 to "±2 EV").forEach { (v, l) -> Text(l, Modifier.clickable { onAebStep(v) }.padding((4f * u).dp), fontSize = (11f * u).sp, color = if (aebStep == v) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) } }
-            Text("固定机位 · $aebCount 张串行 −Δ / 0 / +Δ · 完成后还原参数", fontSize = (10f * u).sp)
-            Text(if (state.aebActive || state.aebArmed) "取消 AEB" else "开始 AEB", color = MaterialTheme.colorScheme.primary, fontSize = (12f * u).sp, modifier = Modifier.clickable { if (state.aebActive || state.aebArmed) activity.aebCancel() else activity.aebConfig(aebCount, aebStep, true) }.padding((4f * u).dp))
+            BurstChoiceRow("张数", listOf(3 to "3 张", 5 to "5 张").map { it.first.toString() to it.second }, aebCount.toString(), u) { onAebCount(it.toInt()); activity.aebConfig(it.toInt(), aebStep, state.aebArmed && !state.aebActive) }
+            BurstChoiceRow("步长", listOf(5 to "±0.5 EV", 10 to "±1 EV", 20 to "±2 EV").map { it.first.toString() to it.second }, aebStep.toString(), u) { onAebStep(it.toInt()); activity.aebConfig(aebCount, it.toInt(), state.aebArmed && !state.aebActive) }
+            Text("固定机位 · $aebCount 张串行 · ±${"%.1f".format(aebStep / 10f)} EV · 完成后还原参数", fontSize = (10f * u).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val aebRunning = state.aebArmed || state.aebActive
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                Text(
+                    if (state.aebActive) "取消 AEB（在途帧收尾）" else if (aebRunning) "取消 AEB 待命" else "启用 AEB ${aebCount}张 ±${"%.1f".format(aebStep / 10f)} EV",
+                    color = if (aebRunning) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimary,
+                    fontSize = (12f * u).sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(if (aebRunning) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary)
+                        .clickable { if (state.aebActive) activity.aebCancel() else if (state.aebArmed) activity.aebConfig(aebCount, aebStep, false) else activity.aebConfig(aebCount, aebStep, true) }
+                        .padding(horizontal = (14f * u).dp, vertical = (7f * u).dp),
+                )
+            }
         } else {
-            Text("张数 3 / 5 / 10 / ∞ · 间隔 0s / 3s / 5s / 10s / 30s · 定时连拍", fontSize = (10f * u).sp)
+            BurstChoiceRow("张数", listOf("3" to "3", "5" to "5", "10" to "10", "-1" to "∞"), state.burstCount.toString(), u) { activity.setting("burstCount", it) }
+            BurstChoiceRow("间隔", listOf("0" to "0s", "3" to "3s", "5" to "5s", "10" to "10s", "30" to "30s"), state.burstIntervalSec.toString(), u) { activity.setting("burstInterval", it) }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                Text(
+                    if (state.burstActive) "停止连拍" else "开始定时连拍",
+                    color = MaterialTheme.colorScheme.onPrimary, fontSize = (13f * u).sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(MaterialTheme.colorScheme.primary)
+                        .clickable { activity.burstAction() }
+                        .padding(horizontal = (18f * u).dp, vertical = (8f * u).dp),
+                )
+            }
         }
     }
     Spacer(Modifier.height((9f * u).dp))
@@ -178,10 +199,31 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy((5f * u).dp), verticalAlignment = Alignment.CenterVertically) {
             Text("预设", fontSize = (10.5f * u).sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = (2f * u).dp))
-            ProChip("C1", state.presetC1Saved, Modifier.weight(1f), u) { activity.applyPreset("C1") }
-            ProChip("C2", state.presetC2Saved, Modifier.weight(1f), u) { activity.applyPreset("C2") }
-            ProChip("C3", state.presetC3Saved, Modifier.weight(1f), u) { activity.applyPreset("C3") }
-            ProChip("设置…", false, Modifier.weight(1f), u) { onOpenSettings() }
+            ProChip("C1", state.presetC1Saved, Modifier.weight(1f), u) { if (state.presetC1Saved) activity.applyPreset("C1") else onOpenSettings(SettingsPage.PRO) }
+            ProChip("C2", state.presetC2Saved, Modifier.weight(1f), u) { if (state.presetC2Saved) activity.applyPreset("C2") else onOpenSettings(SettingsPage.PRO) }
+            ProChip("C3", state.presetC3Saved, Modifier.weight(1f), u) { if (state.presetC3Saved) activity.applyPreset("C3") else onOpenSettings(SettingsPage.PRO) }
+            ProChip("设置…", false, Modifier.weight(1f), u) { onOpenSettings(SettingsPage.PRO) }
+        }
+    }
+}
+
+@Composable
+private fun BurstChoiceRow(label: String, options: List<Pair<String, String>>, selected: String, u: Float, onSelect: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = (11.5f * u).sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width((30f * u).dp))
+        Row(
+            Modifier.weight(1f).height((32f * u).dp).clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding((2f * u).dp),
+            horizontalArrangement = Arrangement.spacedBy((2f * u).dp),
+        ) {
+            options.forEach { (value, text) ->
+                val on = value == selected
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50)).background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { onSelect(value) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text, fontSize = (11.5f * u).sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
         }
     }
 }

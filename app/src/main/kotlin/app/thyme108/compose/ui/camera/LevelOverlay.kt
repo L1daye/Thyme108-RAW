@@ -131,20 +131,26 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
 
             if (normal > .001f) {
                 if (state.levelStyle == "minimal") {
+                    // Layer order is the fix for the white line through the readout plate:
+                    // 1) zero-gap notch ticks (below), 2) tilt-following horizon wings,
+                    // 3) smoked readout plate LAST (topmost, near-opaque) so no core line
+                    //    can ever be painted through "R +89.6° · P +0.7°".
                     withTransform({ translate(cx, cy); rotate(uiAngle, Offset.Zero) }) {
                         for (sg in listOf(-1f, 1f)) {
                             coreBlend(linePath(sg * 63f * s, -3.2f * s, sg * 63f * s, 3.2f * s), 1.05f, .94f)
                             coreBlend(linePath(sg * 56f * s, 0f, sg * 60f * s, 0f), .95f, .88f)
                         }
-                        val mfont = 12.5f
-                        val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, fontSize = (mfont * u).sp)).size.width
-                        drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s))
-                        drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s), style = Stroke(.8f * s))
-                        textAt(readout, 0f, 46f * s, mfont, if (good) green else ink, .98f)
                     }
                     withTransform({ translate(cx, cy); rotate(drawAngle, Offset.Zero) }) {
                         val p = Path().apply { moveTo(-56f * s, 0f); lineTo(-18f * s, 0f); moveTo(18f * s, 0f); lineTo(56f * s, 0f) }
                         coreBlend(p, 1.25f, .99f)
+                    }
+                    withTransform({ translate(cx, cy); rotate(uiAngle, Offset.Zero) }) {
+                        val mfont = 12.5f
+                        val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, fontSize = (mfont * u).sp)).size.width
+                        drawRoundRect(Color(0xF20A0A0E), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s))
+                        drawRoundRect(Color.White.copy(alpha = .26f), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s), style = Stroke(.8f * s))
+                        textAt(readout, 0f, 46f * s, mfont, if (good) green else ink, .98f)
                     }
                 } else {
                     withTransform({ translate(cx, cy); rotate(uiAngle, Offset.Zero) }) {
