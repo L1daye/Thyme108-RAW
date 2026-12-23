@@ -4,9 +4,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +46,8 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -57,13 +61,33 @@ import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.log2
 import kotlin.math.roundToInt
 
 private fun wbText(s: CameraState): String = when { !s.wbAuto -> if (s.wbMode == "manual") "${s.wbTempK}K" else "GREY"; else -> "AUTO" }
 private fun fText(s: CameraState): String = if (s.focusAuto) "AUTO" else focusLabelFromDiopter(s.fDiopter)
 private fun sText(s: CameraState): String = if (!s.shutterManual) "AUTO" else rulerShutterLabel(s.shutterIndex)
 private fun isoText(s: CameraState): String = if (!s.isoManual) "AUTO" else s.manualIso.toString()
-private fun evText(s: CameraState): String = if (s.ettrEnabled) String.format("%+.1f", s.ettrAppliedEv) else s.evUnits.toString()
+/** v0.9.36 measurementEv(): live metering readout shown only when ISO and shutter are both manual. */
+fun measurementEvText(s: CameraState): String {
+    val iso = s.manualIso.coerceAtLeast(1)
+    val seconds = s.manualShutterNs / 1_000_000_000.0
+    if (seconds <= 0.0) return "0.0"
+    val ev = log2(iso / 100.0) + log2(seconds / (1.0 / 125.0))
+    if (ev > 3.0) return ">+3.0"
+    if (ev < -3.0) return "<-3.0"
+    if (abs(ev) < .05) return "0.0"
+    return String.format(Locale.US, "%+.1f", ev)
+}
+
+fun evText(s: CameraState): String = when {
+    s.isoManual && s.shutterManual -> measurementEvText(s)
+    s.isoManual != s.shutterManual -> "--"
+    s.ettrEnabled -> String.format(Locale.US, "%+.1f", s.ettrAppliedEv)
+    else -> s.evUnits.toString()
+}
 
 /** v0.9.36 focus label: ∞ / metres with two decimals / centimetres. */
 private fun focusLabelFromDiopter(d: Float): String {
@@ -88,6 +112,7 @@ fun BottomControls(
     unit: Dp,
     openKind: String?,
     onSlotClick: (String) -> Unit,
+    onSlotDoubleClick: (String) -> Unit,
 ) {
     val rot = rememberShortestRotation(state.rotation)
     val u = unit.value
@@ -103,11 +128,11 @@ fun BottomControls(
             Modifier.align(Alignment.TopStart).fillMaxWidth().height((79f * u).dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ParamSlot("WB", wbText(state), !state.wbAuto, openKind == "wb", unit, rot) { onSlotClick("wb") }
-            ParamSlot("F", fText(state), !state.focusAuto, openKind == "focus", unit, rot) { onSlotClick("focus") }
-            ParamSlot("S", sText(state), state.shutterManual, openKind == "shutter", unit, rot) { onSlotClick("shutter") }
-            ParamSlot("ISO", isoText(state), state.isoManual, openKind == "iso", unit, rot) { onSlotClick("iso") }
-            ParamSlot("EV", evText(state), state.ettrEnabled, openKind == "ev", unit, rot) { onSlotClick("ev") }
+            ParamSlot("WB", wbText(state), !state.wbAuto, openKind == "wb", unit, rot, { onSlotClick("wb") }, { onSlotDoubleClick("wb") })
+            ParamSlot("F", fText(state), !state.focusAuto, openKind == "focus", unit, rot, { onSlotClick("focus") }, { onSlotDoubleClick("focus") })
+            ParamSlot("S", sText(state), state.shutterManual, openKind == "shutter", unit, rot, { onSlotClick("shutter") }, { onSlotDoubleClick("shutter") })
+            ParamSlot("ISO", isoText(state), state.isoManual, openKind == "iso", unit, rot, { onSlotClick("iso") }, { onSlotDoubleClick("iso") })
+            ParamSlot("EV", evText(state), state.ettrEnabled, openKind == "ev", unit, rot, { onSlotClick("ev") }, { onSlotDoubleClick("ev") })
         }
 
         // ── action row: exact v0.9.36 geometry (left/top in the 430-wide design frame) ──
@@ -120,6 +145,7 @@ fun BottomControls(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RowScope.ParamSlot(
     label: String,
@@ -129,6 +155,7 @@ private fun RowScope.ParamSlot(
     unit: Dp,
     rot: Float,
     onClick: () -> Unit,
+    onDoubleClick: () -> Unit,
 ) {
     val u = unit.value
     val shape = RoundedCornerShape((22f * u).dp)
@@ -146,7 +173,8 @@ private fun RowScope.ParamSlot(
             .clip(shape)
             .background(bg, shape)
             .border(1.dp, borderColor, shape)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .semantics { contentDescription = "$label $value，双击重置为自动" }
+            .combinedClickable(interactionSource = interaction, indication = null, onClick = onClick, onDoubleClick = onDoubleClick)
         Column(
             m,
             verticalArrangement = Arrangement.Center,
@@ -199,7 +227,7 @@ private fun AmButton(state: CameraState, activity: ComposeCameraActivity, unit: 
             color = if (manual) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.surface,
             fontSize = (29f * u).sp,
             fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
         )
     }
 }

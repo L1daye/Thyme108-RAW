@@ -1,6 +1,7 @@
 package app.thyme108.compose.ui.camera
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -31,9 +33,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +60,8 @@ import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 private val VfWhite = Color(0xFFF5F5F7)
 private val VfGreen = Color(0xFF8FE3A7)
@@ -70,17 +77,72 @@ fun ViewfinderOverlays(
     onCancelAeb: () -> Unit,
     onCancelTripod: () -> Unit,
     hideRawStackMarker: Boolean = false,
+    onTapFocus: (Float, Float) -> Unit = { _, _ -> },
 ) {
+    // Actual-tap camera-style 3x3 matrix focus indicator. It is owned here (not by a
+    // permanent centre reticle) and is repositioned on every tap.
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusEpoch by remember { mutableIntStateOf(0) }
+    var focusVisible by remember { mutableStateOf(false) }
+    var focusLocked by remember { mutableStateOf(false) }
+    val latestState by rememberUpdatedState(state)
+    val focusScale = remember { Animatable(1f) }
+
+    // Independent effect so the scale-in animation never delays the AF-state watcher below.
+    LaunchedEffect(focusEpoch) {
+        if (focusEpoch == 0) return@LaunchedEffect
+        focusScale.snapTo(.78f)
+        focusScale.animateTo(1f, animationSpec = ThymeMotionTokens.slowSpatialSpring<Float>())
+    }
+
+    LaunchedEffect(focusEpoch) {
+        if (focusEpoch == 0) return@LaunchedEffect
+        focusLocked = false
+        focusVisible = true
+        // Wait for this tap's AF trigger to go pending -> settle/lock (max 1.2s), then let
+        // the matrix linger 1000ms (inside the required 0.9-1.1s window) and fade out.
+        val startedAt = System.nanoTime()
+        var sawPending = false
+        while (isActive) {
+            val cur = latestState
+            if (cur.afPending) sawPending = true
+            if (sawPending && !cur.afPending) {
+                focusLocked = cur.afState == 2 || cur.afState == 4
+                break
+            }
+            if ((System.nanoTime() - startedAt) / 1_000_000L > 1200L) {
+                focusLocked = cur.afState == 2 || cur.afState == 4
+                break
+            }
+            delay(16L)
+        }
+        delay(1000L)
+        focusVisible = false
+    }
+
     Box(Modifier.fillMaxSize()) {
+        if (!state.independentAeEnabled) {
+            // Blank tap layer; the independent-AE drag layer owns the gesture when enabled.
+            Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    if (size.width > 0 && size.height > 0) {
+                        val nx = (pos.x / size.width).coerceIn(0f, 1f)
+                        val ny = (pos.y / size.height).coerceIn(0f, 1f)
+                        focusPoint = pos
+                        focusEpoch++
+                        onTapFocus(nx, ny)
+                    }
+                }
+            })
+        }
         if (state.grid != 0) GridOverlay(state.grid)
         CropFrame(state.cropAspect)
         if (state.falseColorEnabled) FalseColorLegend(unit)
         if (state.grayProbePending) GraySampleFrame(state.grayFramesDone, state.grayFramesTarget)
         if (state.handshakeWarningEnabled && state.gyroWarn) HandshakeWarning()
         if (state.independentAeEnabled) AeReticle(state.independentAeNx, state.independentAeNy, onAeDrag, onAeCommit)
-        // v0.9.36: focus reticle is a transient tap marker, never a permanent overlay. The old
-        // afState==1/2 condition left the four corner brackets glued to the centre for ever.
-        if (state.afPending) FocusReticle(unit)
+        // v0.9.36: a transient matrix at the actual tap point, never a centre reticle.
+        if (focusPoint != null) FocusMatrixReticle(focusPoint!!, focusVisible, focusLocked, focusScale.value)
         if (state.aebArmed) AebMarker(state.aebStepEv)
         val rawStackVisible = !hideRawStackMarker && !state.rawComputeActive &&
             (state.rawComputeMode.startsWith("stack") || state.rawComputeMode.startsWith("hdr"))
@@ -91,8 +153,8 @@ fun ViewfinderOverlays(
         ) { RawStackMarker(state, unit) }
         AnimatedVisibility(
             visible = state.aebActive,
-            enter = slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeIn(animationSpec = ThymeSlowEffectsSpring),
-            exit = slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+            enter = slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it } + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it } + fadeOut(animationSpec = ThymeSlowEffectsSpring),
         ) { AebHud(state, unit, onCancelAeb) }
         AnimatedVisibility(
             visible = state.countdownRunning,
@@ -101,8 +163,8 @@ fun ViewfinderOverlays(
         ) { CountdownOverlay(state.countdownRemaining, unit, onCancelCountdown) }
         AnimatedVisibility(
             visible = state.tripodWaitingStable,
-            enter = slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeIn(animationSpec = ThymeSlowEffectsSpring),
-            exit = slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+            enter = slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it } + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it } + fadeOut(animationSpec = ThymeSlowEffectsSpring),
         ) { TripodWait(state.tripodWaitElapsedMs, state.tripodWaitTimeoutMs, unit, onCancelTripod) }
         CaptureStatus(state, unit)
         // PreviewHint is shown by CameraMainScreen in its own local hint slot.
@@ -177,12 +239,23 @@ private fun BoxScope.HandshakeWarning() {
 }
 
 @Composable
-private fun FocusReticle(unit: Dp) {
+private fun FocusMatrixReticle(point: Offset, visible: Boolean, locked: Boolean, scale: Float) {
+    val alpha by animateFloatAsState(if (visible) 1f else 0f, ThymeSlowEffectsSpring, label = "focusMatrixAlpha")
+    if (alpha <= .001f || scale <= .01f) return
     Canvas(Modifier.fillMaxSize()) {
-        val c = Offset(size.width / 2f, size.height / 2f); val r = 28.dp.toPx(); val sw = 2.dp.toPx(); val a = 8.dp.toPx()
-        listOf(-1f to -1f, 1f to -1f, -1f to 1f, 1f to 1f).forEach { (sx, sy) ->
-            val x = c.x + sx * r; val y = c.y + sy * r
-            drawLine(VfWhite, Offset(x, y), Offset(x - sx * a, y), sw); drawLine(VfWhite, Offset(x, y), Offset(x, y - sy * a), sw)
+        val color = (if (locked) VfGreen else VfWhite).copy(alpha = alpha)
+        val cell = 5.6.dp.toPx() * scale
+        val gap = 4.4.dp.toPx() * scale
+        val total = cell * 3f + gap * 2f
+        val left = point.x - total / 2f
+        val top = point.y - total / 2f
+        for (row in 0..2) for (col in 0..2) {
+            drawRect(
+                color = color,
+                topLeft = Offset(left + col * (cell + gap), top + row * (cell + gap)),
+                size = Size(cell, cell),
+                style = Stroke(1.3.dp.toPx()),
+            )
         }
     }
 }
@@ -277,7 +350,7 @@ private fun BoxScope.AebHud(state: CameraState, unit: Dp, onCancel: () -> Unit) 
 @Composable
 private fun CountdownOverlay(remaining: Int, unit: Dp, onCancel: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
-        Text("$remaining", Modifier.align(Alignment.Center), color = VfWhite, fontSize = 112.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
+        Text("$remaining", Modifier.align(Alignment.Center), color = VfWhite, fontSize = 112.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Text("取消倒计时", Modifier.align(Alignment.BottomCenter).padding(bottom = 30.dp).clickableSafe(onCancel).background(Color(0xCC16161A), RoundedCornerShape(12.dp)).padding(8.dp), color = VfWhite, fontSize = 12.sp)
     }
 }
@@ -337,8 +410,8 @@ fun PreviewHint(text: String, visible: Boolean, modifier: Modifier = Modifier) {
     AnimatedVisibility(
         visible = visible && text.isNotEmpty(),
         modifier = modifier,
-        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it / 3 },
-        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it / 3 },
+        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 3 },
+        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 3 },
     ) {
         Text(text, color = VfWhite, fontSize = 12.sp, modifier = Modifier.background(Color(0xCC16161A), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
     }
@@ -349,8 +422,8 @@ fun BoxScope.RawStatsToast(rawStatsJson: String?, visible: Boolean) {
     AnimatedVisibility(
         visible = visible && !rawStatsJson.isNullOrBlank(),
         modifier = Modifier.align(Alignment.TopStart),
-        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it / 2 },
-        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it / 2 },
+        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 2 },
+        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 2 },
     ) {
         Box(Modifier.padding(top = 150.dp, start = 8.dp).background(Color(0xCC101014), RoundedCornerShape(10.dp)).padding(8.dp)) {
             Text("真 RAW · 10-bit Bayer · 轻点收起", color = VfWhite, fontSize = 10.sp)

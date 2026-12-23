@@ -3,7 +3,6 @@ package app.thyme108.compose.ui.camera
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,17 +23,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -48,12 +42,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -118,14 +112,13 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
         }
     }
 
-    // Phase 4.5: Compose overlay visibility joins the 150ms splashPlate avoidance fade.
+    // Splash plate avoidance: only overlays that really cover the bottom Thyme wordmark.
+    // ToolsDrawer and RawQuickMenu are top-area only and must never fade the bottom Thyme.
     val splashBlockReasons = buildList {
-        if (drawerOpen) add("drawer")
         if (settingsOpen) add("settings")
-        if (rawMenuOpen) add("rawMenu")
         if (state.aebActive) add("aebHud")
     }.joinToString(",")
-    LaunchedEffect(drawerOpen, settingsOpen, rawMenuOpen, state.aebActive) {
+    LaunchedEffect(settingsOpen, state.aebActive) {
         activity.setSplashUiBlocked(splashBlockReasons.isNotEmpty(), splashBlockReasons)
     }
     DisposableEffect(Unit) { onDispose { activity.setSplashUiBlocked(false, "") } }
@@ -139,40 +132,21 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
             rulerKind != null -> rulerKind = null
         }
     }
+    // Switching into both-manual while the EV ruler is open must collapse it immediately.
+    LaunchedEffect(state.isoManual, state.shutterManual) {
+        if (state.isoManual && state.shutterManual && rulerKind == "ev") rulerKind = null
+    }
 
-    // Subtle alpha/scale push-back of the camera under the settings page (slow springs).
-    val camAlpha by animateFloatAsState(if (settingsOpen) .70f else 1f, ThymeSlowEffectsSpring, label = "cameraUnderSettingsAlpha")
-    val camScale by animateFloatAsState(if (settingsOpen) .96f else 1f, ThymeSlowSpatialSpring, label = "cameraUnderSettingsScale")
-
-    // Hotfix v0.4.2: the viewfinder must stay fully transparent so the legacy previewView
-    // (and the analysisView above it) shows through.  Only the two system-bar strips get
-    // their own surfaceContainerLow bed; never paint the viewfinder band.
-    val density = LocalDensity.current
-    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
-    val navigationBarBottomPx = WindowInsets.navigationBars.getBottom(density)
-
-    Box(Modifier.fillMaxSize()) {
-        if (statusBarTopPx > 0) {
-            Box(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .height(with(density) { statusBarTopPx.toDp() })
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            )
-        }
-        if (navigationBarBottomPx > 0) {
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .height(with(density) { navigationBarBottomPx.toDp() })
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            )
-        }
+    // Edge-to-edge page: no statusBarsPadding()/navigationBarsPadding() in the page tree.
+    // A transient system bar would otherwise re-layout (push down) the whole page by its
+    // inset. ComposeCameraActivity hides both bars with WindowInsetsControllerCompat; this
+    // container stays at the full-screen top and is stable if they ever blink in.
     // lockViewport() installs a full-consume nestedScroll that intentionally blocks the
-    // viewfinder from scrolling — but the settings pages need real LazyColumn scroll.
-    // While settings are open the lock is lifted so the two page lists can scroll.
-    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().then(if (settingsOpen) Modifier else Modifier.lockViewport())) {
+    // viewfinder from scrolling — while settings are open the lock is lifted so lists scroll.
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (settingsOpen) Modifier else Modifier.lockViewport())) {
         val unit = maxWidth / 430f
         val u = unit.value
-        Column(Modifier.fillMaxSize().graphicsLayer { alpha = camAlpha; scaleX = camScale; scaleY = camScale }) {
+        Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height((48f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
                 CameraTopBar(state, { activity.flash(); hint = "闪光灯 · ${flashLabel(state.flashMode)}" }, { activity.meter(); hint = "测光 · ${meterLabel(state.metering)}" }, { drawerOpen = !drawerOpen }, unit, Modifier.fillMaxSize())
             }
@@ -185,6 +159,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onCancelAeb = { activity.aebCancel() },
                     onCancelTripod = { activity.tripodCancel() },
                     hideRawStackMarker = rawMenuOpen,
+                    onTapFocus = { nx, ny -> activity.focus(nx * 430f, 48f + ny * 573.333f) },
                 )
                 LevelOverlay(state, unit, onHaptic = { activity.hapticDial(0) })
                 HistogramCard(
@@ -230,24 +205,46 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                 RawStatsToast(rawStatsJson, state.rawStatsSeq > 0)
             }
             Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-                BottomControls(state, activity, thumbnail, unit, rulerKind) { kind ->
-                    rulerKind = if (rulerKind == kind) null else kind
+                val onSlotClick: (String) -> Unit = { kind ->
+                    when {
+                        kind == "ev" && state.isoManual && state.shutterManual -> hint = "全手动 · EV ${evText(state)} 为实时测光读数"
+                        kind == "ev" && state.isoManual != state.shutterManual -> hint = "ISO 或 S 手动时 AE 关闭，EV 只读不生效"
+                        else -> rulerKind = if (rulerKind == kind) null else kind
+                    }
                 }
+                val onSlotDoubleClick: (String) -> Unit = { kind ->
+                    when {
+                        kind == "ev" && state.isoManual && state.shutterManual -> hint = "全手动 · EV ${evText(state)} 为实时测光读数"
+                        kind == "ev" && state.isoManual != state.shutterManual -> hint = "ISO 或 S 手动时 AE 关闭，EV 只读不生效"
+                        else -> {
+                            activity.resetParam(kind)
+                            activity.hapticDial(0)
+                            hint = when (kind) {
+                                "iso" -> "已重置 ISO 为 AUTO"
+                                "shutter" -> "已重置 S 为 AUTO"
+                                "wb" -> "已重置 WB 为 AUTO"
+                                "focus" -> "已重置 F 为 AUTO"
+                                else -> "已重置 EV 为 0"
+                            }
+                        }
+                    }
+                }
+                BottomControls(state, activity, thumbnail, unit, rulerKind, onSlotClick, onSlotDoubleClick)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = rulerKind != null,
-                    enter = expandVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>(), expandFrom = Alignment.Top) +
-                        slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it / 4 } +
+                    enter = expandVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>(), expandFrom = Alignment.Top) +
+                        slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 4 } +
                         fadeIn(ThymeSlowEffectsSpring),
-                    exit = shrinkVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>(), shrinkTowards = Alignment.Top) +
-                        slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it / 4 } +
+                    exit = shrinkVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>(), shrinkTowards = Alignment.Top) +
+                        slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 4 } +
                         fadeOut(ThymeSlowEffectsSpring),
                     modifier = Modifier.align(Alignment.TopStart).offset(y = (82f * u).dp),
                 ) {
                     AnimatedContent(
                         targetState = rulerKind ?: "",
                         transitionSpec = {
-                            (slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it / 4 } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
-                                (slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it / 4 } + fadeOut(ThymeSlowEffectsSpring))
+                            (slideInHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 4 } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                                (slideOutHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 4 } + fadeOut(ThymeSlowEffectsSpring))
                         },
                         label = "rulerKindSwitch",
                     ) { kind ->
@@ -256,23 +253,35 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                 }
             }
         }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = drawerOpen,
-            enter = slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it } + fadeIn(ThymeSlowEffectsSpring),
-            exit = slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it } + fadeOut(ThymeSlowEffectsSpring),
-            modifier = Modifier.align(Alignment.TopStart),
-        ) {
-            ToolsDrawer(true, state, activity, unit, onDismiss = { drawerOpen = false }, onOpenSettings = { page -> drawerOpen = false; settingsStartPage = page; settingsOpen = true })
+        // ToolsDrawer starts exactly at the viewfinder top (page y = 48u) and its slide is
+        // clipped to that region so it can never cover the 48u top bar. A barely-there scrim
+        // below the panel claims taps outside it; both exit composition after the close anim.
+        Box(Modifier.fillMaxSize().padding(top = (48f * u).dp).clipToBounds()) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = drawerOpen,
+                enter = fadeIn(ThymeSlowEffectsSpring),
+                exit = fadeOut(ThymeSlowEffectsSpring),
+            ) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .02f))
+                    .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { drawerOpen = false })
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = drawerOpen,
+                enter = slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it } + fadeIn(ThymeSlowEffectsSpring),
+                exit = slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it } + fadeOut(ThymeSlowEffectsSpring),
+                modifier = Modifier.align(Alignment.TopStart),
+            ) {
+                ToolsDrawer(true, state, activity, unit, onDismiss = { drawerOpen = false }, onOpenSettings = { page -> drawerOpen = false; settingsStartPage = page; settingsOpen = true })
+            }
         }
         androidx.compose.animation.AnimatedVisibility(
             visible = settingsOpen,
-            enter = slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeIn(ThymeSlowEffectsSpring),
-            exit = slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeOut(ThymeSlowEffectsSpring),
+            enter = slideInHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it } + fadeIn(ThymeSlowEffectsSpring),
+            exit = slideOutHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it } + fadeOut(ThymeSlowEffectsSpring),
             modifier = Modifier.align(Alignment.TopStart),
         ) {
             SettingsScreen(activity, state, settingsStartPage, palette, onPalette, onClose = { settingsOpen = false })
         }
-    }
     }
     if (hint.isNotEmpty()) {
         LaunchedEffect(hint) { delay(1800L); if (hint.isNotEmpty()) hint = "" }

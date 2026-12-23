@@ -55,10 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,7 @@ import app.thyme108.compose.ui.theme.ThymePalette
 import app.thyme108.compose.ui.theme.ThymePalettes
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
+import app.thyme108.compose.ui.theme.darkColorScheme
 
 private fun gridLabel(v: Int): String = when (v) { 1 -> "三分线"; 2 -> "黄金比例"; else -> "关闭" }
 private fun meterLabel(v: Int): String = when (v) { 1 -> "中心重点测光"; 2 -> "点测光"; else -> "平均测光" }
@@ -90,6 +92,7 @@ fun CameraSettingsPage(
         SettingsGroup("APPEARANCE", "外观与启动") {
             ThemeSection(palette, onPalette)
             SplashSpeedSection(activity, state)
+            MotionSettingsSection(activity, state)
         }
         Spacer(Modifier.height(20.dp))
         SettingsGroup("VIEWFINDER", "取景与辅助") {
@@ -158,7 +161,7 @@ private fun ThemeSection(palette: ThymePalette, onPalette: (ThymePalette) -> Uni
             .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("主题配色", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("主题配色", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Text(palette.label, color = MaterialTheme.colorScheme.primary, fontSize = 11.5.sp)
         }
@@ -179,6 +182,8 @@ private fun PaletteCard(p: ThymePalette, sel: Boolean, modifier: Modifier = Modi
     val scale by animateFloatAsState(if (sel) 1f else .94f, ThymeSlowSpatialSpring, label = "paletteCardScale")
     val checkScale by animateFloatAsState(if (sel) 1f else .4f, ThymeSlowSpatialSpring, label = "paletteCheckScale")
     val checkAlpha by animateFloatAsState(if (sel) 1f else 0f, ThymeSlowEffectsSpring, label = "paletteCheckAlpha")
+    val scheme = remember(p.id) { p.darkColorScheme() }
+    val outlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f)
     Column(
         modifier.graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(14.dp))
@@ -188,17 +193,27 @@ private fun PaletteCard(p: ThymePalette, sel: Boolean, modifier: Modifier = Modi
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            Box(
-                Modifier.size(46.dp).clip(CircleShape).background(
-                    Brush.sweepGradient(listOf(p.seed, lerp(p.seed, Color.White, 0.55f), lerp(p.seed, Color.Black, 0.25f), p.seed))
-                ).border(2.dp, borderColor, CircleShape)
-            )
+            // v0.9.36 styles.css:924 flat hard-edge three-colour conic pie: from 215deg,
+            // primary 55% / secondary 25% / tertiary 20%. Compose drawArc uses 3 o'clock
+            // zero degrees, so CSS 215deg (from top) -> 215 - 90 = 125deg.
+            Canvas(Modifier.size(46.dp)) {
+                val ring = 1.dp.toPx()
+                val inset = ring / 2f
+                val arcSize = Size(size.width - ring, size.height - ring)
+                val topLeft = Offset(inset, inset)
+                val start = 215f - 90f
+                drawArc(scheme.primary, start, 360f * .55f, true, topLeft, arcSize)
+                drawArc(scheme.secondary, start + 360f * .55f, 360f * .25f, true, topLeft, arcSize)
+                drawArc(scheme.tertiary, start + 360f * .80f, 360f * .20f, true, topLeft, arcSize)
+                drawCircle(outlineColor, size.width / 2f, Offset(size.width / 2f, size.height / 2f), style = Stroke(ring))
+                if (sel) drawCircle(borderColor, size.width / 2f - ring / 2f, Offset(size.width / 2f, size.height / 2f), style = Stroke(2.dp.toPx()))
+            }
             Box(Modifier.size(16.dp).graphicsLayer { alpha = checkAlpha; scaleX = checkScale; scaleY = checkScale }.clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
                 androidx.compose.material3.Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(11.dp))
             }
         }
         Spacer(Modifier.height(3.dp))
-        Text(p.label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(p.label, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -217,7 +232,7 @@ private fun SplashSpeedSection(activity: ComposeCameraActivity, state: CameraSta
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("开屏动画速度", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("开屏动画速度", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("下次冷启动生效 · 快起慢收", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.8.sp)
             }
             Text(cur, color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = 11.5.sp,
@@ -227,6 +242,44 @@ private fun SplashSpeedSection(activity: ComposeCameraActivity, state: CameraSta
         ThymeSegment(listOf(SegmentOption("fast", "快"), SegmentOption("medium", "中等"), SegmentOption("slow", "慢")), state.splashSpeedTier.ifEmpty { "medium" }) {
             activity.setting("splashSpeedTier", it)
         }
+    }
+}
+
+/** Global Compose motion rhythm + speed. Splash speed above stays a separate Java View track. */
+@Composable
+private fun MotionSettingsSection(activity: ComposeCameraActivity, state: CameraState) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
+            .padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(Icons.Filled.Speed, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("全局动画节奏与速度", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Compose 全局设置 · 开屏独立", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.8.sp)
+            }
+            Text("${state.motionStyle} · ${state.motionSpeed}", color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = 10.5.sp,
+                modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 8.dp, vertical = 5.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("动画节奏 · motionStyle", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        ThymeSegment(listOf(SegmentOption("expressive", "expressive · 活泼"), SegmentOption("standard", "standard · 稳重")),
+            state.motionStyle.ifEmpty { "expressive" }) { activity.setting("motionStyle", it) }
+        Text("expressive：内部小控件允许轻回弹；standard：全无回弹（容器位移始终无过冲）",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, lineHeight = 15.sp)
+        Spacer(Modifier.height(10.dp))
+        Text("动画速度 · motionSpeed", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        ThymeSegment(listOf(SegmentOption("fast", "快"), SegmentOption("medium", "中等"), SegmentOption("slow", "慢")),
+            state.motionSpeed.ifEmpty { "medium" }) { activity.setting("motionSpeed", it) }
+        Text("快 x1.8 · 中等 x1.0 · 慢 x0.55 刚度倍率 · 立即生效并重启保留",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, lineHeight = 15.sp)
     }
 }
 
@@ -246,8 +299,8 @@ private fun LevelSettingCard(activity: ComposeCameraActivity, state: CameraState
         }
         AnimatedVisibility(
             visible = state.levelEnabled,
-            enter = expandVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeIn(animationSpec = ThymeSlowEffectsSpring),
-            exit = shrinkVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+            enter = expandVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>()) + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = shrinkVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>()) + fadeOut(animationSpec = ThymeSlowEffectsSpring),
         ) {
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                 Text("水平仪样式", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -258,7 +311,7 @@ private fun LevelSettingCard(activity: ComposeCameraActivity, state: CameraState
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("俯拍双十字", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("俯拍双十字", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text("俯拍 / 仰拍 |pitch|>65° 时显示极简双十字；关闭则完全不切换", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.8.sp, lineHeight = 16.sp)
                     }
                     Spacer(Modifier.width(8.dp))
@@ -287,8 +340,8 @@ private fun ExifCard(activity: ComposeCameraActivity, state: CameraState) {
         }
         AnimatedVisibility(
             visible = open,
-            enter = expandVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeIn(animationSpec = ThymeSlowEffectsSpring),
-            exit = shrinkVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+            enter = expandVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>()) + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = shrinkVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>()) + fadeOut(animationSpec = ThymeSlowEffectsSpring),
         ) {
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ExifTextRow("Artist", "作者", "开启后填写作者名", activity, state.exifArtistText, state.exifArtistEnabled) { on -> activity.setting("exifArtistEnabled", if (on) "1" else "0") }
@@ -333,15 +386,15 @@ private fun HapticCard(activity: ComposeCameraActivity, state: CameraState) {
             SettingIcon(Icons.Filled.Tune)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("快门触感", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("快门触感", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("${name}档 · 模块线性触感优先 · 拨盘 / 快门 / 保存 / 警示", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.8.sp)
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Box(Modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.secondaryContainer).clickable { activity.setting("hapticGear", ((gear + 1) % 3).toString()) }.padding(horizontal = 10.dp, vertical = 5.dp)) {
-                    Text("${name}档", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Text("${name}档", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
                 }
                 Box(Modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primary).clickable { activity.setting("hapticTest", gear.toString()) }.padding(horizontal = 10.dp, vertical = 5.dp)) {
-                    Text("试震", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary)
+                    Text("试震", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
                 }
             }
         }

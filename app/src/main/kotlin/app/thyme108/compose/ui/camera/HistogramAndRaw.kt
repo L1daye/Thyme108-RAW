@@ -169,7 +169,7 @@ fun RawBadge(
             color = MaterialTheme.colorScheme.primary,
             fontSize = (14f * u).sp,
             fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.Normal,
             letterSpacing = (.015f * 14f * u).sp,
             style = TextStyle(fontFeatureSettings = "tnum"),
             maxLines = 1,
@@ -269,6 +269,6 @@ private fun RawMenuButton(
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = fg, fontSize = 12.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(text, color = fg, fontSize = 12.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }

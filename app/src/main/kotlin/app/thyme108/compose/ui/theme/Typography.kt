@@ -3,34 +3,58 @@ package app.thyme108.compose.ui.theme
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
 /**
  * Thyme108 type system: one family for everything — FontFamily.Serif — with per-tier
  * size / weight / line height. Use [tabularNums] on any style that shows changing numbers.
+ *
+ * Android's serif family on this device only ships NotoSerif 400/700 (see font audit);
+ * requesting 500/600 makes the framework synthesize a fatter, blurrier face. These
+ * typography tiers therefore use only the real 400 (Normal) weight; callers that need
+ * emphasis use the real 700 (FontWeight.Bold). FontSynthesis.None forbids fake weights.
  */
 private val Serif = FontFamily.Serif
 
+private fun thymeStyle(
+    size: Int,
+    lineHeight: Int,
+    weight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    fontFamily = Serif,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = lineHeight.sp,
+    letterSpacing = letterSpacing,
+    fontSynthesis = FontSynthesis.None,
+)
+
 val ThymeTypography: Typography = Typography(
-    displayLarge = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 57.sp, lineHeight = 64.sp, letterSpacing = (-0.25).sp),
-    displayMedium = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 45.sp, lineHeight = 52.sp),
-    displaySmall = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 36.sp, lineHeight = 44.sp),
-    headlineLarge = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 32.sp, lineHeight = 40.sp),
-    headlineMedium = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 28.sp, lineHeight = 36.sp),
-    headlineSmall = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 24.sp, lineHeight = 32.sp),
-    titleLarge = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 22.sp, lineHeight = 28.sp),
-    titleMedium = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 24.sp),
-    titleSmall = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
-    bodyLarge = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 24.sp),
-    bodyMedium = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
-    bodySmall = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp),
-    labelLarge = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
-    labelMedium = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
-    labelSmall = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp),
+    displayLarge = thymeStyle(57, 64, letterSpacing = (-0.25).sp),
+    displayMedium = thymeStyle(45, 52),
+    displaySmall = thymeStyle(36, 44),
+    headlineLarge = thymeStyle(32, 40, letterSpacing = (-0.16).sp),
+    headlineMedium = thymeStyle(28, 36, letterSpacing = (-0.14).sp),
+    headlineSmall = thymeStyle(24, 32, letterSpacing = (-0.12).sp),
+    titleLarge = thymeStyle(22, 28, letterSpacing = (-0.11).sp),
+    titleMedium = thymeStyle(16, 24),
+    titleSmall = thymeStyle(14, 20),
+    bodyLarge = thymeStyle(16, 24),
+    bodyMedium = thymeStyle(14, 20),
+    bodySmall = thymeStyle(12, 16),
+    labelLarge = thymeStyle(14, 20),
+    labelMedium = thymeStyle(12, 16),
+    labelSmall = thymeStyle(11, 16),
 )
 
 /**
  * Tabular numerals extension: sets fontFeatureSettings = "tnum" for aligned numeric readouts.
  */
-fun TextStyle.tabularNums(): TextStyle = copy(fontFeatureSettings = "tnum")
+fun TextStyle.tabularNums(): TextStyle {
+    val existing = fontFeatureSettings
+    return copy(fontFeatureSettings = if (existing.isNullOrBlank()) "tnum" else "$existing,tnum")
+}

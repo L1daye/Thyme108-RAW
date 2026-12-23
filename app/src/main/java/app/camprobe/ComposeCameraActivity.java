@@ -31,6 +31,9 @@ import androidx.activity.OnBackPressedDispatcher;
 import androidx.activity.OnBackPressedDispatcherOwner;
 import androidx.activity.ViewTreeOnBackPressedDispatcherOwner;
 import androidx.compose.ui.platform.ComposeView;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.LifecycleRegistry;
@@ -228,6 +231,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     @Override protected void onCreate(Bundle b) {
         savedStateRegistryController.performRestore(b);
         super.onCreate(b);
+        applyImmersiveFullscreen();
         try { cachedVersionName = String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Throwable ignored) { cachedVersionName = ""; }
         loadSplashSpeedTierFromPrefs();
         lifecycleRegistry.setCurrentState(Lifecycle.State.CREATED);
@@ -235,6 +239,27 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         attachComposeShell();
         maybeShowComposeSplash(b == null);
         maybeStartMcpBridge();
+    }
+
+    /**
+     * Unified immersive policy for the Compose shell. Re-applied on create, resume and every
+     * window-focus gain because transient bars / dialogs can drop the old legacy flags.
+     */
+    private void applyImmersiveFullscreen() {
+        android.view.Window window = getWindow();
+        if (window == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            android.view.WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(lp);
+        }
+        WindowCompat.setDecorFitsSystemWindows(window, false);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+        if (controller != null) {
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.statusBars());
+            controller.hide(WindowInsetsCompat.Type.navigationBars());
+        }
     }
 
     // ===== Phase 4.5: full v0.9.36 cold-start splash (independent Java View block) =====
@@ -1050,12 +1075,18 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     @Override protected void onResume() {
         super.onResume();
+        applyImmersiveFullscreen();
         splashUiResumed = true;
         if (!splashActive && previewView != null) previewView.setAlpha(1f);
         if (lifecycleRegistry.getCurrentState() != Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.RESUMED);
         startLevelSensorIfEnabled();
         if (splashWordmarkLayer != null && composeFirstFrameReady) startSplashOverlayPoll();
         getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, 800L);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyImmersiveFullscreen();
     }
 
     private int bridgeProofCount = 0;
@@ -1392,6 +1423,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("hapticGear".equals(key)) method("setHapticGear", int.class).invoke(this, Integer.parseInt(value));
         else if ("hapticTest".equals(key)) method("hapticTest", int.class).invoke(this, Integer.parseInt(value));
         else if ("splashSpeedTier".equals(key)) { String t = "fast".equals(value) || "slow".equals(value) ? value : "medium"; splashSpeedTier = t; p.edit().putString("splash_speed_tier", t).apply(); }
+        else if ("motionStyle".equals(key)) { String t = "standard".equals(value) ? "standard" : "expressive"; p.edit().putString("motion_style", t).apply(); }
+        else if ("motionSpeed".equals(key)) { String t = "fast".equals(value) || "slow".equals(value) ? value : "medium"; p.edit().putString("motion_speed", t).apply(); }
         else if ("minShutter".equals(key)) { String t = ThymeSettings.normalizeMinShutter(value); field("minShutter").set(this, t); p.edit().putString(ThymeSettings.PREF_MIN_SHUTTER, t).apply(); }
         else if ("ettrEnabled".equals(key)) { field("ettrEnabled").setBoolean(this, "1".equals(value)); p.edit().putBoolean(ThymeSettings.PREF_ETTR_ENABLED, "1".equals(value)).apply(); }
         else if ("tripodStabilityTrigger".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_TRIPOD_STABILITY_TRIGGER, "1".equals(value)).apply();
@@ -1588,6 +1621,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             }
             o.put("keepState", p.getBoolean("keep_camera_state", true));
             o.put("splashSpeedTier", splashSpeedTier);
+            o.put("motionStyle", "standard".equals(p.getString("motion_style", "expressive")) ? "standard" : "expressive");
+            o.put("motionSpeed", p.getString("motion_speed", "medium"));
             o.put("splashActive", splashActive);
             o.put("splashComposeFirstFrame", composeFirstFrameReady);
             o.put("splashPlateAlpha", splashPlate == null ? 0.0 : (double) splashPlate.getAlpha());

@@ -203,33 +203,15 @@ fun ParamRuler(
     }
 
     Box(modifier.fillMaxWidth().height((78f * u).dp)) {
-        // 36.dp round A (auto) button, left 12 / vertically centred.
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .offset(x = (12f * u).dp)
-                .size((36f * u).dp)
-                .background(MaterialTheme.colorScheme.inverseSurface, CircleShape)
-                .clickable { activity.resetParam(kind) },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                "A",
-                color = MaterialTheme.colorScheme.inverseOnSurface,
-                fontSize = (18f * u).sp,
-                fontFamily = FontFamily.Serif,
-            )
-        }
-
-        // 370 x 78 scroll band, left 60: fixed centre pointer + draggable ticks.
+        // Full-width, symmetric ruler: centre pointer is exactly at x = 215 * u (screen
+        // centre), lining up with the shutter ring and the middle S slot. No left A button;
+        // double-tap a parameter slot resets to AUTO instead.
         Canvas(
             Modifier
-                .align(Alignment.TopStart)
-                .offset(x = (60f * u).dp)
-                .width((370f * u).dp)
+                .fillMaxWidth()
                 .height((78f * u).dp)
                 .pointerInput(kind) {
-                    val pxPerDesign = size.width / 370f
+                    val pxPerDesign = size.width / 430f
                     var startPos = 0f
                     var accum = 0f
                     detectHorizontalDragGestures(
@@ -260,7 +242,7 @@ fun ParamRuler(
                     )
                 },
         ) {
-            val s = size.width / 370f
+            val s = size.width / 430f
             val center = size.width / 2f
             val stepPx = step * s
             val minIndex = maxOf(0, floor(pos - center / stepPx).toInt() - 1)
@@ -306,7 +288,7 @@ fun ParamRuler(
                     text,
                     style = TextStyle(
                         fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         fontSize = (11f * u).sp,
                     ).tabularNums(),
                 )
@@ -330,7 +312,7 @@ fun ParamRuler(
                 val live = state.focusD
                 if (state.focusAuto && !(live > 0f)) {
                     val msg = "AUTO · 等待实时对焦距离"
-                    val lay = textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = (10.5f * u).sp))
+                    val lay = textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp))
                     drawText(lay, color = onSurface.copy(alpha = .78f), topLeft = Offset(center - lay.size.width / 2f, 67f * s - lay.size.height / 2f))
                 } else {
                     val fd = if (state.focusAuto) live else RULER_FOCUS_DIOPTERS[pos.roundToInt().coerceIn(0, lastIndex)]
@@ -349,7 +331,7 @@ fun ParamRuler(
                     }
                     drawPath(p, Color(0xFFF5BE00))
                     val msg = "景深 ${dofDistanceLabel(dof.nearM)} – ${dofDistanceLabel(dof.farM)} · 超焦距 ${dofDistanceLabel(dof.hyperfocalM)} · 估 CoC0.0083mm"
-                    val lay = textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = (10.5f * u).sp))
+                    val lay = textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp))
                     val padX = 8f * s; val padY = 2.5f * s
                     drawRoundRect(pillColor, Offset(center - lay.size.width / 2f - padX, 66f * s - lay.size.height / 2f - padY), Size(lay.size.width + 2 * padX, lay.size.height + 2 * padY), CornerRadius(lay.size.height / 2f + padY))
                     drawRoundRect(onSurface.copy(alpha = .18f), Offset(center - lay.size.width / 2f - padX, 66f * s - lay.size.height / 2f - padY), Size(lay.size.width + 2 * padX, lay.size.height + 2 * padY), CornerRadius(lay.size.height / 2f + padY), style = Stroke(1f * s))

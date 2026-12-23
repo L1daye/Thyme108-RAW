@@ -98,8 +98,9 @@ fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraAct
     var aebStep by remember { mutableIntStateOf(if (state.aebStepTenths == 5) 5 else if (state.aebStepTenths == 20) 20 else 10) }
     LaunchedEffect(visible) { if (!visible) { page = 0; burstOpen = false } }
     Column(
-        Modifier.fillMaxWidth().padding(top = (48f * u).dp)
+        Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(bottomStart = (28f * u).dp, bottomEnd = (28f * u).dp))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
             .padding(horizontal = (14f * u).dp, vertical = (14f * u).dp),
     ) {
         DrawerTabs(page, { page = it }, u)
@@ -107,8 +108,8 @@ fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraAct
             targetState = page,
             transitionSpec = {
                 val dir = if (targetState > initialState) 1 else -1
-                (slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
-                    (slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
+                (slideInHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                    (slideOutHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
             },
             label = "drawerPageSwitch",
         ) { p ->
@@ -187,8 +188,8 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
     }
     AnimatedVisibility(
         visible = burstOpen,
-        enter = expandVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeIn(ThymeSlowEffectsSpring),
-        exit = shrinkVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeOut(ThymeSlowEffectsSpring),
+        enter = expandVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>()) + fadeIn(ThymeSlowEffectsSpring),
+        exit = shrinkVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>()) + fadeOut(ThymeSlowEffectsSpring),
     ) {
         Column {
             Spacer(Modifier.height((8f * u).dp))
@@ -204,8 +205,8 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
                 targetState = burstAeb,
                 transitionSpec = {
                     val dir = if (targetState) 1 else -1
-                    (slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
-                        (slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
+                    (slideInHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                        (slideOutHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
                 },
                 label = "burstModeSwitch",
             ) { isAeb ->
@@ -219,7 +220,7 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
                             Text(
                                 if (state.aebActive) "取消 AEB（在途帧收尾）" else if (aebRunning) "取消 AEB 待命" else "启用 AEB ${aebCount}张 ±${"%.1f".format(aebStep / 10f)} EV",
                                 color = MaterialTheme.colorScheme.onPrimary,
-                                fontSize = (12f * u).sp, fontWeight = FontWeight.SemiBold,
+                                fontSize = (12f * u).sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(if (aebRunning) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary)
                                     .clickable { if (state.aebActive) activity.aebCancel() else if (state.aebArmed) activity.aebConfig(aebCount, aebStep, false) else activity.aebConfig(aebCount, aebStep, true) }
                                     .padding(horizontal = (14f * u).dp, vertical = (7f * u).dp),
@@ -233,7 +234,7 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                             Text(
                                 if (state.burstActive) "停止连拍" else "开始定时连拍",
-                                color = MaterialTheme.colorScheme.onPrimary, fontSize = (13f * u).sp, fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimary, fontSize = (13f * u).sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(MaterialTheme.colorScheme.primary)
                                     .clickable { activity.burstAction() }
                                     .padding(horizontal = (18f * u).dp, vertical = (8f * u).dp),
@@ -289,7 +290,7 @@ private fun BurstChoiceRow(label: String, options: List<Pair<String, String>>, s
                     Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50)).background(bg).clickable { onSelect(value) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text, fontSize = (11.5f * u).sp, color = fg, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(text, fontSize = (11.5f * u).sp, color = fg, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
                 }
             }
         }
@@ -353,6 +354,6 @@ private fun ProChip(label: String, active: Boolean, modifier: Modifier, u: Float
             .clickable(interactionSource = interaction, indication = null) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, fontSize = (11f * u).sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
+        Text(label, fontSize = (11f * u).sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
     }
 }

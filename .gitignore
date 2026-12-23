@@ -31,3 +31,6 @@ Thumbs.db
 
 # --- Kotlin compiler scratch ---
 .kotlin/
+
+# --- AOCI local state (machine-local, never commit) ---
+.aoci/

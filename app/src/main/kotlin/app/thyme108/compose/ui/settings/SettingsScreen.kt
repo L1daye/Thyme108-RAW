@@ -38,6 +38,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,13 +46,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
@@ -96,9 +106,22 @@ fun SettingsScreen(
     val cameraList: LazyListState = rememberLazyListState()
     val proList: LazyListState = rememberLazyListState()
     var choiceKey by remember { mutableStateOf<String?>(null) }
+    val ambientPrimary by animateColorAsState(MaterialTheme.colorScheme.primary, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "settingsAmbientPrimary")
+    val ambientLow by animateColorAsState(MaterialTheme.colorScheme.surfaceContainerLow, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "settingsAmbientLow")
+    val ambientLowest by animateColorAsState(MaterialTheme.colorScheme.surfaceContainerLowest, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "settingsAmbientLowest")
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
-        Box(Modifier.fillMaxSize()) {
+    Surface(modifier = Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Box(Modifier.fillMaxSize().drawBehind {
+            // v0.9.36 styles.css:734-736, bottom layer first then the top-right radial glow.
+            drawRect(Brush.verticalGradient(0f to ambientLow, .42f to ambientLowest, 1f to ambientLowest))
+            drawRect(
+                Brush.radialGradient(
+                    listOf(lerp(ambientLow, ambientPrimary, .15f), Color.Transparent),
+                    center = Offset(size.width, 0f),
+                    radius = maxOf(size.width, size.height) * .38f,
+                )
+            )
+        }) {
             Column(Modifier.fillMaxSize()) {
                 SettingsHeader(onClose)
                 SettingsTabs(page) { page = it }
@@ -108,8 +131,8 @@ fun SettingsScreen(
                     targetState = page,
                     transitionSpec = {
                         val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                        (slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
-                            (slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
+                        (slideInHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                            (slideOutHorizontally(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
                     },
                     label = "settingsTabPage",
                     modifier = Modifier.fillMaxSize().weight(1f),
@@ -156,7 +179,7 @@ private fun SettingsHeader(onClose: () -> Unit) {
             Icon(Icons.Filled.ArrowBack, contentDescription = "返回取景器", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Text("设置", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.7).sp)
+        Text("设置", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp)
     }
 }
 
@@ -190,7 +213,7 @@ private fun SettingsTabs(page: SettingsPage, onPage: (SettingsPage) -> Unit) {
                     Text(
                         p.label,
                         color = fg,
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -245,9 +268,26 @@ fun SettingChoiceSheet(spec: SettingChoiceSpec, onDismiss: () -> Unit, onPick: (
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        // LocalView here lives inside the ModalBottomSheet Dialog window (the outer call-site
+        // context is still the Activity window). Apply the same immersive policy to this Dialog.
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        LaunchedEffect(dialogWindow) {
+            if (dialogWindow != null) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    val lp = dialogWindow.attributes
+                    lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    dialogWindow.attributes = lp
+                }
+                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+                val controller = WindowCompat.getInsetsController(dialogWindow, dialogWindow.decorView)
+                controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE)
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+                controller.hide(WindowInsetsCompat.Type.navigationBars())
+            }
+        }
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 26.dp)) {
             SettingsKicker("CAMERA SETTING")
-            Text(spec.title, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
+            Text(spec.title, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             spec.options.forEach { o ->
                 val on = o.value == spec.current

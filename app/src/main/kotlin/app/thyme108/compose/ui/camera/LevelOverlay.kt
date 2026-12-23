@@ -125,7 +125,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                 Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
 
             fun DrawScope.textAt(text: String, dx: Float, dy: Float, sizePx: Float, color: Color, alpha: Float = 1f) {
-                val layout = textMeasurer.measure(text, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, fontSize = (sizePx * u).sp))
+                val layout = textMeasurer.measure(text, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (sizePx * u).sp))
                 drawText(layout, color = color.copy(alpha = alpha), topLeft = Offset(dx - layout.size.width / 2f, dy - layout.size.height / 2f))
             }
 
@@ -147,7 +147,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                     }
                     withTransform({ translate(cx, cy); rotate(uiAngle, Offset.Zero) }) {
                         val mfont = 12.5f
-                        val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, fontSize = (mfont * u).sp)).size.width
+                        val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (mfont * u).sp)).size.width
                         // Phase 4.5: fully opaque readout plate (0xFF0A0A0E) so the wing core
                         // can never show through the centre dot "·" even at subpixel AA.
                         drawRoundRect(Color(0xFF0A0A0E), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s))
@@ -196,7 +196,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                             coreBlend(Path().apply { addRect(androidx.compose.ui.geometry.Rect(-r, -r, r, r)) }, 1.15f, .99f)
                         }
                         val ofont = 12f
-                        val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, fontSize = (ofont * u).sp)).size.width
+                        val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (ofont * u).sp)).size.width
                         val plateH = (2 * 3.4f + 15.2f) * s
                         drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 10f * s, 175.5f * s - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s))
                         drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 10f * s, 175.5f * s - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s), style = Stroke(.8f * s))
@@ -241,7 +241,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                     tdStroke(Path().apply { addOval(androidx.compose.ui.geometry.Rect(-1.1f * s, -1.1f * s, 1.1f * s, 1.1f * s)) }, .8f, .80f)
                     val tdText = "P ${levelSigned(pitch)}°"
                     val tfont = 11.5f
-                    val w = textMeasurer.measure(tdText, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, fontSize = (tfont * u).sp)).size.width
+                    val w = textMeasurer.measure(tdText, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (tfont * u).sp)).size.width
                     val ph = (2 * 3.2f + 15.2f) * s
                     drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 8f * s, 46f * s - ph / 2f), Size(w + 16f * s, ph), CornerRadius(10.2f * s))
                     drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 8f * s, 46f * s - ph / 2f), Size(w + 16f * s, ph), CornerRadius(10.2f * s), style = Stroke(.8f * s))

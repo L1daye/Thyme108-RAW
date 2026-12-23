@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -93,7 +95,7 @@ fun ProSettingsPage(activity: ComposeCameraActivity, state: CameraState, onChoic
     Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 19.dp, vertical = 8.dp)) {
             SettingsKicker("PRO CONTROLS · ${displayVersionName(state.versionName)}")
-            Text("专业控制", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.6).sp)
+            Text("专业控制", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)
             Text(
                 "曝光监看、预览 Look、快门/ETTR 闭环、多帧灰卡、包围对焦、计算 RAW（Pixel Binning / 静态堆栈）与系统预设备份。临时 AE-L/AWB-L、武装/运行态与隐私 EXIF 不进预设。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp),
@@ -128,7 +130,7 @@ private fun ProCard(title: String, stateText: String, content: @Composable Colum
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(title, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
             ProStatePill(stateText)
         }
@@ -145,7 +147,7 @@ private fun ProHint(text: String) {
 private fun ProToggleRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Text(desc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, lineHeight = 15.sp)
         }
         Spacer(Modifier.width(8.dp))
@@ -167,7 +169,7 @@ private fun ProButton(text: String, primary: Boolean = false, enabled: Boolean =
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = fg)
+        Text(text, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = fg)
     }
 }
 
@@ -207,13 +209,13 @@ private fun LookCard(activity: ComposeCameraActivity, state: CameraState) {
                             .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
                             .clickable { activity.setting("previewLook", v) }.padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center,
-                    ) { Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
+                    ) { Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
                 }
             }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("3D LUT 文件", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("3D LUT 文件", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(if (state.lookCubeName.isNotEmpty()) "${state.lookCubeName} · ${state.lookCubeSize} B · 不写入预设 JSON" else "未导入 · max 33³ · ≤ 4 MB · 不写入预设 JSON", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp)
             }
             ProButton("导入 .cube…", primary = true) { activity.importLookCubeSaf() }
@@ -330,7 +332,7 @@ private fun RawComputeCard(activity: ComposeCameraActivity, state: CameraState) 
     val sequential = cls == "stack" || cls == "hdr"
     ProCard("计算 RAW · Pixel Binning / 堆栈 / HDR", state.rawComputeLabel) {
         ProHint("后台 LinearRaw：2×2 四相位质心对齐 27MP / 3×3 重叠对称加权 12MP（右侧裁 2 列）。单帧分箱、多帧静态平均或三曝光 HDR 融合；输出未压缩 RGB16 Linear DNG，非 SOF3 压缩。默认 OFF，不改变普通 108MP DNG。")
-        if (sequential) Text("此模式请使用静止机位拍摄", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        if (sequential) Text("此模式请使用静止机位拍摄", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         ProFieldHead("模式 · raw_compute_mode", state.rawComputeLabel)
         ThymeSegment(listOf(SegmentOption("off", "OFF"), SegmentOption("bin", "BIN"), SegmentOption("stack", "STACK"), SegmentOption("hdr", "HDR")), cls, height = 38.dp) { c ->
             activity.rawComputeConfig(rawModeFor(c, factor), frames)
@@ -382,13 +384,34 @@ private fun PresetCard(activity: ComposeCameraActivity, state: CameraState) {
 private fun PresetSlotRow(slot: String, name: String, saved: Boolean, activity: ComposeCameraActivity) {
     var local by remember(slot) { mutableStateOf(name) }
     LaunchedEffect(name) { if (name != local) local = name }
+    val shape = RoundedCornerShape(19.dp)
+    val borderColor = if (local != name) MaterialTheme.colorScheme.primary.copy(alpha = .55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .60f)
     Column(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(slot, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(28.dp))
-            OutlinedTextField(value = local, onValueChange = { local = it }, singleLine = true,
-                placeholder = { Text("可选短名称", fontSize = 10.5.sp, lineHeight = 14.sp) },
-                modifier = Modifier.weight(1f).height(56.dp), textStyle = MaterialTheme.typography.bodySmall)
-            Text(if (saved) (name.ifBlank { "已保存" }) else "未保存", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp))
+            Text(slot, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+            Box(
+                Modifier.weight(1f).height(38.dp).clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .border(1.dp, borderColor, shape)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                BasicTextField(
+                    value = local,
+                    onValueChange = { if (it.length <= 24) local = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, lineHeight = 16.sp),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                            if (local.isEmpty()) Text("可选短名称", fontSize = 10.5.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            inner()
+                        }
+                    },
+                )
+            }
+            Text(if (saved) (name.ifBlank { "已保存" }) else "未保存", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(52.dp), maxLines = 1)
         }
         Row(Modifier.fillMaxWidth().padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ProButton("保存", primary = true, modifier = Modifier.weight(1f)) { activity.savePreset(slot, local) }

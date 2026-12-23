@@ -78,7 +78,7 @@ fun SettingsGroup(kicker: String, title: String, content: @Composable ColumnScop
     Column(Modifier.fillMaxWidth().padding(horizontal = 19.dp, vertical = 0.dp)) {
         Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 7.dp)) {
             SettingsKicker(kicker)
-            Text(title, fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp)
+            Text(title, fontSize = 24.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
         }
         Column(
             Modifier.fillMaxWidth()
@@ -123,7 +123,7 @@ fun SettingIcon(icon: ImageVector, modifier: Modifier = Modifier) {
 @Composable
 fun RowScope.SettingCopy(title: String, desc: String? = null, value: String? = null) {
     Column(Modifier.weight(1f)) {
-        Text(title, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.08).sp)
+        Text(title, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.08).sp)
         if (value != null) Text(value, color = MaterialTheme.colorScheme.primary, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
         if (desc != null) Text(desc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.8.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 3.dp))
     }
@@ -233,7 +233,7 @@ fun ThymeSegment(
                     Text(
                         o.label,
                         color = fg,
-                        fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, textAlign = TextAlign.Center,
+                        fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -259,7 +259,7 @@ fun ThymeChip(label: String, active: Boolean, modifier: Modifier = Modifier, onC
         Text(
             label,
             color = fg,
-            fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
+            fontSize = 11.5.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 1,
         )
     }
 }
@@ -270,8 +270,8 @@ fun ProStatePill(text: String) {
     val pillColor by animateColorAsState(MaterialTheme.colorScheme.secondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proStatePillColor")
     Text(
         text, color = MaterialTheme.colorScheme.onSecondaryContainer,
-        fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.animateContentSize(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()).clip(RoundedCornerShape(999.dp)).background(pillColor).padding(horizontal = 8.dp, vertical = 4.dp),
+        fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.animateContentSize(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntSize>()).clip(RoundedCornerShape(999.dp)).background(pillColor).padding(horizontal = 8.dp, vertical = 4.dp),
     )
 }
 

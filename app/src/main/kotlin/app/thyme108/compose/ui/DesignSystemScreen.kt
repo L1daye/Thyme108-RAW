@@ -217,7 +217,7 @@ private fun PaletteCard(
             )
             Spacer(Modifier.width(6.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(palette.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text(palette.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Text(palette.id, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

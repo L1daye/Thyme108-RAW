@@ -1,0 +1,7 @@
+#AOCI-ROOT-MANIFEST: 1
+#Format-Version: cognition-volumes/v1
+#Locale: en-US
+#Project: Thyme108 Compose is an Android Kotlin + Compose Material 3 Expressive camera app: a Camera2 engine in app.camprobe with a Compose UI and native SOF3/LinearRaw JNI.
+#Global-Invariants: Keep package app.camprobe JNI-compatible. The cold-start splash is an independent Java View block and does not use MotionScheme. Never modify the read-only reference repository or device kernel assets. Use FontFamily.Serif with tabularNums() for changing numbers and the ThymeSlowSpatialSpring/ThymeSlowEffectsSpring motion tokens.
+#Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
+#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled
