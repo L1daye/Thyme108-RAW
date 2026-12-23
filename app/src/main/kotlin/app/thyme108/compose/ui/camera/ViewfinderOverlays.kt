@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +59,7 @@ fun ViewfinderOverlays(
     onCancelCountdown: () -> Unit,
     onCancelAeb: () -> Unit,
     onCancelTripod: () -> Unit,
+    hideRawStackMarker: Boolean = false,
 ) {
     Box(Modifier.fillMaxSize()) {
         if (state.grid != 0) GridOverlay(state.grid)
@@ -66,9 +68,11 @@ fun ViewfinderOverlays(
         if (state.grayProbePending) GraySampleFrame(state.grayFramesDone, state.grayFramesTarget)
         if (state.handshakeWarningEnabled && state.gyroWarn) HandshakeWarning()
         if (state.independentAeEnabled) AeReticle(state.independentAeNx, state.independentAeNy, onAeDrag, onAeCommit)
-        if (state.afPending || (state.afState == 1 || state.afState == 2)) FocusReticle(unit)
+        // v0.9.36: focus reticle is a transient tap marker, never a permanent overlay. The old
+        // afState==1/2 condition left the four corner brackets glued to the centre for ever.
+        if (state.afPending) FocusReticle(unit)
         if (state.aebArmed) AebMarker(state.aebStepEv)
-        RawStackMarker(state, unit)
+        if (!hideRawStackMarker) RawStackMarker(state, unit)
         if (state.aebActive) AebHud(state, unit, onCancelAeb)
         if (state.countdownRunning) CountdownOverlay(state.countdownRemaining, unit, onCancelCountdown)
         if (state.tripodWaitingStable) TripodWait(state.tripodWaitElapsedMs, state.tripodWaitTimeoutMs, unit, onCancelTripod)
@@ -189,27 +193,41 @@ private fun BoxScope.AebMarker(stepEv: Int) {
 }
 
 /**
- * Native centre-anchored raw stack marker. Its centre stays at design (215, 141.333) and the
- * whole text rotates with the four-way preview. Away from top-right hist / RAW: DNG / level plate.
+ * v0.9.36 raw-stack marker: centre-anchored at (215, 141.333) design px for orient 0 and
+ * mirrored to the user-view top seat for 90/180/270 (styles.css 1356-1366).  The ONE visible
+ * hint uses theme primary / onPrimary (never the old blinding #F5BE00) and replaces the
+ * duplicate long status line (CaptureStatus suppresses its copy while this is shown).
  */
 @Composable
 fun RawStackMarker(state: CameraState, unit: Dp) {
     val rc = state.rawComputeMode
     if (!(rc.startsWith("stack") || rc.startsWith("hdr")) || state.rawComputeActive) return
     val rot = rememberShortestRotation(state.rotation)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(
-            text = "此模式请使用静止机位拍摄",
-            color = Color(0xFF1E1602),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            modifier = Modifier
-                .offset(y = (-145).dp)
-                .background(Color(0xFFF5BE00), RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 7.dp)
-                .then(Modifier),
-        )
+    val u = unit.value
+    val deg = ((state.rotation % 360) + 360) % 360
+    val dx: Float; val dy: Float
+    when (deg) {
+        90 -> { dx = 145.333f; dy = 0f }
+        180 -> { dx = 0f; dy = 145.333f }
+        270 -> { dx = -145.333f; dy = 0f }
+        else -> { dx = 0f; dy = -145.333f }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.align(Alignment.Center).offset(x = (dx * u).dp, y = (dy * u).dp).graphicsLayer { rotationZ = rot },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "此模式请使用静止机位拍摄",
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = (13f * u).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape((14f * u).dp))
+                    .padding(horizontal = (12f * u).dp, vertical = (7f * u).dp),
+            )
+        }
     }
 }
 
@@ -245,24 +263,43 @@ private fun BoxScope.TripodWait(elapsedMs: Int, timeoutMs: Int, unit: Dp, onCanc
     }
 }
 
-/** Bottom-centre capture status pill; single-line ellipsis, rotation-aware, fades after its class lifetime. */
+/** Bottom-centre capture status pill; single-line ellipsis, four-way anchored like v0.9.30. */
 @Composable
 fun CaptureStatus(state: CameraState, unit: Dp) {
+    // v0.9.36 has ONE hint: while the raw-stack marker is visible (armed, not active) the
+    // legacy long status line is the same sentence and must not be painted a second time.
+    val stackDuplicate = !state.rawComputeActive &&
+        (state.rawComputeMode.startsWith("stack") || state.rawComputeMode.startsWith("hdr")) &&
+        state.status.startsWith("此模式请使用静止机位拍摄")
+    if (stackDuplicate) return
     val active = state.busy || state.status.isNotEmpty()
-    AnimatedVisibility(visible = active) {
-        val rot = rememberShortestRotation(state.rotation)
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    if (!active) return
+    val u = unit.value
+    val deg = ((state.rotation % 360) + 360) % 360
+    val dx: Float; val dy: Float; val angle: Float
+    when (deg) {
+        90 -> { dx = -145.333f; dy = 0f; angle = -90f }
+        180 -> { dx = 0f; dy = -145.333f; angle = 180f }
+        270 -> { dx = 145.333f; dy = 0f; angle = 90f }
+        else -> { dx = 0f; dy = 145.333f; angle = 0f }
+    }
+    val shape = RoundedCornerShape((15f * u).dp)
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.align(Alignment.Center).offset(x = (dx * u).dp, y = (dy * u).dp).graphicsLayer { rotationZ = angle },
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 text = state.status.ifEmpty { if (state.busy) "拍摄中…" else "" },
                 color = MaterialTheme.colorScheme.primary,
-                fontSize = 13.sp,
+                fontSize = (11.5f * u).sp,
                 maxLines = 1,
+                softWrap = false,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .padding(bottom = (141.333f * (unit.value / 1f)).dp.coerceAtLeast(0.dp) / 1f)
-                    .background(Color(0xCC16161A), RoundedCornerShape(15.dp))
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .then(Modifier),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .78f), shape)
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .32f), shape)
+                    .padding(horizontal = (12f * u).dp, vertical = (4f * u).dp),
             )
         }
     }

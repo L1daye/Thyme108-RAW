@@ -3,165 +3,366 @@ package app.thyme108.compose.ui.theme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
-import kotlin.math.atan2
-import kotlin.math.cbrt
-import kotlin.math.cos
-import kotlin.math.pow
-import kotlin.math.roundToInt
-import kotlin.math.sin
-import kotlin.math.sqrt
+import androidx.compose.ui.graphics.toArgb
 
 /**
- * Tonal math for the six Thyme108 dark Material 3 Expressive schemes.
+ * Tonal calibration — the six v0.9.36 dark Material 3 Expressive schemes, measured from the
+ * real m3e-theme component (computed CSS custom properties, 53 --md-sys-color-* per palette).
  *
- * Phase 1 keeps the dependency surface lean: no material-color-utilities artifact is pulled in.
- * The palette is generated in OKLCH from each legacy seed (tone ramps 0..100, hue-locked
- * chroma per variant) and follows the Material 3 tonal-palette role mapping. Phase 2 can swap
- * this file for the official material-color-utilities HCT engine without touching the tokens.
+ * Phase 1 approximated the M3 tonal palette with an OKLCH ramp whose "tone" was used as
+ * OKLab L directly (tone 6 -> #000001). That made every surface almost pure black and made
+ * blueprint primary a washed-out pale blue. These tables restore the true measured values:
+ *   blueprint  surface #090e1b  container-low #0d1323  highest #1b253f  primary #c2d1ff
+ *   graphite   surface #131313  container-low #1b1b1b  highest #353535  primary #ffffff
+ * The backgrounds are the deep, neutral charcoal of graphite / the deep ink-navy of blueprint;
+ * primary stays a restrained accent (no candy plastic blue).
  */
 internal object TonalMath {
-    private data class Oklch(val l: Double, val c: Double, val h: Double)
+    private val SEED_KEY: Map<Int, String> = mapOf(
+        0xFF6750A4.toInt() to "iris",
+        0xFF00696D.toInt() to "lagoon",
+        0xFF3F4750.toInt() to "graphite",
+        0xFF386A20.toInt() to "pine",
+        0xFFB3261E.toInt() to "ember",
+        0xFF0B57D0.toInt() to "blueprint",
+    )
+
+    private val MEASURED: Map<String, Map<String, Long>> = mapOf(
+		"iris" to mapOf(
+			"primary" to 0xFFd4c3ff,
+			"onPrimary" to 0xFF4a3a72,
+			"primaryContainer" to 0xFFc7b4f5,
+			"onPrimaryContainer" to 0xFF403168,
+			"inversePrimary" to 0xFF65568f,
+			"secondary" to 0xFFbbcbb2,
+			"onSecondary" to 0xFF364431,
+			"secondaryContainer" to 0xFF1c2918,
+			"onSecondaryContainer" to 0xFF98a990,
+			"tertiary" to 0xFFedffdf,
+			"onTertiary" to 0xFF376b21,
+			"tertiaryContainer" to 0xFFbffca0,
+			"onTertiaryContainer" to 0xFF2f6219,
+			"background" to 0xFF120b1a,
+			"onBackground" to 0xFFf1dfff,
+			"surface" to 0xFF120b1a,
+			"onSurface" to 0xFFf1dfff,
+			"surfaceVariant" to 0xFF2d203c,
+			"onSurfaceVariant" to 0xFFb7a4c7,
+			"surfaceTint" to 0xFFd4c3ff,
+			"inverseSurface" to 0xFFfff7ff,
+			"inverseOnSurface" to 0xFF5b5163,
+			"error" to 0xFFfd6f85,
+			"onError" to 0xFF490013,
+			"errorContainer" to 0xFF8a1632,
+			"onErrorContainer" to 0xFFff97a3,
+			"outline" to 0xFF7f6f90,
+			"outlineVariant" to 0xFF504260,
+			"scrim" to 0xFF000000,
+			"surfaceBright" to 0xFF342545,
+			"surfaceContainer" to 0xFF1f152a,
+			"surfaceContainerHigh" to 0xFF261a33,
+			"surfaceContainerHighest" to 0xFF2d203c,
+			"surfaceContainerLow" to 0xFF181021,
+			"surfaceContainerLowest" to 0xFF000000,
+			"surfaceDim" to 0xFF120b1a,
+			"primaryFixed" to 0xFFc9b7f8,
+			"primaryFixedDim" to 0xFFbcaaea,
+			"onPrimaryFixed" to 0xFF2d1d54,
+			"onPrimaryFixedVariant" to 0xFF4b3c74,
+			"secondaryFixed" to 0xFFe5f6db,
+			"secondaryFixedDim" to 0xFFd7e8cd,
+			"onSecondaryFixed" to 0xFF3d4c38,
+			"onSecondaryFixedVariant" to 0xFF596953,
+			"tertiaryFixed" to 0xFFc2ffa2,
+			"tertiaryFixedDim" to 0xFFb4f095,
+			"onTertiaryFixed" to 0xFF1e5107,
+			"onTertiaryFixedVariant" to 0xFF3b6f24,
+		),
+		"lagoon" to mapOf(
+			"primary" to 0xFFbdfcff,
+			"onPrimary" to 0xFF006468,
+			"primaryContainer" to 0xFF9cf1f5,
+			"onPrimaryContainer" to 0xFF005b5f,
+			"inversePrimary" to 0xFF006a6e,
+			"secondary" to 0xFFd0c7a2,
+			"onSecondary" to 0xFF464025,
+			"secondaryContainer" to 0xFF2a260d,
+			"onSecondaryContainer" to 0xFFaca481,
+			"tertiary" to 0xFFffedb5,
+			"onTertiary" to 0xFF695700,
+			"tertiaryContainer" to 0xFFffde60,
+			"onTertiaryContainer" to 0xFF5f4f00,
+			"background" to 0xFF001114,
+			"onBackground" to 0xFFc3edf5,
+			"surface" to 0xFF001114,
+			"onSurface" to 0xFFc3edf5,
+			"surfaceVariant" to 0xFF002a31,
+			"onSurfaceVariant" to 0xFF8ab2ba,
+			"surfaceTint" to 0xFFbdfcff,
+			"inverseSurface" to 0xFFeefcff,
+			"inverseOnSurface" to 0xFF44585c,
+			"error" to 0xFFff716c,
+			"onError" to 0xFF490006,
+			"errorContainer" to 0xFF8a1a1e,
+			"onErrorContainer" to 0xFFff9993,
+			"outline" to 0xFF547c83,
+			"outlineVariant" to 0xFF264e55,
+			"scrim" to 0xFF000000,
+			"surfaceBright" to 0xFF003138,
+			"surfaceContainer" to 0xFF001d22,
+			"surfaceContainerHigh" to 0xFF002429,
+			"surfaceContainerHighest" to 0xFF002a31,
+			"surfaceContainerLow" to 0xFF00161a,
+			"surfaceContainerLowest" to 0xFF000000,
+			"surfaceDim" to 0xFF001114,
+			"primaryFixed" to 0xFF97ebef,
+			"primaryFixedDim" to 0xFF88dde1,
+			"onPrimaryFixed" to 0xFF004346,
+			"onPrimaryFixedVariant" to 0xFF006266,
+			"secondaryFixed" to 0xFFfbf1ca,
+			"secondaryFixedDim" to 0xFFece3bc,
+			"onSecondaryFixed" to 0xFF4e482c,
+			"onSecondaryFixedVariant" to 0xFF6b6546,
+			"tertiaryFixed" to 0xFFffde60,
+			"tertiaryFixedDim" to 0xFFf0d054,
+			"onTertiaryFixed" to 0xFF4a3c00,
+			"onTertiaryFixedVariant" to 0xFF6b5800,
+		),
+		"graphite" to mapOf(
+			"primary" to 0xFFffffff,
+			"onPrimary" to 0xFF1b1b1b,
+			"primaryContainer" to 0xFFd4d4d4,
+			"onPrimaryContainer" to 0xFF000000,
+			"inversePrimary" to 0xFF5e5e5e,
+			"secondary" to 0xFFc6c6c6,
+			"onSecondary" to 0xFF1b1b1b,
+			"secondaryContainer" to 0xFF474747,
+			"onSecondaryContainer" to 0xFFe2e2e2,
+			"tertiary" to 0xFFe2e2e2,
+			"onTertiary" to 0xFF1b1b1b,
+			"tertiaryContainer" to 0xFF919191,
+			"onTertiaryContainer" to 0xFF000000,
+			"background" to 0xFF131313,
+			"onBackground" to 0xFFe2e2e2,
+			"surface" to 0xFF131313,
+			"onSurface" to 0xFFe2e2e2,
+			"surfaceVariant" to 0xFF474747,
+			"onSurfaceVariant" to 0xFFc6c6c6,
+			"surfaceTint" to 0xFFc6c6c6,
+			"inverseSurface" to 0xFFe2e2e2,
+			"inverseOnSurface" to 0xFF303030,
+			"error" to 0xFFffb4ab,
+			"onError" to 0xFF690005,
+			"errorContainer" to 0xFF93000a,
+			"onErrorContainer" to 0xFFffdad6,
+			"outline" to 0xFF919191,
+			"outlineVariant" to 0xFF474747,
+			"scrim" to 0xFF000000,
+			"surfaceBright" to 0xFF393939,
+			"surfaceContainer" to 0xFF1f1f1f,
+			"surfaceContainerHigh" to 0xFF2a2a2a,
+			"surfaceContainerHighest" to 0xFF353535,
+			"surfaceContainerLow" to 0xFF1b1b1b,
+			"surfaceContainerLowest" to 0xFF0e0e0e,
+			"surfaceDim" to 0xFF131313,
+			"primaryFixed" to 0xFF5e5e5e,
+			"primaryFixedDim" to 0xFF474747,
+			"onPrimaryFixed" to 0xFFffffff,
+			"onPrimaryFixedVariant" to 0xFFe2e2e2,
+			"secondaryFixed" to 0xFFc6c6c6,
+			"secondaryFixedDim" to 0xFFababab,
+			"onSecondaryFixed" to 0xFF1b1b1b,
+			"onSecondaryFixedVariant" to 0xFF3b3b3b,
+			"tertiaryFixed" to 0xFF5e5e5e,
+			"tertiaryFixedDim" to 0xFF474747,
+			"onTertiaryFixed" to 0xFFffffff,
+			"onTertiaryFixedVariant" to 0xFFe2e2e2,
+		),
+		"pine" to mapOf(
+			"primary" to 0xFFb3cfa1,
+			"onPrimary" to 0xFF304624,
+			"primaryContainer" to 0xFF415934,
+			"onPrimaryContainer" to 0xFFd0ecbc,
+			"inversePrimary" to 0xFF4e6640,
+			"secondary" to 0xFFbdcbb0,
+			"onSecondary" to 0xFF37442f,
+			"secondaryContainer" to 0xFF333f2b,
+			"onSecondaryContainer" to 0xFFb5c4a9,
+			"tertiary" to 0xFFfffae2,
+			"onTertiary" to 0xFF65612a,
+			"tertiaryContainer" to 0xFFf5eda8,
+			"onTertiaryContainer" to 0xFF5d5822,
+			"background" to 0xFF0c0f0a,
+			"onBackground" to 0xFFe2e7d9,
+			"surface" to 0xFF0c0f0a,
+			"onSurface" to 0xFFe2e7d9,
+			"surfaceVariant" to 0xFF22271e,
+			"onSurfaceVariant" to 0xFFa7ada0,
+			"surfaceTint" to 0xFFb3cfa1,
+			"inverseSurface" to 0xFFf9faf1,
+			"inverseOnSurface" to 0xFF53564f,
+			"error" to 0xFFf97758,
+			"onError" to 0xFF450900,
+			"errorContainer" to 0xFF85230a,
+			"onErrorContainer" to 0xFFff9b82,
+			"outline" to 0xFF72776b,
+			"outlineVariant" to 0xFF444a3f,
+			"scrim" to 0xFF000000,
+			"surfaceBright" to 0xFF282e24,
+			"surfaceContainer" to 0xFF171b14,
+			"surfaceContainerHigh" to 0xFF1c2119,
+			"surfaceContainerHighest" to 0xFF22271e,
+			"surfaceContainerLow" to 0xFF11140e,
+			"surfaceContainerLowest" to 0xFF000000,
+			"surfaceDim" to 0xFF0c0f0a,
+			"primaryFixed" to 0xFFcfebbb,
+			"primaryFixedDim" to 0xFFc1ddae,
+			"onPrimaryFixed" to 0xFF2f4523,
+			"onPrimaryFixedVariant" to 0xFF4a623d,
+			"secondaryFixed" to 0xFFd8e7cb,
+			"secondaryFixedDim" to 0xFFcad9bd,
+			"onSecondaryFixed" to 0xFF36432e,
+			"onSecondaryFixedVariant" to 0xFF525f49,
+			"tertiaryFixed" to 0xFFfbf3ad,
+			"tertiaryFixedDim" to 0xFFece5a0,
+			"onTertiaryFixed" to 0xFF4d4914,
+			"onTertiaryFixedVariant" to 0xFF6b662e,
+		),
+		"ember" to mapOf(
+			"primary" to 0xFFf9b6ad,
+			"onPrimary" to 0xFF61332e,
+			"primaryContainer" to 0xFF76453f,
+			"onPrimaryContainer" to 0xFFffdbd6,
+			"inversePrimary" to 0xFF85514a,
+			"secondary" to 0xFFe7bdb7,
+			"onSecondary" to 0xFF563935,
+			"secondaryContainer" to 0xFF513430,
+			"onSecondaryContainer" to 0xFFdfb6b0,
+			"tertiary" to 0xFFffddb4,
+			"onTertiary" to 0xFF6c4c1b,
+			"tertiaryContainer" to 0xFFfbcd90,
+			"onTertiaryContainer" to 0xFF624313,
+			"background" to 0xFF130d0c,
+			"onBackground" to 0xFFf9e0dc,
+			"surface" to 0xFF130d0c,
+			"onSurface" to 0xFFf9e0dc,
+			"surfaceVariant" to 0xFF302220,
+			"onSurfaceVariant" to 0xFFbca6a3,
+			"surfaceTint" to 0xFFf9b6ad,
+			"inverseSurface" to 0xFFfff8f7,
+			"inverseOnSurface" to 0xFF5d5351,
+			"error" to 0xFFf97386,
+			"onError" to 0xFF490013,
+			"errorContainer" to 0xFF871c34,
+			"onErrorContainer" to 0xFFff97a3,
+			"outline" to 0xFF84716e,
+			"outlineVariant" to 0xFF554442,
+			"scrim" to 0xFF000000,
+			"surfaceBright" to 0xFF372927,
+			"surfaceContainer" to 0xFF221716,
+			"surfaceContainerHigh" to 0xFF291d1b,
+			"surfaceContainerHighest" to 0xFF302220,
+			"surfaceContainerLow" to 0xFF1a1110,
+			"surfaceContainerLowest" to 0xFF000000,
+			"surfaceDim" to 0xFF130d0c,
+			"primaryFixed" to 0xFFf9b6ad,
+			"primaryFixedDim" to 0xFFeaa9a0,
+			"onPrimaryFixed" to 0xFF49201b,
+			"onPrimaryFixedVariant" to 0xFF6c3c36,
+			"secondaryFixed" to 0xFFffdad5,
+			"secondaryFixedDim" to 0xFFf6cac4,
+			"onSecondaryFixed" to 0xFF553834,
+			"onSecondaryFixedVariant" to 0xFF74544f,
+			"tertiaryFixed" to 0xFFfbcd90,
+			"tertiaryFixedDim" to 0xFFecbf84,
+			"onTertiaryFixed" to 0xFF4c3002,
+			"onTertiaryFixedVariant" to 0xFF6c4c1c,
+		),
+		"blueprint" to mapOf(
+			"primary" to 0xFFc2d1ff,
+			"onPrimary" to 0xFF314579,
+			"primaryContainer" to 0xFFaec2fe,
+			"onPrimaryContainer" to 0xFF273c6f,
+			"inversePrimary" to 0xFF495d92,
+			"secondary" to 0xFFb2ccc1,
+			"onSecondary" to 0xFF2d453d,
+			"secondaryContainer" to 0xFF132a23,
+			"onSecondaryContainer" to 0xFF90aa9f,
+			"tertiary" to 0xFFdaffec,
+			"onTertiary" to 0xFF006b4e,
+			"tertiaryContainer" to 0xFF8bfed1,
+			"onTertiaryContainer" to 0xFF006147,
+			"background" to 0xFF090e1b,
+			"onBackground" to 0xFFdee5ff,
+			"surface" to 0xFF090e1b,
+			"onSurface" to 0xFFdee5ff,
+			"surfaceVariant" to 0xFF1b253f,
+			"onSurfaceVariant" to 0xFFa0aacb,
+			"surfaceTint" to 0xFFc2d1ff,
+			"inverseSurface" to 0xFFfaf8ff,
+			"inverseOnSurface" to 0xFF505565,
+			"error" to 0xFFff716c,
+			"onError" to 0xFF490006,
+			"errorContainer" to 0xFF8a1a1e,
+			"onErrorContainer" to 0xFFff9993,
+			"outline" to 0xFF6b7593,
+			"outlineVariant" to 0xFF3d4763,
+			"scrim" to 0xFF000000,
+			"surfaceBright" to 0xFF202b49,
+			"surfaceContainer" to 0xFF11192d,
+			"surfaceContainerHigh" to 0xFF161f36,
+			"surfaceContainerHighest" to 0xFF1b253f,
+			"surfaceContainerLow" to 0xFF0d1323,
+			"surfaceContainerLowest" to 0xFF000000,
+			"surfaceDim" to 0xFF090e1b,
+			"primaryFixed" to 0xFFaec2fe,
+			"primaryFixedDim" to 0xFFa0b5f0,
+			"onPrimaryFixed" to 0xFF0f2759,
+			"onPrimaryFixedVariant" to 0xFF314579,
+			"secondaryFixed" to 0xFFdcf7eb,
+			"secondaryFixedDim" to 0xFFcee9dd,
+			"onSecondaryFixed" to 0xFF354d44,
+			"onSecondaryFixedVariant" to 0xFF516960,
+			"tertiaryFixed" to 0xFF8bfed1,
+			"tertiaryFixedDim" to 0xFF7cefc3,
+			"onTertiaryFixed" to 0xFF004d38,
+			"onTertiaryFixedVariant" to 0xFF006d50,
+		),
+    )
 
     fun darkColorScheme(seed: Color, variant: ThymePaletteVariant): ColorScheme {
-        val seedOklch = seed.toOklch()
-        val hue = seedOklch.h
-        val base = seedOklch.c.coerceAtLeast(0.035)
-
-        val primaryChroma: Double
-        val secondaryChroma: Double
-        val tertiaryHue: Double
-        when (variant) {
-            ThymePaletteVariant.EXPRESSIVE -> {
-                primaryChroma = (base * 1.45).coerceIn(0.10, 0.30)
-                secondaryChroma = primaryChroma * 0.48
-                tertiaryHue = hue + 58.0
-            }
-            ThymePaletteVariant.TONAL_SPOT -> {
-                primaryChroma = base.coerceIn(0.055, 0.20)
-                secondaryChroma = primaryChroma * 0.52
-                tertiaryHue = hue + 52.0
-            }
-            ThymePaletteVariant.MONOCHROME -> {
-                primaryChroma = 0.012
-                secondaryChroma = 0.006
-                tertiaryHue = hue
-            }
-        }
-        val neutralChroma = if (variant == ThymePaletteVariant.MONOCHROME) 0.0 else (base * 0.075).coerceAtMost(0.018)
-        val neutralVariantChroma = if (variant == ThymePaletteVariant.MONOCHROME) 0.004 else (base * 0.16).coerceAtMost(0.04)
-        val tertiaryChroma = primaryChroma * 0.9
-
-        fun tone(t: Int, chroma: Double, h: Double = hue): Color = colorAt(hue = h, chroma = chroma, tone = t)
-        fun neutral(t: Int): Color = tone(t, neutralChroma)
-        fun neutralVariant(t: Int): Color = tone(t, neutralVariantChroma)
-
+        val key = SEED_KEY[seed.toArgb()] ?: return legacyDarkColorScheme(seed, variant)
+        val m = MEASURED[key] ?: return legacyDarkColorScheme(seed, variant)
+        fun c(name: String): Color = Color(m.getValue(name))
         return darkColorScheme(
-            primary = tone(80, primaryChroma),
-            onPrimary = tone(20, primaryChroma),
-            primaryContainer = tone(30, primaryChroma),
-            onPrimaryContainer = tone(90, primaryChroma),
-            inversePrimary = tone(40, primaryChroma),
-            secondary = tone(80, secondaryChroma),
-            onSecondary = tone(20, secondaryChroma),
-            secondaryContainer = tone(30, secondaryChroma),
-            onSecondaryContainer = tone(90, secondaryChroma),
-            tertiary = tone(80, tertiaryChroma, tertiaryHue),
-            onTertiary = tone(20, tertiaryChroma, tertiaryHue),
-            tertiaryContainer = tone(30, tertiaryChroma, tertiaryHue),
-            onTertiaryContainer = tone(90, tertiaryChroma, tertiaryHue),
-            background = neutral(6),
-            onBackground = neutral(90),
-            surface = neutral(6),
-            onSurface = neutral(90),
-            surfaceVariant = neutralVariant(30),
-            onSurfaceVariant = neutralVariant(80),
-            surfaceTint = tone(80, primaryChroma),
-            inverseSurface = neutral(90),
-            inverseOnSurface = neutral(20),
-            error = Color(0xFFFFB4AB),
-            onError = Color(0xFF690005),
-            errorContainer = Color(0xFF93000A),
-            onErrorContainer = Color(0xFFFFDAD6),
-            outline = neutralVariant(60),
-            outlineVariant = neutralVariant(30),
-            scrim = Color(0xFF000000),
-            surfaceBright = neutral(24),
-            surfaceContainer = neutral(12),
-            surfaceContainerHigh = neutral(17),
-            surfaceContainerHighest = neutral(22),
-            surfaceContainerLow = neutral(10),
-            surfaceContainerLowest = neutral(4),
-            surfaceDim = neutral(6),
-            primaryFixed = tone(90, primaryChroma),
-            primaryFixedDim = tone(80, primaryChroma),
-            onPrimaryFixed = tone(10, primaryChroma),
-            onPrimaryFixedVariant = tone(30, primaryChroma),
-            secondaryFixed = tone(90, secondaryChroma),
-            secondaryFixedDim = tone(80, secondaryChroma),
-            onSecondaryFixed = tone(10, secondaryChroma),
-            onSecondaryFixedVariant = tone(30, secondaryChroma),
-            tertiaryFixed = tone(90, tertiaryChroma, tertiaryHue),
-            tertiaryFixedDim = tone(80, tertiaryChroma, tertiaryHue),
-            onTertiaryFixed = tone(10, tertiaryChroma, tertiaryHue),
-            onTertiaryFixedVariant = tone(30, tertiaryChroma, tertiaryHue),
+            primary = c("primary"), onPrimary = c("onPrimary"),
+            primaryContainer = c("primaryContainer"), onPrimaryContainer = c("onPrimaryContainer"),
+            inversePrimary = c("inversePrimary"),
+            secondary = c("secondary"), onSecondary = c("onSecondary"),
+            secondaryContainer = c("secondaryContainer"), onSecondaryContainer = c("onSecondaryContainer"),
+            tertiary = c("tertiary"), onTertiary = c("onTertiary"),
+            tertiaryContainer = c("tertiaryContainer"), onTertiaryContainer = c("onTertiaryContainer"),
+            background = c("background"), onBackground = c("onBackground"),
+            surface = c("surface"), onSurface = c("onSurface"),
+            surfaceVariant = c("surfaceVariant"), onSurfaceVariant = c("onSurfaceVariant"),
+            surfaceTint = c("surfaceTint"), inverseSurface = c("inverseSurface"),
+            inverseOnSurface = c("inverseOnSurface"), error = c("error"), onError = c("onError"),
+            errorContainer = c("errorContainer"), onErrorContainer = c("onErrorContainer"),
+            outline = c("outline"), outlineVariant = c("outlineVariant"), scrim = c("scrim"),
+            surfaceBright = c("surfaceBright"), surfaceContainer = c("surfaceContainer"),
+            surfaceContainerHigh = c("surfaceContainerHigh"), surfaceContainerHighest = c("surfaceContainerHighest"),
+            surfaceContainerLow = c("surfaceContainerLow"), surfaceContainerLowest = c("surfaceContainerLowest"),
+            surfaceDim = c("surfaceDim"),
+            primaryFixed = c("primaryFixed"), primaryFixedDim = c("primaryFixedDim"),
+            onPrimaryFixed = c("onPrimaryFixed"), onPrimaryFixedVariant = c("onPrimaryFixedVariant"),
+            secondaryFixed = c("secondaryFixed"), secondaryFixedDim = c("secondaryFixedDim"),
+            onSecondaryFixed = c("onSecondaryFixed"), onSecondaryFixedVariant = c("onSecondaryFixedVariant"),
+            tertiaryFixed = c("tertiaryFixed"), tertiaryFixedDim = c("tertiaryFixedDim"),
+            onTertiaryFixed = c("onTertiaryFixed"), onTertiaryFixedVariant = c("onTertiaryFixedVariant"),
         )
     }
 
-    /** Converts an OKLCH triple to sRGB, returning null when it falls outside the gamut. */
-    private fun oklchToSrgb(l: Double, c: Double, h: Double): DoubleArray? {
-        val radians = Math.toRadians(h)
-        val a = c * cos(radians)
-        val b = c * sin(radians)
-        val lPrime = l + 0.3963377774 * a + 0.2158037573 * b
-        val mPrime = l - 0.1055613458 * a - 0.0638541728 * b
-        val sPrime = l - 0.0894841775 * a - 1.2914855480 * b
-        val lp = lPrime * lPrime * lPrime
-        val mp = mPrime * mPrime * mPrime
-        val sp = sPrime * sPrime * sPrime
-        val r = 4.0767416621 * lp - 3.3077115913 * mp + 0.2309699292 * sp
-        val g = -1.2684380046 * lp + 2.6097574011 * mp - 0.3413193965 * sp
-        val bl = -0.0041960863 * lp - 0.7034186147 * mp + 1.7076147010 * sp
-        if (r < -0.001 || g < -0.001 || bl < -0.001 || r > 1.001 || g > 1.001 || bl > 1.001) return null
-        return doubleArrayOf(linearToSrgb(r.coerceIn(0.0, 1.0)), linearToSrgb(g.coerceIn(0.0, 1.0)), linearToSrgb(bl.coerceIn(0.0, 1.0)))
-    }
-
-    private fun linearToSrgb(v: Double): Double =
-        if (v <= 0.0031308) 12.92 * v else 1.055 * v.pow(1.0 / 2.4) - 0.055
-
-    private fun srgbToLinear(v: Float): Double {
-        val d = v.toDouble()
-        return if (d <= 0.04045) d / 12.92 else ((d + 0.055) / 1.055).pow(2.4)
-    }
-
-    private fun Color.toOklch(): Oklch {
-        val r = srgbToLinear(red)
-        val g = srgbToLinear(green)
-        val b = srgbToLinear(blue)
-        val l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b
-        val m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b
-        val s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b
-        val lPrime = cbrt(l)
-        val mPrime = cbrt(m)
-        val sPrime = cbrt(s)
-        val lightness = 0.2104542553 * lPrime + 0.7936177850 * mPrime - 0.0040720468 * sPrime
-        val a = 1.9779984951 * lPrime - 2.4285922050 * mPrime + 0.4505937099 * sPrime
-        val b2 = 0.0259040371 * lPrime + 0.7827717662 * mPrime - 0.8086757660 * sPrime
-        return Oklch(lightness, sqrt(a * a + b2 * b2), Math.toDegrees(atan2(b2, a)))
-    }
-
-    private fun colorAt(hue: Double, chroma: Double, tone: Int): Color {
-        val l = (tone / 100.0).coerceIn(0.0, 1.0)
-        var c = chroma.coerceAtLeast(0.0)
-        repeat(24) {
-            val rgb = oklchToSrgb(l, c, hue)
-            if (rgb != null) {
-                val r = (rgb[0] * 255.0).roundToInt().coerceIn(0, 255)
-                val g = (rgb[1] * 255.0).roundToInt().coerceIn(0, 255)
-                val b = (rgb[2] * 255.0).roundToInt().coerceIn(0, 255)
-                return Color(0xFF000000.toInt() or (r shl 16) or (g shl 8) or b)
-            }
-            c *= 0.90
-        }
-        return if (tone >= 50) Color(0xFFFFFFFF) else Color(0xFF000000)
-    }
+    // Fallback for a seed outside the six official palettes (never used by the product).
+    private fun legacyDarkColorScheme(seed: Color, variant: ThymePaletteVariant): ColorScheme =
+        darkColorScheme(primary = seed, onPrimary = Color(0xFF1B1B1B), primaryContainer = seed, onPrimaryContainer = Color(0xFF000000))
 }

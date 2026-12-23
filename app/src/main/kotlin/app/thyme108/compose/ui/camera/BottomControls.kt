@@ -1,17 +1,23 @@
 package app.thyme108.compose.ui.camera
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,64 +27,242 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
 import kotlin.math.roundToInt
 
 private fun wbText(s: CameraState): String = when { !s.wbAuto -> if (s.wbMode == "manual") "${s.wbTempK}K" else "GREY"; else -> "AUTO" }
-private fun fText(s: CameraState): String = if (s.focusAuto) "AUTO" else String.format("%.2fD", s.fDiopter)
-private fun sText(s: CameraState): String = if (!s.shutterManual) "AUTO" else formatShutterNs(s.manualShutterNs)
+private fun fText(s: CameraState): String = if (s.focusAuto) "AUTO" else focusLabelFromDiopter(s.fDiopter)
+private fun sText(s: CameraState): String = if (!s.shutterManual) "AUTO" else rulerShutterLabel(s.shutterIndex)
 private fun isoText(s: CameraState): String = if (!s.isoManual) "AUTO" else s.manualIso.toString()
 private fun evText(s: CameraState): String = if (s.ettrEnabled) String.format("%+.1f", s.ettrAppliedEv) else s.evUnits.toString()
 
-/** 5-slot parameter rack + action row; all children rotate with the preview (shortest-path spring). */
+/** v0.9.36 focus label: ∞ / metres with two decimals / centimetres. */
+private fun focusLabelFromDiopter(d: Float): String {
+    if (d <= 0.000001f) return "∞"
+    val m = 1f / d
+    return if (m >= 1f) String.format("%.2fm", m) else String.format("%.0fcm", m * 100f)
+}
+
+/**
+ * v0.9.36 bottom controls (design 430 x 310.667, local top = controls-area top).
+ *
+ * Each of the five ParamSlots, the M/A button, the Shutter ring and the Thumbnail carries its
+ * OWN centre-pivot graphicsLayer rotationZ.  Never rotate an outer Column/Box: in v0.9.36 the
+ * native CSS `rotate` is applied per .param-slot / .am-button / .shutter-wrap / .thumb-button,
+ * so the layout box never moves and every control stays in its seat at 90/180/270.
+ */
 @Composable
-fun BottomControls(state: CameraState, activity: ComposeCameraActivity, onSlotClick: (String) -> Unit) {
+fun BottomControls(
+    state: CameraState,
+    activity: ComposeCameraActivity,
+    thumbnail: ImageBitmap?,
+    unit: Dp,
+    openKind: String?,
+    onSlotClick: (String) -> Unit,
+) {
     val rot = rememberShortestRotation(state.rotation)
-    Column(Modifier.fillMaxSize().graphicsLayer { rotationZ = rot }) {
-        Row(Modifier.fillMaxWidth().height(79.dp), verticalAlignment = Alignment.CenterVertically) {
-            ParamSlot("WB", wbText(state), !state.wbAuto, Modifier.weight(1f), onClick = { onSlotClick("wb") })
-            ParamSlot("F", fText(state), !state.focusAuto, Modifier.weight(1f), onClick = { onSlotClick("focus") })
-            ParamSlot("S", sText(state), state.shutterManual, Modifier.weight(1f), onClick = { onSlotClick("shutter") })
-            ParamSlot("ISO", isoText(state), state.isoManual, Modifier.weight(1f), onClick = { onSlotClick("iso") })
-            ParamSlot("EV", evText(state), state.ettrEnabled, Modifier.weight(1f), onClick = { onSlotClick("ev") })
+    val u = unit.value
+
+    Box(Modifier.fillMaxSize()) {
+        // ── 5-slot parameter rack: top 0, 430 x 79 design ──
+        Row(
+            Modifier.align(Alignment.TopStart).fillMaxWidth().height((79f * u).dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ParamSlot("WB", wbText(state), !state.wbAuto, openKind == "wb", unit, rot) { onSlotClick("wb") }
+            ParamSlot("F", fText(state), !state.focusAuto, openKind == "focus", unit, rot) { onSlotClick("focus") }
+            ParamSlot("S", sText(state), state.shutterManual, openKind == "shutter", unit, rot) { onSlotClick("shutter") }
+            ParamSlot("ISO", isoText(state), state.isoManual, openKind == "iso", unit, rot) { onSlotClick("iso") }
+            ParamSlot("EV", evText(state), state.ettrEnabled, openKind == "ev", unit, rot) { onSlotClick("ev") }
         }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(170.dp)) {
-                Box(Modifier.align(Alignment.CenterStart).padding(start = 52.dp).size(60.dp).background(MaterialTheme.colorScheme.onSurface, CircleShape).clickable { activity.master() }, contentAlignment = Alignment.Center) {
-                    Text(if (state.isoManual || state.shutterManual || !state.focusAuto || !state.wbAuto) "M" else "A", color = MaterialTheme.colorScheme.surface, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(Modifier.align(Alignment.Center).size(78.dp).background(MaterialTheme.colorScheme.primary, CircleShape).clickable { activity.shutter() }, contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.fillMaxSize()) { drawCircle(Color.White.copy(alpha = .45f), radius = size.minDimension / 2f + 4.dp.toPx(), style = Stroke(2.dp.toPx())) }
-                    Text("拍摄", color = MaterialTheme.colorScheme.onPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(Modifier.align(Alignment.CenterEnd).padding(end = 28.dp).size(85.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(16.dp)).clickable { activity.thumbnail() }, contentAlignment = Alignment.Center) {
-                    Text("缩略图", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
-                }
-            }
+
+        // ── action row: exact v0.9.36 geometry (left/top in the 430-wide design frame) ──
+        AmButton(state, activity, unit, rot)
+        ShutterButton(activity, unit, rot)
+        ThumbnailButton(activity, thumbnail, unit, rot)
+
+        // Soft serif wordmark at the bottom centre, as in the reference screen.
+        Text(
+            "Thyme",
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .62f),
+            fontSize = (14f * u).sp,
+            fontFamily = FontFamily.Serif,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = (2f * u).dp),
+        )
+    }
+}
+
+@Composable
+private fun RowScope.ParamSlot(
+    label: String,
+    value: String,
+    manual: Boolean,
+    selected: Boolean,
+    unit: Dp,
+    rot: Float,
+    onClick: () -> Unit,
+) {
+    val u = unit.value
+    val shape = RoundedCornerShape((22f * u).dp)
+    val valueColor = if (manual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+    val labelColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+        var m = Modifier
+            .size((76f * u).dp, (62f * u).dp)
+            .graphicsLayer { rotationZ = rot }
+            .clip(shape)
+            .clickable(onClick = onClick)
+        if (selected) {
+            m = m.background(MaterialTheme.colorScheme.surfaceContainerHigh, shape)
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .34f), shape)
+        }
+        Column(
+            m,
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                label,
+                style = TextStyle(
+                    fontFamily = FontFamily.Serif,
+                    fontSize = (12f * u).sp,
+                    lineHeight = (12f * u).sp,
+                    letterSpacing = (0.025f * 12f * u).sp,
+                ),
+                color = labelColor,
+                maxLines = 1,
+            )
+            Text(
+                value,
+                style = TextStyle(
+                    fontFamily = FontFamily.Serif,
+                    fontSize = (24f * u).sp,
+                    lineHeight = (25f * u).sp,
+                    letterSpacing = (-0.015f * 24f * u).sp,
+                ).tabularNums(),
+                color = valueColor,
+                maxLines = 1,
+            )
         }
     }
 }
 
 @Composable
-private fun ParamSlot(label: String, value: String, manual: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val c = if (manual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    Column(modifier.fillMaxHeight().clickable { onClick() }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = c, fontSize = 12.sp)
-        Text(value, color = c, fontSize = 15.sp, fontWeight = if (manual) FontWeight.Bold else FontWeight.Normal)
+private fun AmButton(state: CameraState, activity: ComposeCameraActivity, unit: Dp, rot: Float) {
+    val u = unit.value
+    val manual = state.isoManual || state.shutterManual || !state.focusAuto || !state.wbAuto
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .91f else 1f, ThymeSlowSpatialSpring, label = "amScale")
+    Box(
+        Modifier
+            .offset(x = (52f * u).dp, y = (186.667f * u).dp)
+            .size((60f * u).dp)
+            .graphicsLayer { rotationZ = rot; scaleX = scale; scaleY = scale }
+            .background(if (manual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, CircleShape)
+            .clickable(interactionSource = interaction, indication = null) { activity.master() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (manual) "M" else "A",
+            color = if (manual) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.surface,
+            fontSize = (29f * u).sp,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun ShutterButton(activity: ComposeCameraActivity, unit: Dp, rot: Float) {
+    val u = unit.value
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .92f else 1f, ThymeSlowSpatialSpring, label = "shutterScale")
+    val corner by animateFloatAsState(if (pressed) 46f else 50f, ThymeSlowSpatialSpring, label = "shutterCorner")
+    val shape = RoundedCornerShape(percent = corner.roundToInt())
+    Box(
+        Modifier
+            .offset(x = (162f * u).dp, y = (163.667f * u).dp)
+            .size((106f * u).dp)
+            .graphicsLayer { rotationZ = rot },
+        contentAlignment = Alignment.Center,
+    ) {
+        // 106.dp circular flat progress ring: diameter 102, thickness 5.
+        val ringTrack = MaterialTheme.colorScheme.surfaceContainerHighest
+        val ringColor = MaterialTheme.colorScheme.primary
+        Canvas(Modifier.fillMaxSize()) {
+            val sw = 5f * size.width / 106f
+            val r = (102f * size.width / 106f - sw) / 2f
+            drawCircle(color = ringTrack, radius = r, style = Stroke(sw))
+            drawCircle(color = ringColor, radius = r, style = Stroke(sw))
+        }
+        // Pure solid primary 78.dp disc — no "拍摄" text. Expressive press morphs scale + corner.
+        Box(
+            Modifier
+                .size((78f * u).dp)
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .shadow(elevation = (18f * u).dp, shape = shape, spotColor = MaterialTheme.colorScheme.primary, ambientColor = MaterialTheme.colorScheme.primary)
+                .background(MaterialTheme.colorScheme.primary, shape)
+                .border(4.dp, MaterialTheme.colorScheme.surfaceContainerLowest, shape)
+                .clickable(interactionSource = interaction, indication = null) { activity.shutter() },
+        )
+    }
+}
+
+@Composable
+private fun ThumbnailButton(activity: ComposeCameraActivity, thumbnail: ImageBitmap?, unit: Dp, rot: Float) {
+    val u = unit.value
+    val shape = RoundedCornerShape((16f * u).dp)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .945f else 1f, ThymeSlowSpatialSpring, label = "thumbScale")
+    Box(
+        Modifier
+            .offset(x = (305.4f * u).dp, y = (175.067f * u).dp)
+            .size((85.2f * u).dp)
+            .graphicsLayer { rotationZ = rot; scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = .52f), shape)
+            .clickable(interactionSource = interaction, indication = null) { activity.thumbnail() },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (thumbnail != null) {
+            Image(
+                bitmap = thumbnail,
+                contentDescription = "最新实拍缩略图",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // Restrained empty frame: a thin inner hairline only, never the word "缩略图".
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding((14f * u).dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f), RoundedCornerShape((10f * u).dp)),
+            )
+        }
     }
 }

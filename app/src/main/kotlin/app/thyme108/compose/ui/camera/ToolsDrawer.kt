@@ -1,12 +1,14 @@
 package app.thyme108.compose.ui.camera
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -14,11 +16,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FilterCenterFocus
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.LensBlur
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.Texture
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,123 +47,192 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 
 /**
- * Two-page pull-down tool drawer (常用 / 快捷). Closed state is not composed at all by the
- * caller, so there is no invisible layer to swallow touches (native fix for the old browser click-through).
+ * Two-page pull-down tool drawer (常用 / 快捷) — v0.9.36 iconography.
+ * Every icon is a real Material ImageVector (material-icons-extended); no Unicode emoji or
+ * stand-in geometric glyphs anywhere.  Closed state is not composed at all.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraActivity, onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
+fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraActivity, unit: Dp, onDismiss: () -> Unit, onOpenSettings: () -> Unit) {
     if (!visible) return
+    val u = unit.value
     var page by remember { mutableIntStateOf(0) }
     var burstOpen by remember { mutableStateOf(false) }
     var burstAeb by remember { mutableStateOf(false) }
     var aebCount by remember { mutableIntStateOf(state.aebCount.coerceIn(3, 5)) }
     var aebStep by remember { mutableIntStateOf(if (state.aebStepTenths == 5) 5 else if (state.aebStepTenths == 20) 20 else 10) }
     LaunchedEffect(visible) { if (!visible) { page = 0; burstOpen = false } }
-    Column(Modifier.fillMaxWidth().padding(top = 48.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)).padding(14.dp)) {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-            SegmentedButton(selected = page == 0, onClick = { page = 0 }, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("常用") }
-            SegmentedButton(selected = page == 1, onClick = { page = 1 }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("快捷") }
-        }
-        if (page == 0) CommonPage(state, activity, burstOpen, { burstOpen = it }, burstAeb, { burstAeb = it }, aebCount, { aebCount = it }, aebStep, { aebStep = it }, onOpenSettings)
-        else QuickPage(state, activity)
+    Column(
+        Modifier.fillMaxWidth().padding(top = (48f * u).dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(bottomStart = (28f * u).dp, bottomEnd = (28f * u).dp))
+            .padding(horizontal = (14f * u).dp, vertical = (14f * u).dp),
+    ) {
+        DrawerTabs(page, { page = it }, u)
+        if (page == 0) CommonPage(state, activity, burstOpen, { burstOpen = it }, burstAeb, { burstAeb = it }, aebCount, { aebCount = it }, aebStep, { aebStep = it }, onOpenSettings, u)
+        else QuickPage(state, activity, u)
     }
 }
 
 @Composable
-private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burstOpen: Boolean, onBurstOpen: (Boolean)->Unit, burstAeb: Boolean, onBurstAeb: (Boolean)->Unit, aebCount: Int, onAebCount: (Int)->Unit, aebStep: Int, onAebStep: (Int)->Unit, onOpenSettings: ()->Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(0 to "关", 2 to "2S", 5 to "5S", 10 to "10S").forEach { (sec, label) ->
-            val on = state.countdown == sec
-            Text(label, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, modifier = Modifier.weight(1f).background(if (on) MaterialTheme.colorScheme.primary else Color(0x33222222), RoundedCornerShape(50)).clickable { activity.setting("countdown", sec.toString()) }.padding(7.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            DrawerTile("设置", "⚙", false) { onOpenSettings() }
-            DrawerTile("参考线", "#", state.grid != 0) { activity.setting("grid", when (state.grid) { 0 -> "thirds"; 1 -> "golden"; else -> "off" }) }
-            DrawerTile("定时连拍◢", "⏱", burstOpen) { onBurstOpen(!burstOpen) }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            DrawerTile(if (state.skipJpeg) "仅DNG" else "双存", "▣", state.skipJpeg) { activity.setting("skipJpeg", if (state.skipJpeg) "0" else "1") }
-            DrawerTile("峰值对焦", "▲", state.peaking) { activity.setting("peaking", if (state.peaking) "0" else "1") }
-            DrawerTile("过曝斑马纹", "▦", state.zebra) { activity.setting("zebra", if (state.zebra) "0" else "1") }
-        }
-    }
-    if (burstOpen) {
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("定时连拍", Modifier.weight(1f).background(if (!burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(10.dp)).clickable { onBurstAeb(false) }.padding(6.dp), fontSize = 12.sp)
-            Text("包围曝光 AEB", Modifier.weight(1f).background(if (burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(10.dp)).clickable { onBurstAeb(true) }.padding(6.dp), fontSize = 12.sp)
-        }
-        if (burstAeb) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { listOf(3 to "3 张", 5 to "5 张").forEach { (v, l) -> Text(l, Modifier.clickable { onAebCount(v) }.padding(4.dp), fontSize = 11.sp, color = if (aebCount == v) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) } }
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { listOf(5 to "±0.5 EV", 10 to "±1 EV", 20 to "±2 EV").forEach { (v, l) -> Text(l, Modifier.clickable { onAebStep(v) }.padding(4.dp), fontSize = 11.sp, color = if (aebStep == v) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) } }
-            Text("固定机位 · $aebCount 张串行 −Δ / 0 / +Δ · 完成后还原参数", fontSize = 10.sp)
-            Text(if (state.aebActive || state.aebArmed) "取消 AEB" else "开始 AEB", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, modifier = Modifier.clickable { if (state.aebActive || state.aebArmed) activity.aebCancel() else activity.aebConfig(aebCount, aebStep, true) }.padding(4.dp))
-        } else {
-            Text("张数 3 / 5 / 10 / ∞ · 间隔 0s / 3s / 5s / 10s / 30s · 定时连拍", fontSize = 10.sp)
-        }
-    }
-    Spacer(Modifier.height(8.dp))
-    Text("PRO · 快捷控制", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        ProChip("AWB-L", state.awbLocked) { activity.awbLock(!state.awbLocked) }
-        ProChip("AE-L", state.aeLocked) { activity.aeLock(!state.aeLocked) }
-        ProChip("独立测光", state.independentAeEnabled) { activity.independentAe(!state.independentAeEnabled, state.independentAeNx.toFloat(), state.independentAeNy.toFloat()) }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("预设", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        ProChip("C1", state.presetC1Saved) { activity.applyPreset("C1") }
-        ProChip("C2", state.presetC2Saved) { activity.applyPreset("C2") }
-        ProChip("C3", state.presetC3Saved) { activity.applyPreset("C3") }
-        ProChip("设置…", false) { onOpenSettings() }
-    }
-}
-
-@Composable
-private fun QuickPage(state: CameraState, activity: ComposeCameraActivity) {
-    data class QuickEntry(val label: String, val glyph: String, val on: Boolean, val click: () -> Unit)
-    val entries = listOf(
-        QuickEntry("电子水平仪", "◉", state.levelEnabled) { activity.setting("levelEnabled", if (state.levelEnabled) "0" else "1") },
-        QuickEntry("MF放大镜", "⊕", state.loupeEnabled) { activity.setting("loupeEnabled", if (state.loupeEnabled) "0" else "1") },
-        QuickEntry("假色曝光", "▥", state.falseColorEnabled) { activity.setting("falseColorEnabled", if (state.falseColorEnabled) "0" else "1") },
-        QuickEntry("波形图", "∿", state.waveformMode == "on") { activity.setting("waveformMode", if (state.waveformMode == "on") "off" else "on") },
-        QuickEntry("SOF3无损", "◆", state.dngLosslessEnabled) { activity.setting("dngLosslessEnabled", if (state.dngLosslessEnabled) "0" else "1") },
-        QuickEntry("LSC校正", "☀", state.lscEnabled) { activity.setting("lscEnabled", if (state.lscEnabled) "0" else "1") },
-        QuickEntry("防抖提醒", "≈", state.handshakeWarningEnabled) { activity.setting("handshakeWarningEnabled", if (state.handshakeWarningEnabled) "0" else "1") },
-        QuickEntry("关背光·Root", "◐", state.backlightOffCapture) { activity.setting("backlightOffCapture", if (state.backlightOffCapture) "0" else "1") },
-        QuickEntry("限流充·Root", "═", state.lowTempChargeLimit) { activity.setting("lowTempChargeLimit", if (state.lowTempChargeLimit) "0" else "1") },
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        entries.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                row.forEach { (label, glyph, on, click) -> DrawerTile(label, glyph, on) { click() } }
+private fun DrawerTabs(page: Int, onPage: (Int) -> Unit, u: Float) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = (8f * u).dp).height((44f * u).dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest, shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f), shape)
+            .padding((3f * u).dp),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
+    ) {
+        listOf("常用", "快捷").forEachIndexed { i, label ->
+            val on = page == i
+            Box(
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50))
+                    .background(if (on) MaterialTheme.colorScheme.onSurface else Color.Transparent)
+                    .clickable { onPage(i) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (on) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.surface, modifier = Modifier.size((16f * u).dp))
+                        Spacer(Modifier.width((4f * u).dp))
+                    }
+                    Text(label, color = if (on) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = (14f * u).sp, fontFamily = FontFamily.Serif)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DrawerTile(label: String, glyph: String, active: Boolean, onClick: () -> Unit) {
-    Column(Modifier.width(112.dp).clickable { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(58.dp).background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape), contentAlignment = Alignment.Center) {
-            Text(glyph, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, fontSize = 22.sp)
+private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burstOpen: Boolean, onBurstOpen: (Boolean) -> Unit, burstAeb: Boolean, onBurstAeb: (Boolean) -> Unit, aebCount: Int, onAebCount: (Int) -> Unit, aebStep: Int, onAebStep: (Int) -> Unit, onOpenSettings: () -> Unit, u: Float) {
+    Row(Modifier.fillMaxWidth().height((42f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(50)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((2f * u).dp)) {
+        listOf(0 to "关", 2 to "2S", 5 to "5S", 10 to "10S").forEach { (sec, label) ->
+            val on = state.countdown == sec
+            Box(
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50)).background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { activity.setting("countdown", sec.toString()) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sec == 0) Icon(Icons.Filled.Schedule, contentDescription = "倒计时关闭", tint = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size((19f * u).dp))
+                else Text(label, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = (14f * u).sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center)
+            }
         }
-        Text(label, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+    Spacer(Modifier.height((10f * u).dp))
+    Column(verticalArrangement = Arrangement.spacedBy((6f * u).dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            DrawerTile("设置", Icons.Filled.Settings, false, Modifier.weight(1f), u) { onOpenSettings() }
+            DrawerTile("参考线", Icons.Filled.GridOn, state.grid != 0, Modifier.weight(1f), u) { activity.setting("grid", when (state.grid) { 0 -> "thirds"; 1 -> "golden"; else -> "off" }) }
+            DrawerTile("定时连拍", Icons.Filled.Timer, burstOpen, Modifier.weight(1f), u) { onBurstOpen(!burstOpen) }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            DrawerTile(if (state.skipJpeg) "仅DNG" else "双存", Icons.Filled.PhotoLibrary, state.skipJpeg, Modifier.weight(1f), u) { activity.setting("skipJpeg", if (state.skipJpeg) "0" else "1") }
+            DrawerTile("峰值对焦", Icons.Filled.FilterCenterFocus, state.peaking, Modifier.weight(1f), u) { activity.setting("peaking", if (state.peaking) "0" else "1") }
+            DrawerTile("过曝斑马纹", Icons.Filled.Texture, state.zebra, Modifier.weight(1f), u) { activity.setting("zebra", if (state.zebra) "0" else "1") }
+        }
+    }
+    if (burstOpen) {
+        Spacer(Modifier.height((8f * u).dp))
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(18.dp)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((4f * u).dp)) {
+            Text("定时连拍", Modifier.weight(1f).background(if (!burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape((14f * u).dp)).clickable { onBurstAeb(false) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (!burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("包围曝光 AEB", Modifier.weight(1f).background(if (burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape((14f * u).dp)).clickable { onBurstAeb(true) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (burstAeb) {
+            Row(horizontalArrangement = Arrangement.spacedBy((5f * u).dp)) { listOf(3 to "3 张", 5 to "5 张").forEach { (v, l) -> Text(l, Modifier.clickable { onAebCount(v) }.padding((4f * u).dp), fontSize = (11f * u).sp, color = if (aebCount == v) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) } }
+            Row(horizontalArrangement = Arrangement.spacedBy((5f * u).dp)) { listOf(5 to "±0.5 EV", 10 to "±1 EV", 20 to "±2 EV").forEach { (v, l) -> Text(l, Modifier.clickable { onAebStep(v) }.padding((4f * u).dp), fontSize = (11f * u).sp, color = if (aebStep == v) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) } }
+            Text("固定机位 · $aebCount 张串行 −Δ / 0 / +Δ · 完成后还原参数", fontSize = (10f * u).sp)
+            Text(if (state.aebActive || state.aebArmed) "取消 AEB" else "开始 AEB", color = MaterialTheme.colorScheme.primary, fontSize = (12f * u).sp, modifier = Modifier.clickable { if (state.aebActive || state.aebArmed) activity.aebCancel() else activity.aebConfig(aebCount, aebStep, true) }.padding((4f * u).dp))
+        } else {
+            Text("张数 3 / 5 / 10 / ∞ · 间隔 0s / 3s / 5s / 10s / 30s · 定时连拍", fontSize = (10f * u).sp)
+        }
+    }
+    Spacer(Modifier.height((9f * u).dp))
+    // ── v0.9.36 PRO quick control card: surfaceContainerHighest 78%, radius 18, hairline. ──
+    val proShape = RoundedCornerShape((18f * u).dp)
+    Column(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .78f), proShape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .25f), proShape)
+            .padding(start = (8f * u).dp, end = (8f * u).dp, top = (9f * u).dp, bottom = (8f * u).dp),
+        verticalArrangement = Arrangement.spacedBy((7f * u).dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = (3f * u).dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("PRO · 快捷控制", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = (10f * u).sp, fontWeight = FontWeight.Bold, letterSpacing = (.07f * 10f * u).sp)
+            Spacer(Modifier.weight(1f))
+            Text("默认自动", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .9f), fontSize = (9.5f * u).sp)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy((5f * u).dp)) {
+            ProChip("AWB-L", state.awbLocked, Modifier.weight(1f), u) { activity.awbLock(!state.awbLocked) }
+            ProChip("AE-L", state.aeLocked, Modifier.weight(1f), u) { activity.aeLock(!state.aeLocked) }
+            ProChip("独立测光", state.independentAeEnabled, Modifier.weight(1f), u) { activity.independentAe(!state.independentAeEnabled, state.independentAeNx.toFloat(), state.independentAeNy.toFloat()) }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy((5f * u).dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("预设", fontSize = (10.5f * u).sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = (2f * u).dp))
+            ProChip("C1", state.presetC1Saved, Modifier.weight(1f), u) { activity.applyPreset("C1") }
+            ProChip("C2", state.presetC2Saved, Modifier.weight(1f), u) { activity.applyPreset("C2") }
+            ProChip("C3", state.presetC3Saved, Modifier.weight(1f), u) { activity.applyPreset("C3") }
+            ProChip("设置…", false, Modifier.weight(1f), u) { onOpenSettings() }
+        }
+    }
+}
+
+private data class QuickEntry(val label: String, val icon: ImageVector, val on: Boolean, val click: () -> Unit)
+
+@Composable
+private fun QuickPage(state: CameraState, activity: ComposeCameraActivity, u: Float) {
+    val entries = listOf(
+        QuickEntry("电子水平仪", Icons.Filled.Balance, state.levelEnabled) { activity.setting("levelEnabled", if (state.levelEnabled) "0" else "1") },
+        QuickEntry("MF放大镜", Icons.Filled.ZoomIn, state.loupeEnabled) { activity.setting("loupeEnabled", if (state.loupeEnabled) "0" else "1") },
+        QuickEntry("假色曝光", Icons.Filled.Palette, state.falseColorEnabled) { activity.setting("falseColorEnabled", if (state.falseColorEnabled) "0" else "1") },
+        QuickEntry("波形图", Icons.Filled.ShowChart, state.waveformMode == "on") { activity.setting("waveformMode", if (state.waveformMode == "on") "off" else "on") },
+        QuickEntry("SOF3无损", Icons.Filled.Archive, state.dngLosslessEnabled) { activity.setting("dngLosslessEnabled", if (state.dngLosslessEnabled) "0" else "1") },
+        QuickEntry("LSC校正", Icons.Filled.Tune, state.lscEnabled) { activity.setting("lscEnabled", if (state.lscEnabled) "0" else "1") },
+        QuickEntry("防抖提醒", Icons.Filled.Vibration, state.handshakeWarningEnabled) { activity.setting("handshakeWarningEnabled", if (state.handshakeWarningEnabled) "0" else "1") },
+        QuickEntry("关背光·Root", Icons.Filled.LightMode, state.backlightOffCapture) { activity.setting("backlightOffCapture", if (state.backlightOffCapture) "0" else "1") },
+        QuickEntry("限流充·Root", Icons.Filled.BatteryChargingFull, state.lowTempChargeLimit) { activity.setting("lowTempChargeLimit", if (state.lowTempChargeLimit) "0" else "1") },
+    )
+    Column(verticalArrangement = Arrangement.spacedBy((8f * u).dp)) {
+        entries.chunked(3).forEach { row ->
+            Row(Modifier.fillMaxWidth()) {
+                row.forEach { e -> DrawerTile(e.label, e.icon, e.on, Modifier.weight(1f), u) { e.click() } }
+            }
+        }
     }
 }
 
 @Composable
-private fun ProChip(label: String, active: Boolean, onClick: () -> Unit) {
-    Text(label, fontSize = 11.sp, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, modifier = Modifier.background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(50)).clickable { onClick() }.padding(horizontal = 8.dp, vertical = 5.dp))
+private fun DrawerTile(label: String, icon: ImageVector, active: Boolean, modifier: Modifier, u: Float, onClick: () -> Unit) {
+    Column(modifier.clickable { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size((58f * u).dp)
+                .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size((27f * u).dp))
+        }
+        Spacer(Modifier.height((4f * u).dp))
+        Text(label, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, fontSize = (12f * u).sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ProChip(label: String, active: Boolean, modifier: Modifier, u: Float, onClick: () -> Unit) {
+    Box(
+        modifier.height((27f * u).dp)
+            .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape((14f * u).dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = (11f * u).sp, fontWeight = FontWeight.SemiBold, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1)
+    }
 }
