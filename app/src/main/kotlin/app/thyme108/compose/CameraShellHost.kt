@@ -3,10 +3,12 @@
 package app.thyme108.compose
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.ComposeView
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.ui.camera.CameraMainScreen
@@ -31,6 +33,11 @@ private fun savePalette(activity: ComposeCameraActivity, palette: ThymePalette) 
 /** Java entry point called by ComposeCameraActivity after it sets view-tree owners. */
 fun setCameraShell(view: ComposeView, activity: ComposeCameraActivity) {
     view.setContent {
+        // Phase 4.5 Compose first-frame readiness signal — replaces the old page double-rAF.
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            activity.onComposeFirstFrame("CameraShellHost")
+        }
         var palette by remember { mutableStateOf(loadPalette(activity)) }
         ThymeTheme(palette = palette) {
             CameraMainScreen(activity, palette) { p -> palette = p; savePalette(activity, p) }

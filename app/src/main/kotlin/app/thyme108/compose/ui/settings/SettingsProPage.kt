@@ -1,8 +1,12 @@
 package app.thyme108.compose.ui.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +32,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
+import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import org.json.JSONArray
 
 private fun cropAspectLabel(s: String): String = s.ifEmpty { "4:3" }
@@ -147,15 +155,19 @@ private fun ProToggleRow(title: String, desc: String, checked: Boolean, onChange
 
 @Composable
 private fun ProButton(text: String, primary: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proButtonBg")
+    val fg by animateColorAsState(if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proButtonFg")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val press by animateFloatAsState(if (pressed) .96f else 1f, animationSpec = ThymeSlowSpatialSpring, label = "proButtonPress")
     Box(
-        modifier.clip(RoundedCornerShape(16.dp))
-            .background(if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer)
-            .clickable(enabled = enabled) { onClick() }
+        modifier.graphicsLayer { scaleX = press; scaleY = press }.clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null) { onClick() }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
-            color = if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer)
+        Text(text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = fg)
     }
 }
 
@@ -236,7 +248,7 @@ private fun WbCard(activity: ComposeCameraActivity, state: CameraState) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ProButton("应用手动 WB", primary = true, modifier = Modifier.weight(1f)) { activity.wb("manual", temp.toInt(), tint.toInt()) }
             ProButton("灰卡点测锁定", modifier = Modifier.weight(1f)) { activity.wbGrayAt(0.5f, 0.5f) }
-            ProButton(if (state.awbLocked) "AWB-L 已锁" else "AWB-L 锁定", modifier = Modifier.weight(1f)) { activity.awbLock(!state.awbLocked) }
+            ProButton(if (state.awbLocked) "AWB-L 已锁" else "AWB-L 锁定", primary = state.awbLocked, modifier = Modifier.weight(1f), enabled = !manual && state.awbLockAvailable) { activity.awbLock(!state.awbLocked) }
         }
         ProReadout("WB ${state.wbMode.ifEmpty { "auto" }} · ${state.wbTempK}K / tint ${state.wbTint} · 增益 R ${"%.3f".format(state.resultGainR)} B ${"%.3f".format(state.resultGainB)} · 灰卡 ${state.grayFrames} 帧 ${state.grayZonePct}%")
     }
@@ -248,8 +260,8 @@ private fun AeCard(activity: ComposeCameraActivity, state: CameraState) {
     ProCard("曝光 · 独立测光与锁定", if (state.aeLocked) "AE-L 开" else "AE-L 关") {
         ProHint("独立测光仅在本机 MAX_REGIONS_AE ≥ 1 时启用；开启后点按或拖动取景画面只移动测光框，不动对焦框。全手动 AE 关闭时 AE-L 自动禁用。")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ProButton(if (state.aeLocked) "AE-L 解锁" else "AE-L 锁曝", primary = true, modifier = Modifier.weight(1f), enabled = state.aeLockAvailable) { activity.aeLock(!state.aeLocked) }
-            ProButton(if (state.independentAeEnabled) "独立测光点 · 开" else "独立测光点", modifier = Modifier.weight(1f), enabled = state.maxRegionsAe >= 1) { activity.independentAe(!state.independentAeEnabled, state.independentAeNx, state.independentAeNy) }
+            ProButton(if (state.aeLocked) "AE-L 已锁" else "AE-L 锁曝", primary = state.aeLocked, modifier = Modifier.weight(1f), enabled = state.aeLockAvailable) { activity.aeLock(!state.aeLocked) }
+            ProButton(if (state.independentAeEnabled) "独立测光已开" else "独立测光点", primary = state.independentAeEnabled, modifier = Modifier.weight(1f), enabled = state.maxRegionsAe >= 1) { activity.independentAe(!state.independentAeEnabled, state.independentAeNx, state.independentAeNy) }
         }
         ProReadout("AE-L ${if (state.aeLocked) "开" else "关"} · 独立测光 ${if (state.independentAeEnabled) "开" else "关"} · MAX_REGIONS_AE ${state.maxRegionsAe} · AE_LOCK_AVAILABLE ${state.aeLockAvailable}")
     }

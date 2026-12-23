@@ -1,5 +1,12 @@
 package app.thyme108.compose.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,14 +57,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymePalette
 import app.thyme108.compose.ui.theme.ThymePalettes
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
+import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 
 private fun gridLabel(v: Int): String = when (v) { 1 -> "三分线"; 2 -> "黄金比例"; else -> "关闭" }
 private fun meterLabel(v: Int): String = when (v) { 1 -> "中心重点测光"; 2 -> "点测光"; else -> "平均测光" }
@@ -153,31 +165,40 @@ private fun ThemeSection(palette: ThymePalette, onPalette: (ThymePalette) -> Uni
         Spacer(Modifier.height(9.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ThymePalettes.forEach { p ->
-                val sel = p.id == palette.id
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                        .background(if (sel) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)
-                        .clickable { onPalette(p) }
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        Box(
-                            Modifier.size(46.dp).clip(CircleShape).background(
-                                Brush.sweepGradient(listOf(p.seed, lerp(p.seed, Color.White, 0.55f), lerp(p.seed, Color.Black, 0.25f), p.seed))
-                            ).then(if (sel) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape) else Modifier)
-                        )
-                        if (sel) {
-                            Box(Modifier.size(16.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                                androidx.compose.material3.Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(11.dp))
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    Text(p.label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
+                PaletteCard(p, p.id == palette.id, Modifier.weight(1f)) { onPalette(p) }
             }
         }
+    }
+}
+
+/** Phase 4.5: the 6-theme card animates its selected border, scale and check mark. */
+@Composable
+private fun PaletteCard(p: ThymePalette, sel: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (sel) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paletteCardBg")
+    val borderColor by animateColorAsState(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paletteCardBorder")
+    val scale by animateFloatAsState(if (sel) 1f else .94f, ThymeSlowSpatialSpring, label = "paletteCardScale")
+    val checkScale by animateFloatAsState(if (sel) 1f else .4f, ThymeSlowSpatialSpring, label = "paletteCheckScale")
+    val checkAlpha by animateFloatAsState(if (sel) 1f else 0f, ThymeSlowEffectsSpring, label = "paletteCheckAlpha")
+    Column(
+        modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable { onClick() }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Box(
+                Modifier.size(46.dp).clip(CircleShape).background(
+                    Brush.sweepGradient(listOf(p.seed, lerp(p.seed, Color.White, 0.55f), lerp(p.seed, Color.Black, 0.25f), p.seed))
+                ).border(2.dp, borderColor, CircleShape)
+            )
+            Box(Modifier.size(16.dp).graphicsLayer { alpha = checkAlpha; scaleX = checkScale; scaleY = checkScale }.clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(11.dp))
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(p.label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -211,6 +232,7 @@ private fun SplashSpeedSection(activity: ComposeCameraActivity, state: CameraSta
 
 @Composable
 private fun LevelSettingCard(activity: ComposeCameraActivity, state: CameraState) {
+    val arrow by animateFloatAsState(if (state.levelEnabled) 180f else 0f, ThymeSlowSpatialSpring, label = "levelExpandArrow")
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), RoundedCornerShape(20.dp)),
@@ -218,9 +240,15 @@ private fun LevelSettingCard(activity: ComposeCameraActivity, state: CameraState
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 13.dp, bottom = 13.dp, end = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingIcon(Icons.Filled.Balance)
             SettingCopy("电子水平仪", "双样式：精密光学 / 极简地平 · ±0.5° 进入 / >0.8° 退出锁定变色 · 俯拍双十字 · 水平锁定轻震")
+            androidx.compose.material3.Icon(Icons.Filled.ExpandMore, contentDescription = if (state.levelEnabled) "收起" else "展开", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(23.dp).graphicsLayer { rotationZ = arrow })
+            Spacer(Modifier.width(4.dp))
             ThymeSwitch(state.levelEnabled) { activity.setting("levelEnabled", if (it) "1" else "0") }
         }
-        if (state.levelEnabled) {
+        AnimatedVisibility(
+            visible = state.levelEnabled,
+            enter = expandVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = shrinkVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+        ) {
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                 Text("水平仪样式", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
@@ -244,6 +272,7 @@ private fun LevelSettingCard(activity: ComposeCameraActivity, state: CameraState
 @Composable
 private fun ExifCard(activity: ComposeCameraActivity, state: CameraState) {
     var open by remember { mutableStateOf(false) }
+    val arrow by animateFloatAsState(if (open) 180f else 0f, ThymeSlowSpatialSpring, label = "exifExpandArrow")
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f), RoundedCornerShape(20.dp)),
@@ -254,9 +283,13 @@ private fun ExifCard(activity: ComposeCameraActivity, state: CameraState) {
         ) {
             SettingIcon(Icons.Filled.Bookmark)
             SettingCopy("扩展 EXIF（可选）", "作者 / 版权 / GPS · 默认全部关闭")
-            androidx.compose.material3.Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = if (open) "收起" else "展开", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(23.dp))
+            androidx.compose.material3.Icon(Icons.Filled.ExpandMore, contentDescription = if (open) "收起" else "展开", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(23.dp).graphicsLayer { rotationZ = arrow })
         }
-        if (open) {
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = shrinkVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+        ) {
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ExifTextRow("Artist", "作者", "开启后填写作者名", activity, state.exifArtistText, state.exifArtistEnabled) { on -> activity.setting("exifArtistEnabled", if (on) "1" else "0") }
                 ExifTextRow("Copyright", "版权", "开启后填写版权文本", activity, state.exifCopyrightText, state.exifCopyrightEnabled) { on -> activity.setting("exifCopyrightEnabled", if (on) "1" else "0") }

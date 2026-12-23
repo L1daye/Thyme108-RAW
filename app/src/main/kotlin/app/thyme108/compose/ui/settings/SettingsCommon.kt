@@ -1,8 +1,13 @@
 package app.thyme108.compose.ui.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,25 +29,34 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
+import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 
 /**
  * M3E Expressive settings building blocks, ported from the v0.9.33/v0.9.36 web settings.
  * All copy is set in FontFamily.Serif; tabular numerals are used for every changing number.
+ *
+ * Phase 4.5: ThymeSwitch / ThymeSegment / ThymeChip / ProStatePill all use the slow
+ * spatial/effects spring tokens (color via animateColorAsState, slide/scale via
+ * animateFloatAsState) so no state change is a hard cut.
  */
 
 @Composable
@@ -141,22 +156,33 @@ fun SettingSwitchRow(
     }
 }
 
+/**
+ * Phase 4.5 custom slow-spring switch: the thumb slides on ThymeSlowSpatialSpring and
+ * the track/border/thumb colors animate on ThymeSlowEffectsSpring (no hard cut).
+ */
 @Composable
 fun ThymeSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        thumbContent = if (checked) {
-            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
-        } else null,
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-            checkedTrackColor = MaterialTheme.colorScheme.primary,
-            uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-        ),
-    )
+    val slide by animateFloatAsState(if (checked) 1f else 0f, animationSpec = ThymeSlowSpatialSpring, label = "thymeSwitchSlide")
+    val track by animateColorAsState(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchTrack")
+    val border by animateColorAsState(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchBorder")
+    val thumb by animateColorAsState(if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.outline, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchThumb")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val press by animateFloatAsState(if (pressed) .94f else 1f, animationSpec = ThymeSlowSpatialSpring, label = "thymeSwitchPress")
+    val shape = RoundedCornerShape(50)
+    Box(
+        Modifier.width(52.dp).height(32.dp).graphicsLayer { scaleX = press; scaleY = press }
+            .clip(shape).background(track).border(1.dp, border, shape)
+            .clickable(interactionSource = interaction, indication = null) { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.offset(x = (4f + 20f * slide).dp).size(24.dp).clip(CircleShape).background(thumb),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(15.dp))
+        }
+    }
 }
 
 data class SegmentOption(val value: String, val label: String)
@@ -164,6 +190,7 @@ data class SegmentOption(val value: String, val label: String)
 /**
  * Full-width pill segmented control (same geometry as the v0.9.33 m3e-segmented-button):
  * 44dp height, 5dp inner padding, selected segment gets a primary container + check mark.
+ * Phase 4.5: every selected seg color animates through ThymeSlowEffectsSpring.
  */
 @Composable
 fun ThymeSegment(
@@ -181,20 +208,26 @@ fun ThymeSegment(
     ) {
         options.forEach { o ->
             val on = o.value == selected
+            val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "segmentBg")
+            val fg by animateColorAsState(if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "segmentFg")
+            val checkAlpha by animateFloatAsState(if (on) 1f else 0f, animationSpec = ThymeSlowEffectsSpring, label = "segmentCheckAlpha")
+            val checkScale by animateFloatAsState(if (on) 1f else .5f, animationSpec = ThymeSlowSpatialSpring, label = "segmentCheckScale")
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val press by animateFloatAsState(if (pressed) .96f else 1f, animationSpec = ThymeSlowSpatialSpring, label = "segmentPress")
             Box(
-                Modifier.weight(1f).fillMaxWidth().height(height - 10.dp).clip(RoundedCornerShape(50))
-                    .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .clickable { onSelect(o.value) },
+                Modifier.weight(1f).fillMaxWidth().height(height - 10.dp).graphicsLayer { scaleX = press; scaleY = press }
+                    .clip(RoundedCornerShape(50))
+                    .background(bg)
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(o.value) },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (on) {
-                        Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(3.dp))
-                    }
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp).graphicsLayer { alpha = checkAlpha; scaleX = checkScale; scaleY = checkScale })
+                    Spacer(Modifier.width(3.dp))
                     Text(
                         o.label,
-                        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = fg,
                         fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, textAlign = TextAlign.Center,
                     )
                 }
@@ -206,16 +239,21 @@ fun ThymeSegment(
 /** Secondary-container chip (the PRO capsule family) — reads secondaryContainer / onSecondaryContainer. */
 @Composable
 fun ThymeChip(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeChipBg")
+    val fg by animateColorAsState(if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeChipFg")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val press by animateFloatAsState(if (pressed) .94f else 1f, animationSpec = ThymeSlowSpatialSpring, label = "thymeChipPress")
     Box(
-        modifier.defaultMinSize(minHeight = 30.dp).clip(RoundedCornerShape(15.dp))
-            .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer)
-            .clickable { onClick() }
+        modifier.graphicsLayer { scaleX = press; scaleY = press }.defaultMinSize(minHeight = 30.dp).clip(RoundedCornerShape(15.dp))
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
             .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
+            color = fg,
             fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
         )
     }
@@ -224,10 +262,11 @@ fun ThymeChip(label: String, active: Boolean, modifier: Modifier = Modifier, onC
 /** Small state pill at the top-right of pro cards (secondaryContainer family). */
 @Composable
 fun ProStatePill(text: String) {
+    val pillColor by animateColorAsState(MaterialTheme.colorScheme.secondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proStatePillColor")
     Text(
         text, color = MaterialTheme.colorScheme.onSecondaryContainer,
         fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier.animateContentSize(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()).clip(RoundedCornerShape(999.dp)).background(pillColor).padding(horizontal = 8.dp, vertical = 4.dp),
     )
 }
 

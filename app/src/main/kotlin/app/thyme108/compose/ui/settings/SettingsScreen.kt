@@ -1,5 +1,13 @@
 package app.thyme108.compose.ui.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,13 +46,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymePalette
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
+import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 
 /** The two pages of the native Compose settings view (v0.9.33 dual-page layout). */
 enum class SettingsPage(val label: String) {
@@ -54,11 +67,11 @@ enum class SettingsPage(val label: String) {
 
 /**
  * Dynamic footer / kicker display version: take the real versionName, strip the Compose build
- * suffix and render one leading v ("0.4.0-compose" -> "v0.4.0").
+ * suffix and render one leading v ("0.4.1-compose" -> "v0.4.1").
  */
 fun displayVersionName(raw: String): String {
     val core = raw.trim().removePrefix("v").removeSuffix("-compose").trim()
-    return if (core.isEmpty()) "v0.4.0" else "v$core"
+    return if (core.isEmpty()) "v0.4.1" else "v$core"
 }
 
 /**
@@ -89,19 +102,32 @@ fun SettingsScreen(
             Column(Modifier.fillMaxSize()) {
                 SettingsHeader(onClose)
                 SettingsTabs(page) { page = it }
-                if (page == SettingsPage.CAMERA) {
-                    LazyColumn(
-                        state = cameraList,
-                        modifier = Modifier.fillMaxSize().weight(1f),
-                    ) {
-                        item { CameraSettingsPage(activity, state, palette, onPalette) { choiceKey = it } }
-                    }
-                } else {
-                    LazyColumn(
-                        state = proList,
-                        modifier = Modifier.fillMaxSize().weight(1f),
-                    ) {
-                        item { ProSettingsPage(activity, state) { choiceKey = it } }
+                // Phase 4.5: both LazyListState objects stay OUTSIDE AnimatedContent, so each
+                // page keeps its exact scroll offset across the direction-aware slide + fade.
+                AnimatedContent(
+                    targetState = page,
+                    transitionSpec = {
+                        val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                        (slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                            (slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
+                    },
+                    label = "settingsTabPage",
+                    modifier = Modifier.fillMaxSize().weight(1f),
+                ) { p ->
+                    if (p == SettingsPage.CAMERA) {
+                        LazyColumn(
+                            state = cameraList,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            item { CameraSettingsPage(activity, state, palette, onPalette) { choiceKey = it } }
+                        }
+                    } else {
+                        LazyColumn(
+                            state = proList,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            item { ProSettingsPage(activity, state) { choiceKey = it } }
+                        }
                     }
                 }
             }
@@ -147,20 +173,23 @@ private fun SettingsTabs(page: SettingsPage, onPage: (SettingsPage) -> Unit) {
     ) {
         SettingsPage.values().forEach { p ->
             val on = p == page
+            val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "settingsTabBg")
+            val fg by animateColorAsState(if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "settingsTabFg")
+            val checkScale by animateFloatAsState(if (on) 1f else .55f, ThymeSlowSpatialSpring, label = "settingsTabCheckScale")
+            val checkAlpha by animateFloatAsState(if (on) 1f else 0f, ThymeSlowEffectsSpring, label = "settingsTabCheckAlpha")
             Box(
                 Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(50))
-                    .background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .background(bg)
                     .clickable { onPage(p) },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (on) {
-                        Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                    }
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(15.dp).graphicsLayer { alpha = checkAlpha; scaleX = checkScale; scaleY = checkScale })
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         p.label,
-                        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = fg,
                         fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
                     )
                 }

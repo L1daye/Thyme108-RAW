@@ -19,6 +19,7 @@ object ThymeMotionTokens {
     const val SlowEffectsDampingRatio: Float = 1.0f
     const val SlowEffectsStiffness: Float = 800.0f
 
+    /** Generic form: supports Float (alpha/scale), IntOffset (slides), IntSize (expand), Color. */
     fun <T> slowSpatialSpring(): SpringSpec<T> =
         spring(dampingRatio = SlowSpatialDampingRatio, stiffness = SlowSpatialStiffness)
 

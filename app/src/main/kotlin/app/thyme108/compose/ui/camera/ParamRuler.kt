@@ -1,5 +1,6 @@
 package app.thyme108.compose.ui.camera
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.tabularNums
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -184,12 +187,14 @@ fun ParamRuler(
     val lastIndex = values.lastIndex
     var pos by remember(kind) { mutableFloatStateOf(rulerInitialIndex(state, kind).toFloat()) }
     var lastIdx by remember(kind) { mutableIntStateOf(rulerInitialIndex(state, kind)) }
+    var dragging by remember(kind) { mutableStateOf(false) }
     val onSurface = MaterialTheme.colorScheme.onSurface
     val primary = MaterialTheme.colorScheme.primary
     val bgColor = MaterialTheme.colorScheme.surfaceContainerLow
     val pillColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .90f)
     val textMeasurer = rememberTextMeasurer()
     val latestState = rememberUpdatedState(state)
+    val pointerGlow by animateFloatAsState(if (dragging) 1f else 0f, animationSpec = ThymeSlowEffectsSpring, label = "rulerPointerGlow")
 
     fun applyIndex(idx: Int) {
         val i = idx.coerceIn(0, lastIndex)
@@ -231,6 +236,7 @@ fun ParamRuler(
                         onDragStart = {
                             startPos = pos
                             accum = 0f
+                            dragging = true
                             val st = latestState.value
                             val autoNow = when (kind) {
                                 "iso" -> !st.isoManual
@@ -249,8 +255,8 @@ fun ParamRuler(
                             val ni = np.roundToInt()
                             if (ni != lastIdx) { lastIdx = ni; applyIndex(ni) }
                         },
-                        onDragEnd = { pos = pos.roundToInt().toFloat() },
-                        onDragCancel = { pos = pos.roundToInt().toFloat() },
+                        onDragEnd = { dragging = false; pos = pos.roundToInt().toFloat() },
+                        onDragCancel = { dragging = false; pos = pos.roundToInt().toFloat() },
                     )
                 },
         ) {
@@ -360,7 +366,7 @@ fun ParamRuler(
             // Fixed centre pointer: 2px primary bar; bottom ends at 44 design-px, clear of
             // the label band which starts around 53 design-px after the +4dp shift.
             val px = center
-            drawLine(primary.copy(alpha = .20f), Offset(px, 6f * s), Offset(px, 44f * s), strokeWidth = 6f * s, cap = StrokeCap.Round)
+            drawLine(primary.copy(alpha = .20f + .30f * pointerGlow), Offset(px, 6f * s), Offset(px, 44f * s), strokeWidth = (6f + 3f * pointerGlow) * s, cap = StrokeCap.Round)
             drawLine(primary, Offset(px, 6f * s), Offset(px, 44f * s), strokeWidth = 2f * s, cap = StrokeCap.Round)
         }
     }

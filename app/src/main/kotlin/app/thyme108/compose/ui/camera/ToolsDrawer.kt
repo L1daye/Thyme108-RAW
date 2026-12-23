@@ -1,8 +1,21 @@
 package app.thyme108.compose.ui.camera
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +36,6 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.LensBlur
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -49,21 +61,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.settings.SettingsPage
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
+import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 
 /**
  * Two-page pull-down tool drawer (常用 / 快捷) — v0.9.36 iconography.
  * Every icon is a real Material ImageVector (material-icons-extended); no Unicode emoji or
  * stand-in geometric glyphs anywhere.  Closed state is not composed at all.
+ *
+ * Phase 4.5: page switches use AnimatedContent with a direction-aware slow slide + fade;
+ * every pill/tile/pressed state runs animateColorAsState / animateFloatAsState on the
+ * ThymeSlowSpatialSpring / ThymeSlowEffectsSpring tokens (no hard cuts).
  */
 @Composable
 fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraActivity, unit: Dp, onDismiss: () -> Unit, onOpenSettings: (SettingsPage) -> Unit) {
@@ -81,8 +103,20 @@ fun ToolsDrawer(visible: Boolean, state: CameraState, activity: ComposeCameraAct
             .padding(horizontal = (14f * u).dp, vertical = (14f * u).dp),
     ) {
         DrawerTabs(page, { page = it }, u)
-        if (page == 0) CommonPage(state, activity, burstOpen, { burstOpen = it }, burstAeb, { burstAeb = it }, aebCount, { aebCount = it }, aebStep, { aebStep = it }, onOpenSettings, u)
-        else QuickPage(state, activity, u)
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                    (slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
+            },
+            label = "drawerPageSwitch",
+        ) { p ->
+            Column(Modifier.fillMaxWidth()) {
+                if (p == 0) CommonPage(state, activity, burstOpen, { burstOpen = it }, burstAeb, { burstAeb = it }, aebCount, { aebCount = it }, aebStep, { aebStep = it }, onOpenSettings, u)
+                else QuickPage(state, activity, u)
+            }
+        }
     }
 }
 
@@ -98,18 +132,21 @@ private fun DrawerTabs(page: Int, onPage: (Int) -> Unit, u: Float) {
     ) {
         listOf("常用", "快捷").forEachIndexed { i, label ->
             val on = page == i
+            val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.onSurface else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTabBg$i")
+            val fg by animateColorAsState(if (on) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTabFg$i")
+            val checkAlpha by animateFloatAsState(if (on) 1f else 0f, ThymeSlowEffectsSpring, label = "drawerTabCheckAlpha$i")
+            val checkScale by animateFloatAsState(if (on) 1f else .55f, ThymeSlowSpatialSpring, label = "drawerTabCheckScale$i")
             Box(
                 Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50))
-                    .background(if (on) MaterialTheme.colorScheme.onSurface else Color.Transparent)
+                    .background(bg)
                     .clickable { onPage(i) },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (on) {
-                        Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.surface, modifier = Modifier.size((16f * u).dp))
-                        Spacer(Modifier.width((4f * u).dp))
-                    }
-                    Text(label, color = if (on) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = (14f * u).sp, fontFamily = FontFamily.Serif)
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.size((16f * u).dp).graphicsLayer { alpha = checkAlpha; scaleX = checkScale; scaleY = checkScale })
+                    Spacer(Modifier.width((4f * u).dp))
+                    Text(label, color = fg, fontSize = (14f * u).sp, fontFamily = FontFamily.Serif)
                 }
             }
         }
@@ -121,12 +158,17 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
     Row(Modifier.fillMaxWidth().height((42f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(50)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((2f * u).dp)) {
         listOf(0 to "关", 2 to "2S", 5 to "5S", 10 to "10S").forEach { (sec, label) ->
             val on = state.countdown == sec
+            val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "countdownBg$sec")
+            val fg by animateColorAsState(if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "countdownFg$sec")
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val sc by animateFloatAsState(if (pressed) .93f else 1f, ThymeSlowSpatialSpring, label = "countdownPress$sec")
             Box(
-                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50)).background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { activity.setting("countdown", sec.toString()) },
+                Modifier.weight(1f).fillMaxHeight().graphicsLayer { scaleX = sc; scaleY = sc }.clip(RoundedCornerShape(50)).background(bg).clickable(interactionSource = interaction, indication = null) { activity.setting("countdown", sec.toString()) },
                 contentAlignment = Alignment.Center,
             ) {
-                if (sec == 0) Icon(Icons.Filled.Schedule, contentDescription = "倒计时关闭", tint = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size((19f * u).dp))
-                else Text(label, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = (14f * u).sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center)
+                if (sec == 0) Icon(Icons.Filled.Schedule, contentDescription = "倒计时关闭", tint = fg, modifier = Modifier.size((19f * u).dp))
+                else Text(label, color = fg, fontSize = (14f * u).sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center)
             }
         }
     }
@@ -143,38 +185,62 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
             DrawerTile("过曝斑马纹", Icons.Filled.Texture, state.zebra, Modifier.weight(1f), u) { activity.setting("zebra", if (state.zebra) "0" else "1") }
         }
     }
-    if (burstOpen) {
-        Spacer(Modifier.height((8f * u).dp))
-        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(18.dp)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((4f * u).dp)) {
-            Text("定时连拍", Modifier.weight(1f).clip(RoundedCornerShape((14f * u).dp)).background(if (!burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { if (state.aebActive || state.aebArmed) activity.aebCancel(); onBurstAeb(false) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (!burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("包围曝光 AEB", Modifier.weight(1f).clip(RoundedCornerShape((14f * u).dp)).background(if (burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { onBurstAeb(true) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = if (burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (burstAeb) {
-            BurstChoiceRow("张数", listOf(3 to "3 张", 5 to "5 张").map { it.first.toString() to it.second }, aebCount.toString(), u) { onAebCount(it.toInt()); activity.aebConfig(it.toInt(), aebStep, state.aebArmed && !state.aebActive) }
-            BurstChoiceRow("步长", listOf(5 to "±0.5 EV", 10 to "±1 EV", 20 to "±2 EV").map { it.first.toString() to it.second }, aebStep.toString(), u) { onAebStep(it.toInt()); activity.aebConfig(aebCount, it.toInt(), state.aebArmed && !state.aebActive) }
-            Text("固定机位 · $aebCount 张串行 · ±${"%.1f".format(aebStep / 10f)} EV · 完成后还原参数", fontSize = (10f * u).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            val aebRunning = state.aebArmed || state.aebActive
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                Text(
-                    if (state.aebActive) "取消 AEB（在途帧收尾）" else if (aebRunning) "取消 AEB 待命" else "启用 AEB ${aebCount}张 ±${"%.1f".format(aebStep / 10f)} EV",
-                    color = if (aebRunning) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimary,
-                    fontSize = (12f * u).sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(if (aebRunning) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary)
-                        .clickable { if (state.aebActive) activity.aebCancel() else if (state.aebArmed) activity.aebConfig(aebCount, aebStep, false) else activity.aebConfig(aebCount, aebStep, true) }
-                        .padding(horizontal = (14f * u).dp, vertical = (7f * u).dp),
-                )
+    AnimatedVisibility(
+        visible = burstOpen,
+        enter = expandVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeIn(ThymeSlowEffectsSpring),
+        exit = shrinkVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntSize>()) + fadeOut(ThymeSlowEffectsSpring),
+    ) {
+        Column {
+            Spacer(Modifier.height((8f * u).dp))
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(18.dp)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((4f * u).dp)) {
+                val timedBg by animateColorAsState(if (!burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "burstTabTimedBg")
+                val timedFg by animateColorAsState(if (!burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "burstTabTimedFg")
+                val aebBg by animateColorAsState(if (burstAeb) MaterialTheme.colorScheme.primary else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "burstTabAebBg")
+                val aebFg by animateColorAsState(if (burstAeb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "burstTabAebFg")
+                Text("定时连拍", Modifier.weight(1f).clip(RoundedCornerShape((14f * u).dp)).background(timedBg).clickable { if (state.aebActive || state.aebArmed) activity.aebCancel(); onBurstAeb(false) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = timedFg)
+                Text("包围曝光 AEB", Modifier.weight(1f).clip(RoundedCornerShape((14f * u).dp)).background(aebBg).clickable { onBurstAeb(true) }.padding(vertical = (6f * u).dp), fontSize = (11.5f * u).sp, textAlign = TextAlign.Center, color = aebFg)
             }
-        } else {
-            BurstChoiceRow("张数", listOf("3" to "3", "5" to "5", "10" to "10", "-1" to "∞"), state.burstCount.toString(), u) { activity.setting("burstCount", it) }
-            BurstChoiceRow("间隔", listOf("0" to "0s", "3" to "3s", "5" to "5s", "10" to "10s", "30" to "30s"), state.burstIntervalSec.toString(), u) { activity.setting("burstInterval", it) }
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                Text(
-                    if (state.burstActive) "停止连拍" else "开始定时连拍",
-                    color = MaterialTheme.colorScheme.onPrimary, fontSize = (13f * u).sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(MaterialTheme.colorScheme.primary)
-                        .clickable { activity.burstAction() }
-                        .padding(horizontal = (18f * u).dp, vertical = (8f * u).dp),
-                )
+            AnimatedContent(
+                targetState = burstAeb,
+                transitionSpec = {
+                    val dir = if (targetState) 1 else -1
+                    (slideInHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it * dir } + fadeIn(ThymeSlowEffectsSpring)) togetherWith
+                        (slideOutHorizontally(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it * dir } + fadeOut(ThymeSlowEffectsSpring))
+                },
+                label = "burstModeSwitch",
+            ) { isAeb ->
+                if (isAeb) {
+                    Column {
+                        BurstChoiceRow("张数", listOf(3 to "3 张", 5 to "5 张").map { it.first.toString() to it.second }, aebCount.toString(), u) { onAebCount(it.toInt()); activity.aebConfig(it.toInt(), aebStep, state.aebArmed && !state.aebActive) }
+                        BurstChoiceRow("步长", listOf(5 to "±0.5 EV", 10 to "±1 EV", 20 to "±2 EV").map { it.first.toString() to it.second }, aebStep.toString(), u) { onAebStep(it.toInt()); activity.aebConfig(aebCount, it.toInt(), state.aebArmed && !state.aebActive) }
+                        Text("固定机位 · $aebCount 张串行 · ±${"%.1f".format(aebStep / 10f)} EV · 完成后还原参数", fontSize = (10f * u).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val aebRunning = state.aebArmed || state.aebActive
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            Text(
+                                if (state.aebActive) "取消 AEB（在途帧收尾）" else if (aebRunning) "取消 AEB 待命" else "启用 AEB ${aebCount}张 ±${"%.1f".format(aebStep / 10f)} EV",
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontSize = (12f * u).sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(if (aebRunning) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary)
+                                    .clickable { if (state.aebActive) activity.aebCancel() else if (state.aebArmed) activity.aebConfig(aebCount, aebStep, false) else activity.aebConfig(aebCount, aebStep, true) }
+                                    .padding(horizontal = (14f * u).dp, vertical = (7f * u).dp),
+                            )
+                        }
+                    }
+                } else {
+                    Column {
+                        BurstChoiceRow("张数", listOf("3" to "3", "5" to "5", "10" to "10", "-1" to "∞"), state.burstCount.toString(), u) { activity.setting("burstCount", it) }
+                        BurstChoiceRow("间隔", listOf("0" to "0s", "3" to "3s", "5" to "5s", "10" to "10s", "30" to "30s"), state.burstIntervalSec.toString(), u) { activity.setting("burstInterval", it) }
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            Text(
+                                if (state.burstActive) "停止连拍" else "开始定时连拍",
+                                color = MaterialTheme.colorScheme.onPrimary, fontSize = (13f * u).sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape((17f * u).dp)).background(MaterialTheme.colorScheme.primary)
+                                    .clickable { activity.burstAction() }
+                                    .padding(horizontal = (18f * u).dp, vertical = (8f * u).dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -217,11 +283,13 @@ private fun BurstChoiceRow(label: String, options: List<Pair<String, String>>, s
         ) {
             options.forEach { (value, text) ->
                 val on = value == selected
+                val bg by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "burstChoiceBg")
+                val fg by animateColorAsState(if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "burstChoiceFg")
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50)).background(if (on) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { onSelect(value) },
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(50)).background(bg).clickable { onSelect(value) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text, fontSize = (11.5f * u).sp, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(text, fontSize = (11.5f * u).sp, color = fg, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }
@@ -254,27 +322,37 @@ private fun QuickPage(state: CameraState, activity: ComposeCameraActivity, u: Fl
 
 @Composable
 private fun DrawerTile(label: String, icon: ImageVector, active: Boolean, modifier: Modifier, u: Float, onClick: () -> Unit) {
-    Column(modifier.clickable { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
+    val bg by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileBg")
+    val tint by animateColorAsState(if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileTint")
+    val labelColor by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileLabel")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val sc by animateFloatAsState(if (pressed) .93f else 1f, ThymeSlowSpatialSpring, label = "drawerTilePress")
+    Column(modifier.graphicsLayer { scaleX = sc; scaleY = sc }.clickable(interactionSource = interaction, indication = null) { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.size((58f * u).dp)
-                .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape),
+            Modifier.size((58f * u).dp).background(bg, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size((27f * u).dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size((27f * u).dp))
         }
         Spacer(Modifier.height((4f * u).dp))
-        Text(label, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, fontSize = (12f * u).sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center, maxLines = 1)
+        Text(label, color = labelColor, fontSize = (12f * u).sp, fontFamily = FontFamily.Serif, textAlign = TextAlign.Center, maxLines = 1)
     }
 }
 
 @Composable
 private fun ProChip(label: String, active: Boolean, modifier: Modifier, u: Float, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proChipBg")
+    val fg by animateColorAsState(if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proChipFg")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val sc by animateFloatAsState(if (pressed) .94f else 1f, ThymeSlowSpatialSpring, label = "proChipPress")
     Box(
-        modifier.height((27f * u).dp)
-            .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape((14f * u).dp))
-            .clickable { onClick() },
+        modifier.height((27f * u).dp).graphicsLayer { scaleX = sc; scaleY = sc }
+            .background(bg, RoundedCornerShape((14f * u).dp))
+            .clickable(interactionSource = interaction, indication = null) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, fontSize = (11f * u).sp, fontWeight = FontWeight.SemiBold, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1)
+        Text(label, fontSize = (11f * u).sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
     }
 }

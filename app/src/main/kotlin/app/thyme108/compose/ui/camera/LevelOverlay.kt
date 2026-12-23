@@ -148,7 +148,9 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                     withTransform({ translate(cx, cy); rotate(uiAngle, Offset.Zero) }) {
                         val mfont = 12.5f
                         val w = textMeasurer.measure(readout, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, fontSize = (mfont * u).sp)).size.width
-                        drawRoundRect(Color(0xF20A0A0E), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s))
+                        // Phase 4.5: fully opaque readout plate (0xFF0A0A0E) so the wing core
+                        // can never show through the centre dot "·" even at subpixel AA.
+                        drawRoundRect(Color(0xFF0A0A0E), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s))
                         drawRoundRect(Color.White.copy(alpha = .26f), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s), style = Stroke(.8f * s))
                         textAt(readout, 0f, 46f * s, mfont, if (good) green else ink, .98f)
                     }

@@ -1,17 +1,35 @@
 package app.camprobe;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.activity.OnBackPressedDispatcher;
+import androidx.activity.OnBackPressedDispatcherOwner;
+import androidx.activity.ViewTreeOnBackPressedDispatcherOwner;
 import androidx.compose.ui.platform.ComposeView;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
@@ -28,6 +46,7 @@ import org.json.JSONObject;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 import app.thyme108.compose.CameraShellHostKt;
@@ -40,9 +59,10 @@ import app.thyme108.compose.bridge.NativeCameraBridge;
  * old browser page with a full-screen transparent ComposeView.  No legacy web types exist in
  * this class or anywhere in the repository.
  */
-public class ComposeCameraActivity extends LegacyActivity implements LifecycleOwner, SavedStateRegistryOwner {
+public class ComposeCameraActivity extends LegacyActivity implements LifecycleOwner, SavedStateRegistryOwner, OnBackPressedDispatcherOwner {
     private static final String TAG = "THYME108_COMPOSE";
 
+    private final OnBackPressedDispatcher backPressedDispatcher = new OnBackPressedDispatcher();
     private final Map<String, Field> fields = new HashMap<>();
     private final LifecycleRegistry lifecycleRegistry = new LifecycleRegistry(this);
     private final SavedStateRegistryController savedStateRegistryController = SavedStateRegistryController.create(this);
@@ -52,10 +72,90 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private AnalysisOverlayView analysisView;
     private View quickReviewRoot;
     private String cachedVersionName = "";
-    private String splashSpeedTier = "medium";
     private static boolean composeSplashShown = false;
-    private View composeSplashView;
-    private ThymeSplashWordmarkView composeSplashWordmark;
+
+    // ===== Phase 4.5: complete v0.9.36 cold-start splash — independent Java View block. =====
+    // Two full-screen layers: pure-black + icon backdrop below, transparent wordmark above.
+    // Every timing constant is the original v0.9.36 View number; none of them use, or may
+    // use, the Compose MotionScheme tokens (the splash is its own independent track).
+    private static final long SPLASH_BG_MAX_MS = 2500L;
+    private static final long SPLASH_ICON_EXIT_MS = 340L;
+    private static final long SPLASH_ICON_MS = 600L;
+    private static final String SPLASH_SPEED_KEY = "splash_speed_tier";
+    private static final String SPLASH_SPEED_DEFAULT = "medium";
+    private static final long SPLASH_FLY_MS = 480L;
+    private static final long SPLASH_LAND_CROSSFADE_MS = 60L;
+    private static final float SPLASH_FLY_TRIGGER_MIN_PROGRESS = 0.80f;
+    private static final float SPLASH_FLY_ALPHA_FADE_START = 0.982f;
+    private static final float SPLASH_FLY_ALPHA_FADE_END = 0.9955f;
+    private static final float SPLASH_RING_INVERT_BACKDROP_SWITCH = 0.55f;
+    private static final float SPLASH_RING_WHITE_EDGE_RATIO = 0.975f;
+    private static final long SPLASH_PLATE_FADE_MS = 150L;
+    private static final float SPLASH_PLATE_ALPHA = 0.44f;
+    private static final float SPLASH_PLATE_SP = 10.5f;
+    private static final float SPLASH_PLATE_EXTRA_PX = 5f;
+    private static final float SPLASH_PLATE_TRACKING = 0.14f;
+    private static final int SPLASH_PLATE_COLOR = 0xFFF5F5F7;
+    private static final long SPLASH_OVERLAY_POLL_MS = 72L;
+
+    private FrameLayout splashBackdropLayer, splashWordmarkLayer;
+    private ImageView splashIcon;
+    private ThymeSplashWordmarkView splashWordmark;
+    private TextView splashPlate;
+    private String splashSpeedTier = SPLASH_SPEED_DEFAULT;
+    private long splashWordDelayMs = 150L;
+    private long splashBgMinMs = 1200L;
+    private long splashBgFadeMs = 520L;
+    private long splashWordTotalMs = 1650L;
+    private boolean splashActive = false;
+    private boolean splashBgActive = false, splashBgFading = false, splashBgGone = false;
+    private boolean splashIconGone = false;
+    private float splashBackdropAlpha = 1f;
+    private boolean splashCamGate = false, splashCamLogged = false, splashComposeLogged = false;
+    private String splashCamReason = "", splashBgReason = "";
+    private long splashCreateElapsed = 0L;
+    private long splashShowAtRealtime = 0L;
+    private long splashWordStartAtRealtime = 0L;
+    private long splashWordCompleteAtRealtime = 0L;
+    private long splashWordCompleteElapsed = -1L;
+    private long splashWordWriteMs = 0L;
+    private long splashWordDurationMs = 0L;
+    private long splashWordPlannedDelayMs = 0L;
+    private long splashWordFlyStartAtRealtime = 0L;
+    private long splashWordLandedElapsed = -1L;
+    private float splashFlyStartProgress = -1f;
+    private boolean splashWordmarkDone = false, splashWordFlyStarted = false;
+    private boolean splashWordLanded = false, splashWordSettled = false;
+    private boolean splashFlightLayerHeld = false;
+    private boolean splashRingCrossActive = false;
+    private boolean splashFlyTriggerReached = false;
+    private float splashLastFlyRaw = 0f, splashLastFlyPos = 0f, splashLastFlyScale = 0f;
+    private Runnable splashStartWordRunnable;
+    private boolean composeFirstFrameReady = false;
+    private final android.os.Handler splashHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private AnimatorSet splashIntroAnim;
+    private ValueAnimator splashBgFadeAnim, splashIconExitAnim, splashWordFlyAnim, splashPlateFadeAnim;
+    private float splashWordmarkInitialTy = 0f;
+    private boolean splashWordPositioned = false;
+    private boolean splashAnchorReady = false, splashFlightTargetLocked = false;
+    private float splashAnchorX = 0f, splashAnchorY = 0f;
+    private float splashRingBottom = 0f, splashSafeBottom = 0f, splashNavBottom = 0f;
+    private float splashRingCenterX = 0f, splashRingCenterY = 0f, splashRingRadius = 0f;
+    private float splashRingRectLeft = 0f, splashRingRectTop = 0f, splashRingRectRight = 0f, splashRingRectBottom = 0f;
+    private float splashRingRectWidth = 0f, splashRingRectHeight = 0f;
+    private boolean splashRingGeometryReady = false;
+    private String splashAnchorSource = "";
+    private RectF splashFlyFromRect = null, splashFlyToRect = null;
+    private float splashFlyScaleX = 1f, splashFlyScaleY = 1f;
+    private float splashFlyBaseTx = 0f, splashFlyBaseTy = 0f;
+    private boolean splashUiResumed = false;
+    private boolean splashComposeBlocked = false;
+    private String splashComposeReason = "";
+    private boolean splashPlateHidden = false;
+    private float splashPlateTargetAlpha = 0f;
+    private float splashPlateTextPx = 0f;
+    private final PathInterpolator splashFlyPosInterp = new PathInterpolator(0.05f, 0.70f, 0.10f, 1.0f);
+    private final PathInterpolator splashFlyScaleInterp = new PathInterpolator(0.08f, 0.70f, 0.12f, 1.0f);
 
     // Fields that belonged to the deleted Web UI host, kept as inert defaults for the snapshot contract.
     private volatile boolean tripodWaitingStable = false;
@@ -117,13 +217,19 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     @Override public Lifecycle getLifecycle() { return lifecycleRegistry; }
     @Override public SavedStateRegistry getSavedStateRegistry() { return savedStateRegistryController.getSavedStateRegistry(); }
+    @Override public OnBackPressedDispatcher getOnBackPressedDispatcher() { return backPressedDispatcher; }
+
+    @Override public void onBackPressed() {
+        // Phase 4.5: Compose BackHandler first (settings -> drawer -> raw menu -> ruler).
+        if (backPressedDispatcher.hasEnabledCallbacks()) { backPressedDispatcher.onBackPressed(); return; }
+        super.onBackPressed();
+    }
 
     @Override protected void onCreate(Bundle b) {
         savedStateRegistryController.performRestore(b);
         super.onCreate(b);
         try { cachedVersionName = String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).versionName); } catch (Throwable ignored) { cachedVersionName = ""; }
-        try { splashSpeedTier = getSharedPreferences("thyme108_prefs", MODE_PRIVATE).getString("splash_speed_tier", "medium"); } catch (Throwable ignored) { splashSpeedTier = "medium"; }
-        if (!"fast".equals(splashSpeedTier) && !"slow".equals(splashSpeedTier)) splashSpeedTier = "medium";
+        loadSplashSpeedTierFromPrefs();
         lifecycleRegistry.setCurrentState(Lifecycle.State.CREATED);
         cameraBridge = new NativeCameraBridge(this);
         attachComposeShell();
@@ -131,45 +237,807 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         maybeStartMcpBridge();
     }
 
-    /**
-     * 开屏独立板块（Phase 4 轻量挂载）：只实例化既有 ThymeSplashWordmarkView 并按原有
-     * configureSpeedTier/startWriting 原参数播放；完全不经过 Compose 的 MotionScheme。
-     * 不复制 v0.9.36 的 icon 淡入 / 飞行 / ring 反色全流程（留 Phase 5 精调）。
-     */
+    // ===== Phase 4.5: full v0.9.36 cold-start splash (independent Java View block) =====
+
+    private int splashDp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static String normalizeSplashSpeedTier(String tier) {
+        return "fast".equals(tier) || "slow".equals(tier) ? tier : SPLASH_SPEED_DEFAULT;
+    }
+
+    private void loadSplashSpeedTierFromPrefs() {
+        String stored = SPLASH_SPEED_DEFAULT;
+        try { stored = getSharedPreferences("thyme108_prefs", MODE_PRIVATE).getString(SPLASH_SPEED_KEY, SPLASH_SPEED_DEFAULT); } catch (Throwable ignored) {}
+        applySplashSpeedTier(normalizeSplashSpeedTier(stored));
+    }
+
+    private void applySplashSpeedTier(String tier) {
+        splashSpeedTier = normalizeSplashSpeedTier(tier);
+        if ("fast".equals(splashSpeedTier)) {
+            splashWordDelayMs = 120L; splashBgMinMs = 1100L; splashBgFadeMs = 500L; splashWordTotalMs = 1500L;
+        } else if ("slow".equals(splashSpeedTier)) {
+            splashWordDelayMs = 200L; splashBgMinMs = 1400L; splashBgFadeMs = 550L; splashWordTotalMs = 2080L;
+        } else {
+            splashSpeedTier = "medium";
+            splashWordDelayMs = 150L; splashBgMinMs = 1200L; splashBgFadeMs = 520L; splashWordTotalMs = 1650L;
+        }
+    }
+
+    /** Compensate the system animator_duration_scale (1.5 on the test handset) so every
+     *  backdrop, wordmark, flight and plate animation is measured in real milliseconds. */
+    private long splashFrameworkDuration(long realMs) {
+        float scale = ValueAnimator.getDurationScale();
+        return scale > 0.01f ? Math.max(1L, Math.round(realMs / scale)) : Math.max(1L, realMs);
+    }
+
+    /** Two independent full-screen layers: black+icon below, transparent wordmark above. */
+    private void showColdSplash(long createElapsed) {
+        splashCreateElapsed = createElapsed;
+        if (previewView != null) previewView.setAlpha(0f);
+        ViewGroup content = (ViewGroup) findViewById(android.R.id.content);
+
+        splashBackdropLayer = new FrameLayout(this);
+        splashBackdropLayer.setBackgroundColor(Color.BLACK);
+        splashBackdropLayer.setClickable(true);
+        splashBackdropLayer.setFocusable(true);
+        splashBackdropLayer.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {} });
+        splashBackdropLayer.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent event) { return true; }
+        });
+
+        splashWordmark = new ThymeSplashWordmarkView(this);
+        splashWordmark.configureSpeedTier(splashSpeedTier);
+        splashWordmark.setClickable(false);
+        splashWordmark.setFocusable(false);
+        splashWordmark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        splashWordmark.measure(unspec, unspec);
+        int wordHeight = splashWordmark.getMeasuredHeight();
+
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setGravity(Gravity.CENTER_HORIZONTAL);
+        brand.setTranslationY(-splashDp(32f));
+        splashIcon = new ImageView(this);
+        int splashIconRes = getResources().getIdentifier("ic_thyme_splash", "drawable", getPackageName());
+        if (splashIconRes != 0) splashIcon.setImageResource(splashIconRes);
+        splashIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        splashIcon.setAlpha(0f);
+        splashIcon.setScaleX(0.92f);
+        splashIcon.setScaleY(0.92f);
+        splashIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        brand.addView(splashIcon, new LinearLayout.LayoutParams(splashDp(168f), splashDp(168f)));
+        splashIcon.setTranslationY(splashDp(ThymeSplashWordmarkView.OVERFLOW_Y_DP));
+        View slotSpacer = new View(this);
+        LinearLayout.LayoutParams slotLp = new LinearLayout.LayoutParams(1, wordHeight);
+        slotLp.topMargin = splashDp(18f);
+        brand.addView(slotSpacer, slotLp);
+        splashBackdropLayer.addView(brand, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        splashWordmarkLayer = new FrameLayout(this);
+        splashWordmarkLayer.setBackgroundColor(Color.TRANSPARENT);
+        splashWordmarkLayer.setClickable(false);
+        splashWordmarkLayer.setFocusable(false);
+        splashWordmarkLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        splashWordmarkLayer.addView(splashWordmark, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        splashPlate = new TextView(this);
+        splashPlate.setText("Thyme");
+        splashPlate.setTypeface(Typeface.create("serif", Typeface.ITALIC));
+        splashPlateTextPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, SPLASH_PLATE_SP, getResources().getDisplayMetrics()) + SPLASH_PLATE_EXTRA_PX;
+        splashPlate.setTextSize(TypedValue.COMPLEX_UNIT_PX, splashPlateTextPx);
+        splashPlate.setLetterSpacing(SPLASH_PLATE_TRACKING);
+        splashPlate.setIncludeFontPadding(false);
+        splashPlate.setTextColor(SPLASH_PLATE_COLOR);
+        splashPlate.setPadding(0, 0, 0, 0);
+        splashPlate.setSingleLine(true);
+        splashPlate.setGravity(Gravity.CENTER);
+        splashPlate.setAlpha(0f);
+        splashPlate.setClickable(false);
+        splashPlate.setFocusable(false);
+        splashPlate.setLongClickable(false);
+        splashPlate.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        splashWordmarkLayer.addView(splashPlate, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        content.addView(splashBackdropLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.addView(splashWordmarkLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        splashWordmarkLayer.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l <= 0 || b - t <= 0) return;
+                positionSplashWordmarkInitial();
+                if (splashAnchorReady) positionSplashPlateAtAnchor("layout");
+            }
+        });
+
+        splashActive = true;
+        splashBgActive = true;
+        splashBgFading = false;
+        splashBgGone = false;
+        splashIconGone = false;
+        splashBackdropAlpha = 1f;
+        splashCamGate = false;
+        splashCamLogged = false;
+        splashComposeLogged = false;
+        splashCamReason = "";
+        splashBgReason = "";
+        splashShowAtRealtime = SystemClock.elapsedRealtime();
+        splashWordStartAtRealtime = 0L;
+        splashWordCompleteAtRealtime = 0L;
+        splashWordCompleteElapsed = -1L;
+        splashWordWriteMs = 0L;
+        splashWordDurationMs = splashWordTotalMs;
+        splashWordPlannedDelayMs = 0L;
+        splashWordFlyStartAtRealtime = 0L;
+        splashWordLandedElapsed = -1L;
+        splashFlyStartProgress = -1f;
+        splashWordmarkDone = false;
+        splashWordFlyStarted = false;
+        splashWordLanded = false;
+        splashWordSettled = false;
+        splashFlightLayerHeld = false;
+        splashRingCrossActive = false;
+        splashFlyTriggerReached = false;
+        splashLastFlyRaw = 0f;
+        splashLastFlyPos = 0f;
+        splashLastFlyScale = 0f;
+        splashWordPositioned = false;
+        splashWordmarkInitialTy = 0f;
+        splashAnchorReady = false;
+        splashFlightTargetLocked = false;
+        splashAnchorSource = "";
+        splashRingCenterX = 0f;
+        splashRingCenterY = 0f;
+        splashRingRadius = 0f;
+        splashRingRectLeft = 0f;
+        splashRingRectTop = 0f;
+        splashRingRectRight = 0f;
+        splashRingRectBottom = 0f;
+        splashRingRectWidth = 0f;
+        splashRingRectHeight = 0f;
+        splashRingGeometryReady = false;
+        splashFlyFromRect = null;
+        splashFlyToRect = null;
+        splashFlyScaleX = 1f;
+        splashFlyScaleY = 1f;
+        splashPlateHidden = false;
+        splashPlateTargetAlpha = 0f;
+        splashStartWordRunnable = null;
+        Log.i(TAG, "SPLASH_STATE state=show elapsedMs=" + (SystemClock.elapsedRealtime() - splashCreateElapsed)
+                + " cold=true layers=backdrop+wordmark speedTier=" + splashSpeedTier
+                + " wordDelayMs=" + splashWordDelayMs + " bgMinMs=" + splashBgMinMs
+                + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs);
+        splashWordmarkLayer.post(new Runnable() {
+            @Override public void run() {
+                if (!splashActive) return;
+                positionSplashWordmarkInitial();
+                startSplashIntro();
+                splashHandler.removeCallbacks(splashGatePoll);
+                splashHandler.post(splashGatePoll);
+            }
+        });
+    }
+
+    /** Recreate the original v0.9.17 vertical wordmark center without sharing a parent. */
+    private void positionSplashWordmarkInitial() {
+        if (splashWordPositioned || splashWordmark == null || splashWordmarkLayer == null) return;
+        int layerH = splashWordmarkLayer.getHeight();
+        int wordH = splashWordmark.getMeasuredHeight();
+        if (layerH <= 0 || wordH <= 0) return;
+        int iconH = splashDp(168f), gap = splashDp(18f);
+        int brandH = iconH + gap + wordH;
+        float brandTop = (layerH - brandH) * 0.5f - splashDp(32f);
+        float wordTop = brandTop + iconH + gap;
+        float wantedCenterY = wordTop + wordH * 0.5f;
+        splashWordmarkInitialTy = wantedCenterY - layerH * 0.5f;
+        splashWordmark.setTranslationY(splashWordmarkInitialTy);
+        splashWordPositioned = true;
+    }
+
+    private void startSplashIntro() {
+        if (splashIntroAnim != null || splashIcon == null || splashWordmark == null) return;
+        long iconDuration = splashFrameworkDuration(SPLASH_ICON_MS);
+        ObjectAnimator iconAlpha = ObjectAnimator.ofFloat(splashIcon, View.ALPHA, 0f, 1f).setDuration(iconDuration);
+        ObjectAnimator iconSx = ObjectAnimator.ofFloat(splashIcon, View.SCALE_X, 0.92f, 1f).setDuration(iconDuration);
+        ObjectAnimator iconSy = ObjectAnimator.ofFloat(splashIcon, View.SCALE_Y, 0.92f, 1f).setDuration(iconDuration);
+        DecelerateInterpolator dec = new DecelerateInterpolator(1.6f);
+        for (ObjectAnimator a : new ObjectAnimator[]{iconAlpha, iconSx, iconSy}) a.setInterpolator(dec);
+        splashIntroAnim = new AnimatorSet();
+        splashIntroAnim.playTogether(iconAlpha, iconSx, iconSy);
+        splashIntroAnim.start();
+        scheduleSplashWordmark();
+    }
+
+    /** Tier-tuned show+delay and wall-clock write; background exit no longer trims it. */
+    private void scheduleSplashWordmark() {
+        long now = SystemClock.elapsedRealtime();
+        long nowElapsed = now - splashCreateElapsed;
+        long showElapsed = splashShowAtRealtime > 0L ? splashShowAtRealtime - splashCreateElapsed : nowElapsed;
+        long desiredStartElapsed = showElapsed + splashWordDelayMs;
+        long delayMs = Math.max(0L, desiredStartElapsed - nowElapsed);
+        splashWordDurationMs = splashWordTotalMs;
+        splashWordPlannedDelayMs = delayMs;
+        final long plannedDurationMs = splashWordTotalMs;
+        Runnable r = new Runnable() {
+            @Override public void run() {
+                splashStartWordRunnable = null;
+                if (!splashActive || splashWordmark == null) return;
+                splashWordmark.startWriting(plannedDurationMs, new ThymeSplashWordmarkView.WritingListener() {
+                    @Override public void onWritingStart(long realtimeMs, long plannedMs) {
+                        splashWordStartAtRealtime = realtimeMs;
+                        long elapsed = realtimeMs - splashCreateElapsed;
+                        Log.i(TAG, "SPLASH_STATE state=wordmarkStart elapsedMs=" + elapsed
+                                + " writeMs=0 plannedWriteMs=" + plannedMs
+                                + " delayFromShowMs=" + (realtimeMs - splashShowAtRealtime)
+                                + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs
+                                + " bgFadeMs=" + splashBgFadeMs);
+                    }
+                    @Override public void onWritingProgress(long realtimeMs, float progress) {
+                        if (splashWordFlyStarted || splashWordLanded) return;
+                        if (!splashFlyTriggerReached && progress >= splashFlyTriggerProgress()) {
+                            splashFlyTriggerReached = true;
+                            maybeStartSynchronizedSplashExit(realtimeMs, progress);
+                        }
+                    }
+                    @Override public void onWritingComplete(long realtimeMs, long writeMs) {
+                        if (splashWordmarkDone) return;
+                        splashWordCompleteAtRealtime = realtimeMs;
+                        splashWordCompleteElapsed = realtimeMs - splashCreateElapsed;
+                        splashWordWriteMs = writeMs;
+                        splashWordmarkDone = true;
+                        Log.i(TAG, "SPLASH_STATE state=wordmarkComplete elapsedMs=" + splashWordCompleteElapsed
+                                + " writeMs=" + writeMs + " plannedWriteMs=" + plannedDurationMs
+                                + " writeEndFromShowMs=" + (realtimeMs - splashShowAtRealtime)
+                                + " speedTier=" + splashSpeedTier);
+                        maybeFinishSplashSequence(realtimeMs);
+                    }
+                });
+            }
+        };
+        splashStartWordRunnable = r;
+        splashHandler.postDelayed(r, delayMs);
+    }
+
+    private final Runnable splashGatePoll = new Runnable() {
+        @Override public void run() {
+            if (!splashBgActive || splashBgFading) return;
+            long elapsed = SystemClock.elapsedRealtime() - splashCreateElapsed;
+            pollSplashCameraGate(elapsed);
+            if (composeFirstFrameReady && splashCamGate && elapsed >= splashBgMinMs) {
+                if (splashFlyTriggerReached && !splashWordFlyStarted) {
+                    startSplashBgFade("ready", elapsed);
+                    startSplashWordmarkFlight(SystemClock.elapsedRealtime(), splashWordmark.getProgress());
+                    return;
+                }
+            } else if (elapsed >= SPLASH_BG_MAX_MS) {
+                startSplashBgFade("timeout", elapsed);
+                if (splashFlyTriggerReached && !splashWordFlyStarted) {
+                    startSplashWordmarkFlight(SystemClock.elapsedRealtime(), splashWordmark.getProgress());
+                }
+                return;
+            }
+            splashHandler.postDelayed(this, 20L);
+        }
+    };
+
+    /** v0.9.24: the backdrop exit and the short flight share one trigger frame. */
+    private void maybeStartSynchronizedSplashExit(long realtimeMs, float progress) {
+        if (!splashActive || !splashFlyTriggerReached || splashWordFlyStarted || splashWordLanded) return;
+        long elapsed = realtimeMs - splashCreateElapsed;
+        boolean ready = composeFirstFrameReady && splashCamGate && elapsed >= splashBgMinMs;
+        if (ready) {
+            startSplashBgFade("ready", elapsed);
+            startSplashWordmarkFlight(realtimeMs, progress);
+        } else if (elapsed >= SPLASH_BG_MAX_MS) {
+            startSplashBgFade("timeout", elapsed);
+            startSplashWordmarkFlight(realtimeMs, progress);
+        }
+    }
+
+    private void pollSplashCameraGate(long elapsed) {
+        if (splashCamGate) return;
+        int frames = 0, state = -1;
+        try {
+            boolean granted = checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (!granted) {
+                splashCamGate = true; splashCamReason = "no_permission";
+            } else {
+                frames = getInt("previewResultFrames");
+                state = getInt("cameraState");
+                if (frames > 0) {
+                    splashCamGate = true; splashCamReason = "ready";
+                    if (previewView != null) previewView.setAlpha(1f);
+                } else if (state == 4) {
+                    splashCamGate = true; splashCamReason = "error";
+                }
+            }
+            if (splashCamGate && !splashCamLogged) {
+                splashCamLogged = true;
+                Log.i(TAG, "SPLASH_STATE state=camFirstFrame elapsedMs=" + elapsed + " reason=" + splashCamReason + " frames=" + frames + " cameraState=" + state);
+            }
+        } catch (Throwable t) { Log.w(TAG, "SPLASH_STATE camGate probe failed " + t); }
+    }
+
+    /** Compose first-frame signal: replaces the old page double-rAF readiness probe. */
+    public void onComposeFirstFrame(String source) {
+        if (composeFirstFrameReady) return;
+        composeFirstFrameReady = true;
+        if (splashActive && !splashComposeLogged) {
+            splashComposeLogged = true;
+            long elapsed = SystemClock.elapsedRealtime() - splashCreateElapsed;
+            Log.i(TAG, "SPLASH_STATE state=composeFirstFrame elapsedMs=" + elapsed + " source=" + source);
+        }
+        if (splashActive) startSplashOverlayPoll();
+    }
+
+    private void startSplashBgFade(String reason, long elapsed) {
+        if (!splashBgActive || splashBgFading) return;
+        splashBgFading = true;
+        splashBgReason = reason;
+        splashHandler.removeCallbacks(splashGatePoll);
+        if (splashIntroAnim != null) {
+            try { splashIntroAnim.cancel(); } catch (Throwable ignored) {}
+            splashIntroAnim = null;
+        }
+        if (splashIcon != null) {
+            splashIcon.setAlpha(1f); splashIcon.setScaleX(1f); splashIcon.setScaleY(1f);
+        }
+        Log.i(TAG, "SPLASH_STATE state=bgFadeStart elapsedMs=" + elapsed + " reason=" + reason
+                + " composeFirstFrame=" + composeFirstFrameReady
+                + " camGate=" + splashCamGate + " camReason=" + splashCamReason
+                + " durationMs=" + splashBgFadeMs + " iconExitDurationMs=" + SPLASH_ICON_EXIT_MS
+                + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs
+                + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs);
+        final ValueAnimator a = ValueAnimator.ofFloat(1f, 0f);
+        a.setDuration(splashFrameworkDuration(splashBgFadeMs));
+        a.setInterpolator(new DecelerateInterpolator(1.3f));
+        a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator animation) {
+                if (splashBgFadeAnim != animation) return;
+                float v = (Float) animation.getAnimatedValue();
+                splashBackdropAlpha = v;
+                if (splashBackdropLayer != null) splashBackdropLayer.setAlpha(v);
+            }
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            private boolean canceled = false;
+            @Override public void onAnimationCancel(Animator animation) { canceled = true; }
+            @Override public void onAnimationEnd(Animator animation) {
+                if (canceled || splashBgFadeAnim != a) return;
+                splashBgFadeAnim = null;
+                finishSplashBgGone(splashBgReason, false);
+            }
+        });
+        splashBgFadeAnim = a;
+        a.start();
+        startSplashIconExit();
+    }
+
+    /** v0.9.20 independent icon exit: 340ms real, alpha 1->0, scale 1.00->0.90. */
+    private void startSplashIconExit() {
+        if (splashIcon == null || splashIconGone) return;
+        if (splashIconExitAnim != null) {
+            try { splashIconExitAnim.removeAllUpdateListeners(); splashIconExitAnim.removeAllListeners(); splashIconExitAnim.cancel(); } catch (Throwable ignored) {}
+            splashIconExitAnim = null;
+        }
+        final ValueAnimator ia = ValueAnimator.ofFloat(1f, 0f);
+        ia.setDuration(splashFrameworkDuration(SPLASH_ICON_EXIT_MS));
+        ia.setInterpolator(new DecelerateInterpolator(1.3f));
+        ia.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator animation) {
+                if (splashIconExitAnim != animation || splashIcon == null) return;
+                float v = (Float) animation.getAnimatedValue();
+                splashIcon.setAlpha(v);
+                float s = 1f - 0.10f * (1f - v);
+                splashIcon.setScaleX(s); splashIcon.setScaleY(s);
+            }
+        });
+        ia.addListener(new AnimatorListenerAdapter() {
+            private boolean canceled = false;
+            @Override public void onAnimationCancel(Animator animation) { canceled = true; }
+            @Override public void onAnimationEnd(Animator animation) {
+                if (canceled || splashIconExitAnim != ia) return;
+                splashIconExitAnim = null;
+                if (splashIcon != null) { splashIcon.setAlpha(0f); splashIcon.setScaleX(0.90f); splashIcon.setScaleY(0.90f); }
+                if (!splashIconGone) {
+                    splashIconGone = true;
+                    long endElapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
+                    Log.i(TAG, "SPLASH_STATE state=iconGone elapsedMs=" + endElapsed
+                            + " durationMs=" + SPLASH_ICON_EXIT_MS
+                            + String.format(Locale.US, " alpha=0.000 scale=0.900 backdropAlpha=%.4f", splashBackdropAlpha)
+                            + " bgGone=" + splashBgGone);
+                }
+            }
+        });
+        splashIconExitAnim = ia;
+        ia.start();
+    }
+
+    private void finishSplashBgGone(String reason, boolean lifecycleCleanup) {
+        boolean wasOpen = !splashBgGone;
+        if (splashIconExitAnim != null) {
+            try { splashIconExitAnim.removeAllUpdateListeners(); splashIconExitAnim.removeAllListeners(); splashIconExitAnim.cancel(); } catch (Throwable ignored) {}
+            splashIconExitAnim = null;
+        }
+        splashBackdropAlpha = 0f;
+        if (splashIcon != null) { splashIcon.setAlpha(0f); splashIcon.setScaleX(0.90f); splashIcon.setScaleY(0.90f); }
+        if (splashBackdropLayer != null) {
+            splashBackdropLayer.setAlpha(0f);
+            splashBackdropLayer.setVisibility(View.GONE);
+            splashBackdropLayer.setClickable(false);
+            splashBackdropLayer.setFocusable(false);
+            splashBackdropLayer.setOnTouchListener(null);
+            splashBackdropLayer.setOnClickListener(null);
+        }
+        splashBgGone = true;
+        splashBgActive = false;
+        splashBgFading = false;
+        if (wasOpen) {
+            long elapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
+            Log.i(TAG, "SPLASH_STATE state=bgGone elapsedMs=" + elapsed + " reason=" + reason + " lifecycleCleanup=" + lifecycleCleanup
+                    + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs);
+            maybeFinishSplashSequence(SystemClock.elapsedRealtime());
+        }
+    }
+
+    private void startSplashOverlayPoll() {
+        if (splashWordmarkLayer == null) return;
+        splashHandler.removeCallbacks(splashOverlayPoll);
+        splashHandler.post(splashOverlayPoll);
+    }
+
+    /** Read-only native overlay poll: quickReviewRoot visibility joins the same plate avoidance. */
+    private final Runnable splashOverlayPoll = new Runnable() {
+        @Override public void run() {
+            if (!splashUiResumed || splashWordmarkLayer == null || !composeFirstFrameReady) return;
+            refreshSplashPlateVisibility("overlayPoll");
+            splashHandler.postDelayed(this, SPLASH_OVERLAY_POLL_MS);
+        }
+    };
+
+    /** Compose-side overlay visibility (drawerOpen/settingsOpen/rawMenuOpen/aebHud) entry. */
+    public void setSplashUiBlocked(boolean blocked, String reason) {
+        if (blocked == splashComposeBlocked && (reason == null || reason.equals(splashComposeReason))) return;
+        splashComposeBlocked = blocked;
+        splashComposeReason = blocked && reason != null ? reason : "";
+        refreshSplashPlateVisibility("compose");
+    }
+
+    /** BottomControls measures the real ShutterButton outer-ring window RectF and safeBottom. */
+    public void setSplashShutterRingGeometry(float left, float top, float right, float bottom, float safeBottom) {
+        if (splashFlightTargetLocked) return;
+        float centerX = (left + right) * 0.5f;
+        float centerY = (top + bottom) * 0.5f;
+        float width = Math.max(0f, right - left);
+        float height = Math.max(0f, bottom - top);
+        float radius = 0.25f * (width + height) * SPLASH_RING_WHITE_EDGE_RATIO;
+        if (!(radius > 0f)) return;
+        boolean changed = !splashRingGeometryReady
+                || Math.abs(centerX - splashRingCenterX) > 0.05f
+                || Math.abs(centerY - splashRingCenterY) > 0.05f
+                || Math.abs(radius - splashRingRadius) > 0.05f;
+        splashRingCenterX = centerX; splashRingCenterY = centerY; splashRingRadius = radius;
+        splashRingRectLeft = left; splashRingRectTop = top; splashRingRectRight = right; splashRingRectBottom = bottom;
+        splashRingRectWidth = width; splashRingRectHeight = height;
+        splashRingGeometryReady = true;
+        if (changed) {
+            long elapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
+            Log.i(TAG, "SPLASH_STATE state=wordmarkRingGeometry elapsedMs=" + elapsed + " source=compose"
+                    + String.format(Locale.US, " left=%.2f top=%.2f right=%.2f bottom=%.2f width=%.2f height=%.2f center=[%.2f,%.2f] radius=%.2f edgeRatio=%.3f",
+                    left, top, right, bottom, width, height, centerX, centerY, radius, SPLASH_RING_WHITE_EDGE_RATIO));
+        }
+        if (!(safeBottom > bottom + 1f)) return;
+        boolean anchorChanged = !splashAnchorReady || Math.abs(safeBottom - splashSafeBottom) > 0.05f || Math.abs(bottom - splashRingBottom) > 0.05f;
+        splashRingBottom = bottom; splashSafeBottom = safeBottom; splashNavBottom = 0f;
+        if (splashWordmarkLayer != null) splashAnchorX = splashWordmarkLayer.getWidth() * 0.5f;
+        splashAnchorSource = "compose";
+        splashAnchorReady = true;
+        if (anchorChanged) positionSplashPlateAtAnchor("compose");
+    }
+
+    private void positionSplashPlateAtAnchor(String source) {
+        if (!splashAnchorReady || splashFlightTargetLocked || splashPlate == null || splashWordmarkLayer == null) return;
+        int layerW = splashWordmarkLayer.getWidth(), layerH = splashWordmarkLayer.getHeight();
+        if (layerW <= 0 || layerH <= 0) return;
+        int plateW = splashPlate.getWidth(), plateH = splashPlate.getHeight();
+        if (plateW <= 0 || plateH <= 0) {
+            int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+            splashPlate.measure(unspec, unspec);
+            plateW = splashPlate.getMeasuredWidth(); plateH = splashPlate.getMeasuredHeight();
+            if (plateW <= 0 || plateH <= 0) return;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        float gap = splashSafeBottom - splashRingBottom;
+        float mid = (splashRingBottom + splashSafeBottom) * 0.5f;
+        float minY = splashRingBottom + plateH * 0.5f + 2f * density;
+        float maxY = splashSafeBottom - plateH * 0.5f - 3f * density;
+        float y = mid;
+        if (minY <= maxY) y = Math.max(minY, Math.min(maxY, mid));
+        float oldX = splashAnchorX, oldY = splashAnchorY;
+        splashAnchorX = layerW * 0.5f;
+        splashAnchorY = y;
+        splashPlate.setTranslationX(splashAnchorX - layerW * 0.5f);
+        splashPlate.setTranslationY(splashAnchorY - layerH * 0.5f);
+        if (Math.abs(oldX - splashAnchorX) > 0.05f || Math.abs(oldY - splashAnchorY) > 0.05f || "compose".equals(source)) {
+            long elapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
+            Log.i(TAG, "SPLASH_STATE state=wordmarkAnchor elapsedMs=" + elapsed + " source=" + source
+                    + String.format(Locale.US, " x=%.2f y=%.2f ringBottom=%.2f safeBottom=%.2f navBottom=%.0f gap=%.2f plateW=%d plateH=%d textPx=%.3f",
+                    splashAnchorX, splashAnchorY, splashRingBottom, splashSafeBottom, splashNavBottom, gap, plateW, plateH, splashPlateTextPx));
+        }
+    }
+
+    private static String splashRectText(RectF r) {
+        if (r == null) return "none";
+        return String.format(Locale.US, "[%.2f,%.2f,%.2f,%.2f]", r.left, r.top, r.right, r.bottom);
+    }
+
+    private static float splashSmooth(float edge0, float edge1, float x) {
+        float t = Math.max(0f, Math.min(1f, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3f - 2f * t);
+    }
+
+    private float splashRingInvertAlphaForBackdrop() {
+        return (1f - splashBackdropAlpha) >= SPLASH_RING_INVERT_BACKDROP_SWITCH ? 1f : 0f;
+    }
+
+    private float splashFlightGlyphAlpha(float pos) {
+        float late = splashSmooth(SPLASH_FLY_ALPHA_FADE_START, SPLASH_FLY_ALPHA_FADE_END, pos);
+        return 1f - (1f - SPLASH_PLATE_ALPHA) * late;
+    }
+
+    private float splashFlyTriggerProgress() {
+        return Math.max(splashWordmark.getFlightTriggerProgress(), SPLASH_FLY_TRIGGER_MIN_PROGRESS);
+    }
+
+    private void logSplashRingCross(String phase, String reason, long elapsed, long flyElapsed) {
+        if (splashWordmark == null) return;
+        Log.i(TAG, "SPLASH_STATE state=wordmarkRingCross phase=" + phase + " elapsedMs=" + elapsed
+                + " flyElapsedMs=" + flyElapsed + " reason=" + reason
+                + String.format(Locale.US, " raw=%.5f pos=%.5f scaleProgress=%.5f glyphAlpha=%.4f",
+                splashLastFlyRaw, splashLastFlyPos, splashLastFlyScale, splashFlightGlyphAlpha(splashLastFlyPos))
+                + " " + splashWordmark.flightRingDiagnostic());
+    }
+
+    /** Triggered by the first writing frame after y's sweep completes: start the 480ms flight. */
+    private void startSplashWordmarkFlight(long realtimeMs, float progress) {
+        if (splashWordFlyStarted || splashWordLanded || splashWordmark == null || splashPlate == null || splashWordmarkLayer == null) return;
+        positionSplashWordmarkInitial();
+        if (splashAnchorReady) positionSplashPlateAtAnchor(splashAnchorSource);
+        if (!splashAnchorReady || !splashRingGeometryReady || splashWordmarkLayer.getWidth() <= 0 || splashPlate.getWidth() <= 0 || splashPlate.getHeight() <= 0) return;
+        splashWordFlyStarted = true;
+        splashWordFlyStartAtRealtime = realtimeMs;
+        splashFlyStartProgress = progress;
+        splashFlightTargetLocked = true;
+        splashRingCrossActive = false;
+        splashLastFlyRaw = 0f; splashLastFlyPos = 0f; splashLastFlyScale = 0f;
+        if (splashPlateFadeAnim != null) {
+            try { splashPlateFadeAnim.removeAllUpdateListeners(); splashPlateFadeAnim.removeAllListeners(); splashPlateFadeAnim.cancel(); } catch (Throwable ignored) {}
+            splashPlateFadeAnim = null;
+        }
+        int[] floc = new int[2], tloc = new int[2], lloc = new int[2];
+        splashWordmark.getLocationInWindow(floc);
+        splashPlate.getLocationInWindow(tloc);
+        splashWordmarkLayer.getLocationInWindow(lloc);
+        splashFlyFromRect = new RectF(floc[0], floc[1], floc[0] + splashWordmark.getWidth(), floc[1] + splashWordmark.getHeight());
+        splashFlyToRect = new RectF(tloc[0], tloc[1], tloc[0] + splashPlate.getWidth(), tloc[1] + splashPlate.getHeight());
+        float baseW = Math.max(1f, splashWordmark.getTextMeasuredWidth());
+        float baseH = Math.max(1f, splashWordmark.getTextMeasuredHeight());
+        splashFlyScaleX = Math.max(0.05f, Math.min(1f, splashPlate.getWidth() / baseW));
+        splashFlyScaleY = Math.max(0.05f, Math.min(1f, splashPlate.getHeight() / baseH));
+        splashFlyBaseTx = splashWordmark.getTranslationX();
+        splashFlyBaseTy = splashWordmark.getTranslationY();
+        splashPlate.setAlpha(0f);
+        splashPlateTargetAlpha = 0f;
+        splashWordmark.setTranslationX(splashFlyBaseTx);
+        splashWordmark.setTranslationY(splashFlyBaseTy);
+        splashWordmark.setScaleX(1f); splashWordmark.setScaleY(1f); splashWordmark.setAlpha(1f);
+        splashWordmark.beginFlightLayer();
+        splashFlightLayerHeld = true;
+        splashWordmark.setFlightRingGeometry(splashRingCenterX - lloc[0], splashRingCenterY - lloc[1], splashRingRadius);
+        float initialInvert = splashRingInvertAlphaForBackdrop();
+        splashWordmark.setFlightRingInvertAlpha(initialInvert);
+        String ringDiag = splashWordmark.flightRingDiagnostic();
+        long elapsed = realtimeMs - splashCreateElapsed;
+        long writeElapsed = splashWordStartAtRealtime > 0L ? realtimeMs - splashWordStartAtRealtime : -1L;
+        float geometricScale = (float) Math.sqrt(splashFlyScaleX * splashFlyScaleY);
+        Log.i(TAG, "SPLASH_STATE state=wordmarkFlyStart elapsedMs=" + elapsed
+                + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs
+                + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs
+                + String.format(Locale.US, " writeProgress=%.5f writeElapsedMs=%d durationMs=%d scale=%.5f scaleX=%.5f scaleY=%.5f", progress, writeElapsed, SPLASH_FLY_MS, geometricScale, splashFlyScaleX, splashFlyScaleY)
+                + " fromRect=" + splashRectText(splashFlyFromRect) + " -> toRect=" + splashRectText(splashFlyToRect)
+                + String.format(Locale.US, " anchorX=%.2f anchorY=%.2f ringBottom=%.2f safeBottom=%.2f navBottom=%.0f anchorSource=%s trigger=late_write_guard plannedTriggerProgress=%.3f viewTriggerProgress=%.6f triggerGapMs=0 flyPosBezier=0.05,0.70,0.10,1.00 flyScaleBezier=0.08,0.70,0.12,1.00 glyphAlphaHold=1.0 glyphAlphaFadePos=%.3f..%.4f glyphAlphaTarget=%.2f ringInvert=SRC_ATOP ringColor=#1B1B1D ringInvertAlpha=step(0.55,1-backdropAlpha) ringInvertInitial=%.4f ringScope=singleOuterCircle",
+                splashAnchorX, splashAnchorY, splashRingBottom, splashSafeBottom, splashNavBottom, splashAnchorSource,
+                splashFlyTriggerProgress(), splashWordmark.getFlightTriggerProgress(), SPLASH_FLY_ALPHA_FADE_START, SPLASH_FLY_ALPHA_FADE_END, SPLASH_PLATE_ALPHA, initialInvert)
+                + " " + ringDiag);
+        final float dx = splashFlyToRect.centerX() - splashFlyFromRect.centerX();
+        final float dy = splashFlyToRect.centerY() - splashFlyFromRect.centerY();
+        final ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(splashFrameworkDuration(SPLASH_FLY_MS));
+        a.setInterpolator(new LinearInterpolator());
+        a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator animation) {
+                if (splashWordFlyAnim != animation || splashWordmark == null) return;
+                float raw = ((Float) animation.getAnimatedValue()).floatValue();
+                float pos = splashFlyPosInterp.getInterpolation(raw);
+                float sc = splashFlyScaleInterp.getInterpolation(raw);
+                splashLastFlyRaw = raw; splashLastFlyPos = pos; splashLastFlyScale = sc;
+                splashWordmark.setTranslationX(splashFlyBaseTx + dx * pos);
+                splashWordmark.setTranslationY(splashFlyBaseTy + dy * pos);
+                splashWordmark.setScaleX(1f + (splashFlyScaleX - 1f) * sc);
+                splashWordmark.setScaleY(1f + (splashFlyScaleY - 1f) * sc);
+                float invertAlpha = splashRingInvertAlphaForBackdrop();
+                splashWordmark.setFlightRingInvertAlpha(invertAlpha);
+                boolean ringActive = splashWordmark.isFlightRingActive();
+                if (ringActive != splashRingCrossActive) {
+                    splashRingCrossActive = ringActive;
+                    long now = SystemClock.elapsedRealtime();
+                    logSplashRingCross(ringActive ? "enter" : "exit", "frame",
+                            now - splashCreateElapsed,
+                            splashWordFlyStartAtRealtime > 0L ? now - splashWordFlyStartAtRealtime : -1L);
+                }
+                float baseAlpha = splashFlightGlyphAlpha(pos);
+                float crossStart = 1f - SPLASH_LAND_CROSSFADE_MS / (float) SPLASH_FLY_MS;
+                float w = raw <= crossStart ? 0f : Math.min(1f, (raw - crossStart) / (1f - crossStart));
+                float alpha = w > 0f ? SPLASH_PLATE_ALPHA * (1f - w) : baseAlpha;
+                alpha = Math.max(0f, Math.min(1f, alpha));
+                splashWordmark.setAlpha(alpha);
+                if (splashPlate != null) {
+                    if (w > 0f && !splashPlateHidden) {
+                        float target = alpha >= 0.999f ? SPLASH_PLATE_ALPHA : (SPLASH_PLATE_ALPHA - alpha) / (1f - alpha);
+                        splashPlate.setAlpha(Math.max(0f, Math.min(SPLASH_PLATE_ALPHA, target)));
+                    } else {
+                        splashPlate.setAlpha(0f);
+                    }
+                }
+            }
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            private boolean canceled = false;
+            @Override public void onAnimationCancel(Animator animation) { canceled = true; }
+            @Override public void onAnimationEnd(Animator animation) {
+                if (canceled || splashWordFlyAnim != a) return;
+                splashWordFlyAnim = null;
+                finishSplashWordmarkLanded(SystemClock.elapsedRealtime());
+            }
+        });
+        splashWordFlyAnim = a;
+        a.start();
+    }
+
+    private void finishSplashWordmarkLanded(long realtimeMs) {
+        if (splashWordLanded) return;
+        splashWordLanded = true;
+        splashWordSettled = true;
+        float landedProgress = splashWordmark != null ? splashWordmark.getProgress() : -1f;
+        String ringDiagBeforeClear = "ring=cleared";
+        if (splashWordmark != null) {
+            long elapsedNow = realtimeMs - splashCreateElapsed;
+            long flyNow = splashWordFlyStartAtRealtime > 0L ? realtimeMs - splashWordFlyStartAtRealtime : -1L;
+            if (splashRingCrossActive) { logSplashRingCross("exit", "landed", elapsedNow, flyNow); splashRingCrossActive = false; }
+            splashWordmark.setFlightRingInvertAlpha(0f);
+            ringDiagBeforeClear = splashWordmark.flightRingDiagnostic();
+            splashWordmark.setAlpha(0f);
+            splashWordmark.endFlightLayer();
+            splashFlightLayerHeld = false;
+            splashWordmark.setVisibility(View.GONE);
+        }
+        float targetAlpha = splashPlateHidden ? 0f : SPLASH_PLATE_ALPHA;
+        if (splashPlate != null) { splashPlate.setAlpha(targetAlpha); splashPlateTargetAlpha = targetAlpha; }
+        long elapsed = realtimeMs - splashCreateElapsed;
+        long flyElapsed = splashWordFlyStartAtRealtime > 0L ? realtimeMs - splashWordFlyStartAtRealtime : -1L;
+        splashWordLandedElapsed = elapsed;
+        float geometricScale = (float) Math.sqrt(splashFlyScaleX * splashFlyScaleY);
+        Log.i(TAG, "SPLASH_STATE state=wordmarkLanded elapsedMs=" + elapsed
+                + " flyElapsedMs=" + flyElapsed
+                + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs
+                + String.format(Locale.US, " fromRect=%s -> toRect=%s scale=%.5f scaleX=%.5f scaleY=%.5f writeProgress=%.5f alpha=%.3f raw=%.5f pos=%.5f ringInvertAlpha=0.000 ringInvertCleared=true hardwareLayerCleared=true",
+                splashRectText(splashFlyFromRect), splashRectText(splashFlyToRect), geometricScale, splashFlyScaleX, splashFlyScaleY, landedProgress, targetAlpha, splashLastFlyRaw, splashLastFlyPos)
+                + " " + ringDiagBeforeClear);
+        maybeFinishSplashSequence(realtimeMs);
+    }
+
+    private void maybeFinishSplashSequence(long realtimeMs) {
+        if (splashActive && splashBgGone && splashWordLanded && splashWordmarkDone) {
+            splashActive = false;
+            Log.i(TAG, "SPLASH_STATE state=sequenceComplete elapsedMs=" + (realtimeMs - splashCreateElapsed) + " bgGone=true wordmarkComplete=true wordmarkLanded=true"
+                    + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs);
+        }
+    }
+
+    private void refreshSplashPlateVisibility(String source) {
+        if (splashPlate == null) return;
+        boolean quickVisible = quickReviewRoot != null && quickReviewRoot.getVisibility() == View.VISIBLE;
+        StringBuilder sb = new StringBuilder();
+        if (splashComposeReason != null && splashComposeReason.length() > 0) sb.append(splashComposeReason);
+        if (quickVisible) { if (sb.length() > 0) sb.append(','); sb.append("quickReview"); }
+        boolean hide = sb.length() > 0;
+        String reason = hide ? sb.toString() : "none";
+        if (hide != splashPlateHidden) {
+            splashPlateHidden = hide;
+            long elapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
+            Log.i(TAG, "SPLASH_STATE state=plateAvoidance elapsedMs=" + elapsed + " hidden=" + hide + " reason=" + reason + " source=" + source + " durationMs=" + SPLASH_PLATE_FADE_MS);
+        }
+        if (splashWordSettled && splashWordFlyAnim == null) {
+            animateSplashPlateAlpha(hide ? 0f : SPLASH_PLATE_ALPHA, source + ":" + reason);
+        }
+    }
+
+    private void animateSplashPlateAlpha(float target, String reason) {
+        if (splashPlate == null) return;
+        if (splashPlateFadeAnim != null && Math.abs(splashPlateTargetAlpha - target) < 0.001f) return;
+        if (splashPlateFadeAnim != null) {
+            try { splashPlateFadeAnim.removeAllUpdateListeners(); splashPlateFadeAnim.removeAllListeners(); splashPlateFadeAnim.cancel(); } catch (Throwable ignored) {}
+            splashPlateFadeAnim = null;
+        }
+        float current = splashPlate.getAlpha();
+        splashPlateTargetAlpha = target;
+        if (Math.abs(current - target) < 0.001f) { splashPlate.setAlpha(target); return; }
+        Log.i(TAG, "SPLASH_STATE state=plateFadeStart elapsedMs=" + (SystemClock.elapsedRealtime() - splashCreateElapsed)
+                + String.format(Locale.US, " fromAlpha=%.3f targetAlpha=%.3f durationMs=%d reason=%s", current, target, SPLASH_PLATE_FADE_MS, reason));
+        final ValueAnimator a = ValueAnimator.ofFloat(current, target);
+        a.setDuration(splashFrameworkDuration(SPLASH_PLATE_FADE_MS));
+        a.setInterpolator(new DecelerateInterpolator(1.4f));
+        a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator animation) {
+                if (splashPlateFadeAnim == animation && splashPlate != null) splashPlate.setAlpha((Float) animation.getAnimatedValue());
+            }
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) { if (splashPlateFadeAnim == a) splashPlateFadeAnim = null; }
+        });
+        splashPlateFadeAnim = a;
+        a.start();
+    }
+
+    private void cleanupSplashForLifecycle(String why) {
+        splashHandler.removeCallbacks(splashGatePoll);
+        splashHandler.removeCallbacks(splashOverlayPoll);
+        if (splashStartWordRunnable != null) { splashHandler.removeCallbacks(splashStartWordRunnable); splashStartWordRunnable = null; }
+        if (splashIntroAnim != null) { try { splashIntroAnim.cancel(); } catch (Throwable ignored) {} splashIntroAnim = null; }
+        if (splashBgFadeAnim != null) { try { splashBgFadeAnim.removeAllUpdateListeners(); splashBgFadeAnim.removeAllListeners(); splashBgFadeAnim.cancel(); } catch (Throwable ignored) {} splashBgFadeAnim = null; }
+        if (splashIconExitAnim != null) { try { splashIconExitAnim.removeAllUpdateListeners(); splashIconExitAnim.removeAllListeners(); splashIconExitAnim.cancel(); } catch (Throwable ignored) {} splashIconExitAnim = null; }
+        if (splashWordFlyAnim != null) { try { splashWordFlyAnim.removeAllUpdateListeners(); splashWordFlyAnim.removeAllListeners(); splashWordFlyAnim.cancel(); } catch (Throwable ignored) {} splashWordFlyAnim = null; }
+        if (splashPlateFadeAnim != null) { try { splashPlateFadeAnim.removeAllUpdateListeners(); splashPlateFadeAnim.removeAllListeners(); splashPlateFadeAnim.cancel(); } catch (Throwable ignored) {} splashPlateFadeAnim = null; }
+        boolean wasActive = splashActive;
+        boolean writing = splashWordmark != null && splashWordmark.isWriting();
+        float wp = splashWordmark != null ? splashWordmark.getProgress() : -1f;
+        String phase = splashWordLanded ? "landed" : splashWordFlyStarted ? "flying" : writing ? "writing" : (splashWordmark != null && !splashWordSettled) ? "pending" : "none";
+        if (splashWordmark != null) {
+            long cancelNow = SystemClock.elapsedRealtime();
+            if (splashRingCrossActive) { logSplashRingCross("exit", "lifecycle:" + why, cancelNow - splashCreateElapsed, splashWordFlyStartAtRealtime > 0L ? cancelNow - splashWordFlyStartAtRealtime : -1L); splashRingCrossActive = false; }
+            splashWordmark.cancelWriting();
+            splashWordmark.setFlightRingInvertAlpha(0f);
+            splashWordmark.endFlightLayer();
+            splashFlightLayerHeld = false;
+        }
+        if (splashBackdropLayer != null && !splashBgGone) finishSplashBgGone(why, true);
+        if (splashWordmark != null) { splashWordmark.setAlpha(0f); splashWordmark.setVisibility(View.GONE); }
+        if (wasActive || (splashWordmark != null && !splashWordSettled)) {
+            splashActive = false; splashBgActive = false; splashBgFading = false; splashWordSettled = true;
+            if (splashPlate != null) { float target = splashPlateHidden ? 0f : SPLASH_PLATE_ALPHA; splashPlate.setAlpha(target); splashPlateTargetAlpha = target; }
+            long elapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
+            Log.i(TAG, "SPLASH_STATE state=wordmarkCanceled elapsedMs=" + elapsed + " reason=" + why + " phase=" + phase
+                    + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs
+                    + String.format(Locale.US, " writeProgress=%.5f", wp) + " ringInvertAlpha=0.000 ringInvertCleared=true backdropGone=true flyingGone=true plateAlpha=" + (splashPlateHidden ? "0.000" : "0.440"));
+            Log.i(TAG, "SPLASH_STATE state=gone elapsedMs=" + elapsed + " reason=" + why + " lifecycleCleanup=true");
+        } else if (splashPlate != null) {
+            splashPlate.setAlpha(splashPlateHidden ? 0f : SPLASH_PLATE_ALPHA);
+        }
+    }
+
     private void maybeShowComposeSplash(boolean cold) {
         if (!cold || composeSplashShown) return;
         composeSplashShown = true;
-        try {
-            ViewGroup content = (ViewGroup) findViewById(android.R.id.content);
-            FrameLayout layer = new FrameLayout(this);
-            layer.setBackgroundColor(Color.BLACK);
-            layer.setClickable(true); layer.setFocusable(true);
-            ThymeSplashWordmarkView wm = new ThymeSplashWordmarkView(this);
-            wm.configureSpeedTier(splashSpeedTier);
-            wm.setClickable(false); wm.setFocusable(false);
-            layer.addView(wm, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER));
-            content.addView(layer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            composeSplashView = layer; composeSplashWordmark = wm;
-            Log.i(TAG, "COMPOSE_SPLASH show tier=" + splashSpeedTier + " totalMs=" + wm.getActiveWriteTotalMs());
-            wm.post(new Runnable() { public void run() {
-                wm.startWriting(wm.getActiveWriteTotalMs(), new ThymeSplashWordmarkView.WritingListener() {
-                    public void onWritingStart(long realtimeMs, long plannedDurationMs) { Log.i(TAG, "COMPOSE_SPLASH start tier=" + splashSpeedTier + " plannedMs=" + plannedDurationMs); }
-                    public void onWritingProgress(long realtimeMs, float progress) { }
-                    public void onWritingComplete(long realtimeMs, long writeMs) {
-                        Log.i(TAG, "COMPOSE_SPLASH complete writeMs=" + writeMs);
-                        View v = composeSplashView;
-                        if (v != null) v.animate().alpha(0f).setDuration(180L).withEndAction(new Runnable() { public void run() { try { ViewGroup c = (ViewGroup) findViewById(android.R.id.content); c.removeView(v); } catch (Throwable ignored) {} } }).start();
-                        composeSplashView = null; composeSplashWordmark = null;
-                    }
-                });
-            }});
-        } catch (Throwable t) { Log.w(TAG, "COMPOSE_SPLASH fail " + t); }
+        try { showColdSplash(SystemClock.elapsedRealtime()); } catch (Throwable t) { Log.w(TAG, "SPLASH_STATE show fail " + t); }
     }
 
     @Override protected void onResume() {
         super.onResume();
+        splashUiResumed = true;
         if (lifecycleRegistry.getCurrentState() != Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.RESUMED);
         startLevelSensorIfEnabled();
+        if (splashWordmarkLayer != null && composeFirstFrameReady) startSplashOverlayPoll();
         getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, 800L);
     }
 
@@ -215,12 +1083,16 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     }
 
     @Override protected void onPause() {
+        splashUiResumed = false;
+        cleanupSplashForLifecycle("onPause");
         stopLevelSensor();
         super.onPause();
         if (lifecycleRegistry.getCurrentState() == Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.STARTED);
     }
 
     @Override protected void onDestroy() {
+        splashUiResumed = false;
+        cleanupSplashForLifecycle("onDestroy");
         if (mcpBridgeServer != null) { try { mcpBridgeServer.shutdown(); } catch (Throwable ignored) {} mcpBridgeServer = null; }
         super.onDestroy();
         lifecycleRegistry.setCurrentState(Lifecycle.State.DESTROYED);
@@ -293,11 +1165,14 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         View decorView = getWindow().getDecorView();
         ViewTreeLifecycleOwner.set(decorView, this);
         ViewTreeSavedStateRegistryOwner.set(decorView, this);
+        ViewTreeOnBackPressedDispatcherOwner.set(decorView, this);
         ViewTreeLifecycleOwner.set(content, this);
         ViewTreeSavedStateRegistryOwner.set(content, this);
+        ViewTreeOnBackPressedDispatcherOwner.set(content, this);
         ViewGroup legacyRoot = (ViewGroup) content.getChildAt(0);
         ViewTreeLifecycleOwner.set(legacyRoot, this);
         ViewTreeSavedStateRegistryOwner.set(legacyRoot, this);
+        ViewTreeOnBackPressedDispatcherOwner.set(legacyRoot, this);
         try { previewView = (View) getVal("previewView"); } catch (Throwable t) { previewView = null; }
         for (int i = legacyRoot.getChildCount() - 1; i >= 0; i--) {
             View child = legacyRoot.getChildAt(i);
@@ -313,6 +1188,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         composeView.setBackgroundColor(Color.TRANSPARENT);
         ViewTreeLifecycleOwner.set(composeView, this);
         ViewTreeSavedStateRegistryOwner.set(composeView, this);
+        ViewTreeOnBackPressedDispatcherOwner.set(composeView, this);
         CameraShellHostKt.setCameraShell(composeView, this);
         legacyRoot.addView(composeView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
@@ -695,6 +1571,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             }
             o.put("keepState", p.getBoolean("keep_camera_state", true));
             o.put("splashSpeedTier", splashSpeedTier);
+            o.put("splashActive", splashActive);
+            o.put("splashComposeFirstFrame", composeFirstFrameReady);
+            o.put("splashPlateAlpha", splashPlate == null ? 0.0 : (double) splashPlate.getAlpha());
             try { o.put("hapticGear", getInt("hapticGear")); } catch (Throwable ignored) { o.put("hapticGear", 1); }
             try { o.put("rawStatsSeq", getInt("rawStatsSeq")); } catch (Throwable ignored) { o.put("rawStatsSeq", 0); }
             o.put("exifArtistEnabled", p.getBoolean("exif_artist_enabled", false));
@@ -722,4 +1601,3 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         return o;
     }
 }
-

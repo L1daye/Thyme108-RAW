@@ -1,5 +1,6 @@
 package app.thyme108.compose.ui.camera
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -13,10 +14,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +40,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
 import kotlin.math.roundToInt
@@ -82,6 +91,11 @@ fun BottomControls(
 ) {
     val rot = rememberShortestRotation(state.rotation)
     val u = unit.value
+    // Phase 4.5: real ShutterButton outer-ring window RectF + safeBottom feed the splash flight
+    // anchor. Measured from the actual composed ShutterButton box, never hard-coded.
+    val rootHeight = LocalView.current.rootView.height
+    val navBottom = WindowInsets.navigationBars.getBottom(LocalDensity.current)
+    val safeBottom = (rootHeight - navBottom).toFloat()
 
     Box(Modifier.fillMaxSize()) {
         // ── 5-slot parameter rack: top 0, 430 x 79 design ──
@@ -98,17 +112,11 @@ fun BottomControls(
 
         // ── action row: exact v0.9.36 geometry (left/top in the 430-wide design frame) ──
         AmButton(state, activity, unit, rot)
-        ShutterButton(activity, unit, rot)
+        ShutterButton(activity, unit, rot) { r -> activity.setSplashShutterRingGeometry(r.left, r.top, r.right, r.bottom, safeBottom) }
         ThumbnailButton(activity, thumbnail, unit, rot)
 
-        // Soft serif wordmark at the bottom centre, as in the reference screen.
-        Text(
-            "Thyme",
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .62f),
-            fontSize = (14f * u).sp,
-            fontFamily = FontFamily.Serif,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = (2f * u).dp),
-        )
+        // Phase 4.5: the old static Text("Thyme") duplicate was removed — the only bottom
+        // wordmark is the splashPlate (serif italic, 10.5sp + 5px, tracking .14, alpha .44).
     }
 }
 
@@ -124,18 +132,21 @@ private fun RowScope.ParamSlot(
 ) {
     val u = unit.value
     val shape = RoundedCornerShape((22f * u).dp)
-    val valueColor = if (manual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    val labelColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val valueColor by animateColorAsState(if (manual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paramSlotValue")
+    val labelColor by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paramSlotLabel")
+    val bg by animateColorAsState(if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paramSlotBg")
+    val borderColor by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .34f) else Color.Transparent, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "paramSlotBorder")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val press by animateFloatAsState(if (pressed) .94f else 1f, ThymeSlowSpatialSpring, label = "paramSlotPress")
     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-        var m = Modifier
+        val m = Modifier
             .size((76f * u).dp, (62f * u).dp)
-            .graphicsLayer { rotationZ = rot }
+            .graphicsLayer { rotationZ = rot; scaleX = press; scaleY = press }
             .clip(shape)
-            .clickable(onClick = onClick)
-        if (selected) {
-            m = m.background(MaterialTheme.colorScheme.surfaceContainerHigh, shape)
-                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .34f), shape)
-        }
+            .background(bg, shape)
+            .border(1.dp, borderColor, shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
         Column(
             m,
             verticalArrangement = Arrangement.Center,
@@ -194,7 +205,7 @@ private fun AmButton(state: CameraState, activity: ComposeCameraActivity, unit: 
 }
 
 @Composable
-private fun ShutterButton(activity: ComposeCameraActivity, unit: Dp, rot: Float) {
+private fun ShutterButton(activity: ComposeCameraActivity, unit: Dp, rot: Float, onShutterBounds: (androidx.compose.ui.geometry.Rect) -> Unit) {
     val u = unit.value
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -205,6 +216,7 @@ private fun ShutterButton(activity: ComposeCameraActivity, unit: Dp, rot: Float)
         Modifier
             .offset(x = (162f * u).dp, y = (163.667f * u).dp)
             .size((106f * u).dp)
+            .onGloballyPositioned { coords -> onShutterBounds(coords.boundsInWindow()) }
             .graphicsLayer { rotationZ = rot },
         contentAlignment = Alignment.Center,
     ) {

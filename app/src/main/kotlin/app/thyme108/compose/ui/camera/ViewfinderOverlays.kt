@@ -2,6 +2,12 @@ package app.thyme108.compose.ui.camera
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,9 +47,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
+import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
+import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
 
 private val VfWhite = Color(0xFFF5F5F7)
@@ -72,10 +82,28 @@ fun ViewfinderOverlays(
         // afState==1/2 condition left the four corner brackets glued to the centre for ever.
         if (state.afPending) FocusReticle(unit)
         if (state.aebArmed) AebMarker(state.aebStepEv)
-        if (!hideRawStackMarker) RawStackMarker(state, unit)
-        if (state.aebActive) AebHud(state, unit, onCancelAeb)
-        if (state.countdownRunning) CountdownOverlay(state.countdownRemaining, unit, onCancelCountdown)
-        if (state.tripodWaitingStable) TripodWait(state.tripodWaitElapsedMs, state.tripodWaitTimeoutMs, unit, onCancelTripod)
+        val rawStackVisible = !hideRawStackMarker && !state.rawComputeActive &&
+            (state.rawComputeMode.startsWith("stack") || state.rawComputeMode.startsWith("hdr"))
+        AnimatedVisibility(
+            visible = rawStackVisible,
+            enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + scaleIn(animationSpec = ThymeSlowSpatialSpring, initialScale = .88f),
+            exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + scaleOut(animationSpec = ThymeSlowSpatialSpring, targetScale = .88f),
+        ) { RawStackMarker(state, unit) }
+        AnimatedVisibility(
+            visible = state.aebActive,
+            enter = slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+        ) { AebHud(state, unit, onCancelAeb) }
+        AnimatedVisibility(
+            visible = state.countdownRunning,
+            enter = scaleIn(animationSpec = ThymeSlowSpatialSpring, initialScale = .82f) + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = scaleOut(animationSpec = ThymeSlowSpatialSpring, targetScale = .82f) + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+        ) { CountdownOverlay(state.countdownRemaining, unit, onCancelCountdown) }
+        AnimatedVisibility(
+            visible = state.tripodWaitingStable,
+            enter = slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeIn(animationSpec = ThymeSlowEffectsSpring),
+            exit = slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it } + fadeOut(animationSpec = ThymeSlowEffectsSpring),
+        ) { TripodWait(state.tripodWaitElapsedMs, state.tripodWaitTimeoutMs, unit, onCancelTripod) }
         CaptureStatus(state, unit)
         // PreviewHint is shown by CameraMainScreen in its own local hint slot.
     }
@@ -201,7 +229,6 @@ private fun BoxScope.AebMarker(stepEv: Int) {
 @Composable
 fun RawStackMarker(state: CameraState, unit: Dp) {
     val rc = state.rawComputeMode
-    if (!(rc.startsWith("stack") || rc.startsWith("hdr")) || state.rawComputeActive) return
     val rot = rememberShortestRotation(state.rotation)
     val u = unit.value
     val deg = ((state.rotation % 360) + 360) % 360
@@ -307,16 +334,27 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
 
 @Composable
 fun PreviewHint(text: String, visible: Boolean, modifier: Modifier = Modifier) {
-    AnimatedVisibility(visible = visible && text.isNotEmpty(), modifier = modifier) {
+    AnimatedVisibility(
+        visible = visible && text.isNotEmpty(),
+        modifier = modifier,
+        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it / 3 },
+        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { it / 3 },
+    ) {
         Text(text, color = VfWhite, fontSize = 12.sp, modifier = Modifier.background(Color(0xCC16161A), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
     }
 }
 
 @Composable
 fun BoxScope.RawStatsToast(rawStatsJson: String?, visible: Boolean) {
-    if (!visible || rawStatsJson.isNullOrBlank()) return
-    Box(Modifier.align(Alignment.TopStart).padding(top = 150.dp, start = 8.dp).background(Color(0xCC101014), RoundedCornerShape(10.dp)).padding(8.dp)) {
-        Text("真 RAW · 10-bit Bayer · 轻点收起", color = VfWhite, fontSize = 10.sp)
+    AnimatedVisibility(
+        visible = visible && !rawStatsJson.isNullOrBlank(),
+        modifier = Modifier.align(Alignment.TopStart),
+        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it / 2 },
+        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.slowSpatialSpring<IntOffset>()) { -it / 2 },
+    ) {
+        Box(Modifier.padding(top = 150.dp, start = 8.dp).background(Color(0xCC101014), RoundedCornerShape(10.dp)).padding(8.dp)) {
+            Text("真 RAW · 10-bit Bayer · 轻点收起", color = VfWhite, fontSize = 10.sp)
+        }
     }
 }
 
