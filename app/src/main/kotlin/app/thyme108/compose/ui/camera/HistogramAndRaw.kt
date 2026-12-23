@@ -51,22 +51,33 @@ import org.json.JSONObject
 data class UiPlacement(val x: Float, val y: Float, val angle: Float)
 
 /**
- * v0.9.36 styles.css mapping for the preview top-right stack (styles.css 1324-1370):
- *  0/180: original top-right seat (top 6, right 5 -> x 317)
- *  90/270: rotate + translate 24/18.5 (hist) / -31/-34.7 (raw badge) to the user-view top-right
- *          safe seat; 90 uses -90deg, 270 uses +90deg (the later rule wins for orient-90).
+ * v0.5.3: WAVEFORM + RAW: DNG stack re-seated for the four-way READING view (same physical-pose
+ * naming as CameraUiUtil.captureStatusCentre; `rotation` is the snapshot deviceRotation):
+ *  0   (portrait)            -> framebuffer top-right  = reading-view top-right
+ *  90  (user "270° 顺时针")  -> framebuffer top-left   = reading-view top-right
+ *  180 (inverted portrait)   -> framebuffer top-right  = reading-view bottom-left
+ *  270 (user "90° 逆时针")   -> framebuffer bottom-right = reading-view top-right
+ * In every pose the reading view shows WAVEFORM above RAW: DNG, upright (v0.9.36 only rotated
+ * the glyphs in place, so the 90° pose landed bottom-right with the stack order inverted).
+ * Layout box top-lefts are in the 430 x 573.333 viewfinder; rotationZ is around the box centre,
+ * so the returned offsets already account for the width/height swap (108x65 -> 65x108 etc.).
+ * The stack keeps 5u side inset / 6u top inset in the reading view and stays clear of
+ * CaptureStatus, RawStatsToast, the level dial and the WAVEFORM-free corners.
+ * 180° keeps the legacy bottom-left seat because the top-right corner (framebuffer bottom-left)
+ * is occupied by the bottom-centred CaptureStatus capsule; only its internal order is fixed
+ * (badge moved above histogram in the framebuffer so the reading view reads WAVEFORM first).
  */
 fun histogramCardPlacement(rotation: Int): UiPlacement = when (((rotation % 360) + 360) % 360) {
-    90 -> UiPlacement(341f, 24.5f, -90f)
-    180 -> UiPlacement(317f, 6f, 180f)
-    270 -> UiPlacement(341f, 24.5f, 90f)
+    90 -> UiPlacement(-15.5f, 26.5f, -90f)   // framebuffer top-left -> reading-view top-right
+    180 -> UiPlacement(317f, 41f, 180f)      // framebuffer top-right, below badge -> reading bottom-left
+    270 -> UiPlacement(337.5f, 481.833f, 90f) // framebuffer bottom-right -> reading-view top-right
     else -> UiPlacement(317f, 6f, 0f)
 }
 
 fun rawBadgePlacement(rotation: Int): UiPlacement = when (((rotation % 360) + 360) % 360) {
-    90 -> UiPlacement(286f, 41.3f, -90f)
-    180 -> UiPlacement(317f, 76f, 180f)
-    270 -> UiPlacement(286f, 41.3f, 90f)
+    90 -> UiPlacement(37f, 44f, -90f)        // framebuffer top-left, right of histogram card
+    180 -> UiPlacement(317f, 6f, 180f)       // framebuffer top-right, above histogram card
+    270 -> UiPlacement(285f, 499.333f, 90f)  // framebuffer bottom-right, left of histogram card
     else -> UiPlacement(317f, 76f, 0f)
 }
 

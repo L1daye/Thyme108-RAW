@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -374,10 +375,11 @@ private fun BoxScope.TripodWait(elapsedMs: Int, timeoutMs: Int, unit: Dp, onCanc
 }
 
 /**
- * Bottom-centre capture status: Material 3 1.5.0 Expressive LoadingIndicator (the current
- * AAR really exposes LoadingIndicator/LoadingIndicatorKt), one live status line and the
- * official LinearWavyProgressIndicator determined from the actual capture stage.
- * Four-way anchored exactly like v0.9.30; the whole block follows the same uiAngle.
+ * Capture status: Material 3 1.5.0 Expressive LoadingIndicator, one live status line and
+ * the official LinearWavyProgressIndicator determined from the actual capture stage.
+ * v0.5.3 seats the measured capsule at the reading-view top-centre of each pose (0 bottom-
+ * centre, 90 framebuffer left edge, 180 bottom-centre, 270 framebuffer right edge) and the
+ * whole block follows rememberShortestRotation(state.rotation).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -411,22 +413,25 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
     val u = unit.value
     val rot = rememberShortestRotation(state.rotation)
     val shape = RoundedCornerShape((16f * u).dp)
-    // v0.5.3: seat is derived from the measured capsule size so the capsule can sit centred
-    // on the reading-view top edge in all four orientations (see captureStatusCentre).
-    // Captured only after first composition; until then the capsule keeps the old centre
-    // offsets (invisible while hidden), so there is no visible jump.
+    // v0.5.3: seat is derived from the measured capsule size so the capsule sits centred on
+    // the required reading-view edge in all four poses (see captureStatusCentre). Measured
+    // once on first composition and remembered; until then the capsule stays at the parent
+    // centre while its enter fade/slide is still starting, so there is no visible jump.
+    val density = LocalDensity.current.density
     var measuredW by remember { mutableIntStateOf(0) }
     var measuredH by remember { mutableIntStateOf(0) }
     val statusCentre = if (measuredW > 0 && measuredH > 0) {
-        // Both operands are Compose px, so the design-space unit cancels out.
-        val wDesign = measuredW.toFloat() / u
-        val hDesign = measuredH.toFloat() / u
+        // onSizeChanged reports px; 1 design unit = u dp = u * density px.
+        val pxPerDesign = u * density
+        val wDesign = measuredW.toFloat() / pxPerDesign
+        val hDesign = measuredH.toFloat() / pxPerDesign
         captureStatusCentre(state.rotation, wDesign, hDesign)
     } else {
         null
     }
-    val statusOffsetX = statusCentre?.x ?: 0f
-    val statusOffsetY = statusCentre?.y ?: -145.333f
+    // The parent aligns the capsule at its CENTRE, so offset = target centre - parent centre.
+    val statusOffsetX = (statusCentre?.x ?: (CAMERA_DESIGN_W / 2f)) - CAMERA_DESIGN_W / 2f
+    val statusOffsetY = (statusCentre?.y ?: (CAMERA_VIEWFINDER_H / 2f)) - CAMERA_VIEWFINDER_H / 2f
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = visible && !stackDuplicate,
@@ -540,12 +545,15 @@ private fun fmtRawPct(v: Double): String {
 
 /**
  * v0.5.3: the true-RAW card is seated from its measured box size with [rawStatsTopLeft].
- * Reading-view corners: 0 top-left (6u inset, symmetric with the WAVEFORM stack), 90
- * bottom-left (flash-icon side), 180 bottom-right (flash-icon side), 270 bottom-left
- * (EV-parameter side). Compose rotates around the box centre, so the caller uses the
- * visual (rotated) bounding box: the seat table returns the layout top-left such that the
- * rotated visual box is inset 6u from the requested reading-view corner. The 90/180/270
- * poses are counter-rotated with rememberShortestRotation and never clip.
+ * Reading-view corners (snapshot rotation -> framebuffer corner -> user pose):
+ *   0   -> top-left      = reading-view top-left, 6u inset, symmetric with WAVEFORM
+ *   90  -> bottom-right  = reading-view bottom-left (EV-parameter side, user "270° 顺时针")
+ *   180 -> top-left      = reading-view bottom-right (flash-icon side, away from WAVEFORM)
+ *   270 -> top-left      = reading-view bottom-left (flash-icon side, user "90° 逆时针")
+ * Compose rotates around the box centre, so the caller passes the post-rotation visual
+ * width/height and receives the layout top-left such that the rotated visual box is inset
+ * 6u from the requested framebuffer corner. The 90/180/270 poses are rotated with
+ * rememberShortestRotation and never clip.
  */
 
 /** 176x42 histogram canvas: gray sqrt-scaled Luma bars plus red/green/blue channel curves. */
@@ -595,9 +603,10 @@ private fun RawStatsChart(data: RawStatsData, unit: Dp) {
 /**
  * Post-capture true-RAW statistics card.  Values come only from the real native JSON
  * (64-bin R/G/B/Luma); the card is sequence-bound: a click or its 6.5 s lifetime closes
- * only the current rawStatsSeq, and the next new capture re-arms it.  v0.5.2 moves the whole
- * card to the user-view bottom-left corner with four-way counter-rotation; compact vertical
- * metrics keep it clear of the bottom parameter bar and the electronic-level readout.
+ * only the current rawStatsSeq, and the next new capture re-arms it.  v0.5.3 seats the card
+ * in the reading-view corner required for each pose (see rawStatsTopLeft): framebuffer
+ * top-left for 0/180/270 and framebuffer bottom-right for 90, always 6u from the edges and
+ * clear of WAVEFORM / RAW: DNG and the electronic-level readout.
  */
 @Composable
 fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: Int) {
@@ -617,12 +626,15 @@ fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: 
     // un-rotated box swapped in width/height. Measure the box once and compute the layout
     // top-left from the visual corner seat (rawStatsTopLeft) so all four poses hug their
     // reading-view corner with a 6u inset and never clip or overlap WAVEFORM / level.
+    val density = LocalDensity.current.density
     var measuredW by remember { mutableIntStateOf(0) }
     var measuredH by remember { mutableIntStateOf(0) }
     val rotated90 = normalizedRotation(rotation) == 90 || normalizedRotation(rotation) == 270
     val seat = if (measuredW > 0 && measuredH > 0) {
-        val wDesign = measuredW.toFloat() / u
-        val hDesign = measuredH.toFloat() / u
+        // onSizeChanged reports px; 1 design unit = u dp = u * density px.
+        val pxPerDesign = u * density
+        val wDesign = measuredW.toFloat() / pxPerDesign
+        val hDesign = measuredH.toFloat() / pxPerDesign
         val visualW = if (rotated90) hDesign else wDesign
         val visualH = if (rotated90) wDesign else hDesign
         rawStatsTopLeft(rotation, visualW, visualH)

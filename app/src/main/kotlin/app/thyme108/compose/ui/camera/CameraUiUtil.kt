@@ -116,91 +116,75 @@ fun capturePhaseOf(state: CameraState): String {
     }
 }
 
-/** Normalised 0/90/180/270 reading-view orientation used by overlay seat tables. */
+/** Normalised snapshot rotation 0/90/180/270 used by the overlay seat tables. */
 internal fun normalizedRotation(rotation: Int): Int = ((rotation % 360) + 360) % 360
 
 /**
- * v0.5.3 four-way seat mapping for viewfinder overlays (design px, origin = viewfinder top-left,
- * portrait 430 x 573.333). rotation is the engine overlay rotation: 0 portrait, 90 CCW
- * landscape (reading-view top is the viewfinder RIGHT edge), 180 inverted portrait
- * (reading-view top is the viewfinder BOTTOM edge), 270 CW landscape (reading-view top is
- * the viewfinder LEFT edge). The user always reads the UI as upright after rotationZ:
- *  0   : top bar = viewfinder top,      parameter rack = viewfinder bottom
- *  90  : top bar = viewfinder left,     parameter rack = viewfinder right
- *  180 : top bar = viewfinder bottom,   parameter rack = viewfinder top
- *  270 : top bar = viewfinder right,    parameter rack = viewfinder left
- * CaptureStatus is a reading-view TOP-centred capsule: 0 bottom-centre (10u above the
- * parameter rack), 90 right edge, 180 bottom edge, 270 left edge.
- * RawStatsToast is a reading-view corner card: 0 top-left (6u), 90 bottom-left, 180
- * bottom-right, 270 bottom-left.
- */
-internal enum class OverlayCorner { TOP_START, TOP_END, BOTTOM_START, BOTTOM_END }
-
-/**
- * RawStatsToast reading-view corner per rotation. TOP/BOTTOM are in the un-rotated
- * (framebuffer) design box, i.e. they are the visible screen corners that the reading view
- * calls top/bottom for that orientation. START/END follow the reading-view left/right
- * after rotationZ, so the seat is the visually correct corner in all four poses.
- */
-internal fun rawStatsCorner(rotation: Int): OverlayCorner = when (normalizedRotation(rotation)) {
-    90 -> OverlayCorner.BOTTOM_START
-    180 -> OverlayCorner.BOTTOM_END
-    270 -> OverlayCorner.BOTTOM_START
-    else -> OverlayCorner.TOP_START
-}
-
-/**
- * v0.5.3 four-way seat geometry for the two viewfinder overlays, expressed in the 430 x
- * 573.333 portrait design viewfinder (origin top-left, u = viewportWidth / 430).
+ * v0.5.3 four-way seat geometry for CaptureStatus and RawStatsToast.
  *
- * Reading view after the engine overlay rotation + rememberShortestRotation(rotation):
- *   0   : upright portrait. Top bar at viewfinder TOP, parameter rack at viewfinder BOTTOM.
- *   90  : CCW landscape. Reading-view TOP edge is the viewfinder RIGHT edge (top bar sits
- *         at the left of the reading view); parameter rack is the viewfinder RIGHT edge.
- *   180 : inverted portrait. Reading-view TOP edge is the viewfinder BOTTOM edge; the
- *         parameter rack is at the viewfinder TOP.
- *   270 : CW landscape. Reading-view TOP edge is the viewfinder LEFT edge; parameter rack
- *         is the viewfinder LEFT edge.
- * Both seats are computed from the measured box size so they hold for any font scale.
+ * All numbers are design px inside the portrait 430 x 573.333 viewfinder
+ * (origin = viewfinder top-left, u = viewportWidth / 430, 1u = 2.5116 px on the 1080-wide device).
  *
- * CaptureStatus = reading-view TOP-centred capsule, 10u in from that top edge:
- *   0   -> viewfinder bottom-centre (just above WB..EV rack, clear of level R/P readout)
- *   90  -> viewfinder right-edge centre
- *   180 -> viewfinder bottom-edge centre (below the rack)
- *   270 -> viewfinder left-edge centre
+ * `rotation` is CameraState.rotation, i.e. the snapshot's deviceRotation. The Compose layout stays
+ * in the portrait framebuffer; every control only applies rotationZ = rememberShortestRotation(rotation)
+ * around its own centre. The UI reads upright to the user in these PHYSICAL poses:
  *
- * RawStatsToast = reading-view corner card, 6u inset from both edges:
- *   0   -> reading-view top-left      = viewfinder top-left
- *   90  -> reading-view bottom-left   = viewfinder bottom-right (flash-icon side)
- *   180 -> reading-view bottom-right  = viewfinder top-left (away from WAVEFORM)
- *   270 -> reading-view bottom-left   = viewfinder bottom-left (EV side)
- * For the corner card the returned top-left is the layout box origin BEFORE Compose
- * rotates it about its centre; callers pass the post-rotation visual width/height.
+ *   snapshot 0   : normal portrait. Top bar at framebuffer TOP, parameter rack at framebuffer BOTTOM.
+ *                  Reading view == framebuffer. Reading-view TOP = framebuffer TOP.
+ *   snapshot 90  : user turned the phone CLOCKWISE (top edge to the right) - the user's "270° 顺时针
+ *                  横拍" pose (parameter rack on the left, top bar on the right in the reading view).
+ *                  The framebuffer must be rotated CW to read it: reading-view TOP = framebuffer LEFT
+ *                  edge, reading-view LEFT = framebuffer BOTTOM edge, reading-view BOTTOM = framebuffer
+ *                  RIGHT edge, reading-view RIGHT = framebuffer TOP edge.
+ *   snapshot 180 : inverted portrait (parameter rack above, top bar below in the reading view).
+ *                  Reading-view TOP = framebuffer BOTTOM edge; reading-view LEFT = framebuffer RIGHT.
+ *   snapshot 270 : user turned the phone COUNTER-CLOCKWISE (top edge to the left) - the user's
+ *                  "90° 逆时针横拍" pose (top bar on the left, parameter rack on the right in the
+ *                  reading view). The framebuffer must be rotated CCW to read it: reading-view TOP =
+ *                  framebuffer RIGHT edge, reading-view LEFT = framebuffer TOP edge, reading-view
+ *                  BOTTOM = framebuffer LEFT edge, reading-view RIGHT = framebuffer BOTTOM edge.
+ *
+ * CaptureStatus (reading-view TOP-centred capsule, 10u inside that edge, measured size w x h):
+ *   snapshot 0   -> framebuffer bottom-centre (above the WB..EV rack, clear of the R/P readout)
+ *   snapshot 90  -> framebuffer LEFT-edge centre   (user "270° 顺时针": reading-view top-centre)
+ *   snapshot 180 -> framebuffer bottom-centre      (below the rack in the reading view)
+ *   snapshot 270 -> framebuffer RIGHT-edge centre  (user "90° 逆时针": reading-view top-centre)
+ * For 90/270 the capsule is rotated +/-90 so its visual width is the layout HEIGHT (sizeH).
+ * Returns the capsule CENTRE; the caller places it with align(Center) + offset(centre - parent centre).
+ *
+ * RawStatsToast (reading-view corner card, 6u inset from both edges, measured layout w x h):
+ *   snapshot 0   -> framebuffer TOP-LEFT      = reading-view top-left (symmetric with WAVEFORM)
+ *   snapshot 90  -> framebuffer BOTTOM-RIGHT  = reading-view bottom-left (EV-parameter side)
+ *   snapshot 180 -> framebuffer TOP-LEFT      = reading-view bottom-right (flash-icon side)
+ *   snapshot 270 -> framebuffer TOP-LEFT      = reading-view bottom-left (flash-icon side)
+ * Returns the layout top-left BEFORE the centre-pivot rotation; pass the post-rotation visual w/h.
  */
 internal fun captureStatusCentre(rotation: Int, sizeW: Float, sizeH: Float): Offset = when (normalizedRotation(rotation)) {
-    90 -> Offset(CAMERA_DESIGN_W - sizeW / 2f - 10f, CAMERA_VIEWFINDER_H / 2f)
+    90 -> Offset(10f + sizeH / 2f, CAMERA_VIEWFINDER_H / 2f)
     180 -> Offset(CAMERA_DESIGN_W / 2f, CAMERA_VIEWFINDER_H - sizeH / 2f - 10f)
-    270 -> Offset(sizeW / 2f + 10f, CAMERA_VIEWFINDER_H / 2f)
+    270 -> Offset(CAMERA_DESIGN_W - sizeH / 2f - 10f, CAMERA_VIEWFINDER_H / 2f)
     else -> Offset(CAMERA_DESIGN_W / 2f, CAMERA_VIEWFINDER_H - sizeH / 2f - 10f)
 }
 
 internal fun rawStatsTopLeft(rotation: Int, visualW: Float, visualH: Float, inset: Float = 6f): Offset {
     val vfW = CAMERA_DESIGN_W
     val vfH = CAMERA_VIEWFINDER_H
-    // Visual corner in un-rotated viewfinder coordinates, then undo the centre-pivot
-    // rotation to obtain the layout box top-left Compose needs.
-    val visualLeft: Float; val visualTop: Float
-    when (normalizedRotation(rotation)) {
-        90 -> { visualLeft = vfW - visualW - inset; visualTop = vfH - visualH - inset }
-        180 -> { visualLeft = inset; visualTop = inset }
-        270 -> { visualLeft = inset; visualTop = vfH - visualH - inset }
-        else -> { visualLeft = inset; visualTop = inset }
+    val rot = normalizedRotation(rotation)
+    // Target VISUAL corner in framebuffer coordinates.
+    val visualLeft: Float
+    val visualTop: Float
+    when (rot) {
+        90 -> { visualLeft = vfW - visualW - inset; visualTop = vfH - visualH - inset } // bottom-right
+        180 -> { visualLeft = inset; visualTop = inset }                                 // top-left
+        270 -> { visualLeft = inset; visualTop = inset }                                 // top-left
+        else -> { visualLeft = inset; visualTop = inset }                                // top-left
     }
     val visualCx = visualLeft + visualW / 2f
     val visualCy = visualTop + visualH / 2f
-    // The rotated box has swapped dimensions, so its centre is unchanged; the layout box
-    // top-left is centre - layoutSize/2.
-    val layoutW = if (normalizedRotation(rotation) == 90 || normalizedRotation(rotation) == 270) visualH else visualW
-    val layoutH = if (normalizedRotation(rotation) == 90 || normalizedRotation(rotation) == 270) visualW else visualH
+    // Compose rotates the layout box around its centre, so the centre is unchanged by rotationZ.
+    // Undo the width/height swap to get the layout box top-left.
+    val swapped = rot == 90 || rot == 270
+    val layoutW = if (swapped) visualH else visualW
+    val layoutH = if (swapped) visualW else visualH
     return Offset(visualCx - layoutW / 2f, visualCy - layoutH / 2f)
 }
