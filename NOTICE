@@ -1,0 +1,20 @@
+Thyme108 Compose
+Copyright (c) 2026 Thyme108
+
+NOTICE — third-party attribution
+
+This project uses the following open-source software, all licensed under the
+Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0):
+
+- AndroidX libraries (Jetpack Compose: androidx.compose.ui, androidx.compose.foundation,
+  androidx.compose.material3; androidx.activity:activity-compose; androidx.core:core-ktx)
+  — Copyright (C) The Android Open Source Project.
+- Kotlin Standard Library, Kotlin Gradle Plugin and Compose Compiler Gradle Plugin
+  — Copyright (C) JetBrains s.r.o.
+- Gradle wrapper — Copyright (C) Gradle, Inc.
+
+These components are distributed in unmodified binary form as Gradle dependencies.
+No third-party source code is vendored in this repository.
+
+This NOTICE is provided for attribution. The project's own license is currently a
+TODO placeholder; see LICENSE.

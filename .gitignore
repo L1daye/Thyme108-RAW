@@ -1,0 +1,33 @@
+# --- local machine configuration: never commit ---
+local.properties
+
+# --- Gradle / Android build output ---
+.gradle/
+build/
+**/build/
+*.iml
+
+# --- IDE state ---
+.idea/
+
+# --- signing material: never commit ---
+*.jks
+*.keystore
+
+# --- APK / install artifacts ---
+*.apk
+*.idsig
+*.aab
+
+# --- native binaries: vendor .so is never redistributed ---
+*.so
+
+# --- capture / screenshot test data ---
+captures/
+
+# --- OS cruft ---
+.DS_Store
+Thumbs.db
+
+# --- Kotlin compiler scratch ---
+.kotlin/
