@@ -1,0 +1,193 @@
+package app.camprobe;
+
+import android.content.SharedPreferences;
+
+/** Shared, persistent camera-option contract used by MainActivity and SettingsActivity. */
+final class ThymeSettings {
+    private ThymeSettings() {}
+
+    static final String PREFS_NAME = "thyme108_prefs";
+    static final String PREF_RAW_MODE = "raw_mode";
+    static final String PREF_GRID_TYPE = "grid_type";
+    static final String PREF_METERING_MODE = "metering_mode";
+    static final String PREF_KEEP_STATE = "keep_camera_state";
+    static final String PREF_SKIP_JPEG_ON_DNG = "skip_jpeg_on_dng";
+    static final String PREF_PEAKING = "peaking_enabled";
+    /** v0.9.8: off (default) | mf | always. Replaces the legacy boolean for active behaviour. */
+    static final String PREF_FOCUS_PEAKING = "focus_peaking";
+    static final String PREF_ZEBRA = "zebra_enabled";
+    /** v0.9.8: preview 8-bit Y' saturation threshold, one of 90 / 95 / 98, default 95. */
+    static final String PREF_ZEBRA_THRESHOLD = "zebra_threshold";
+    static final String PREF_PEAKING_COLOR = "peaking_color";
+    static final String PREF_PEAKING_SENSITIVITY = "peaking_sensitivity";
+    static final String PREF_HIST_MODE = "hist_mode";
+    /** v0.9.12 batch 1: independent exposure-monitor controls; both default OFF. */
+    static final String PREF_FALSE_COLOR = "false_color_enabled";
+    static final String PREF_WAVEFORM_MODE = "waveform_mode";
+    static final String PREF_CROP_ASPECT = "crop_aspect";
+    /** v0.9.13 batch 2: conservative exposure/WB closed-loop controls. */
+    static final String PREF_MIN_SHUTTER = "min_shutter";
+    static final String PREF_ETTR_ENABLED = "ettr_enabled";
+    static final String PREF_HANDSHAKE_WARNING = "handshake_warning";
+    /** v0.9.26: tripod stability trigger; default false. */
+    static final String PREF_TRIPOD_STABILITY_TRIGGER = "tripod_stability_trigger";
+    static final String PREF_GRAY_FRAMES = "gray_frames";
+    static final String PREF_GRAY_ZONE_PCT = "gray_zone_pct";
+    /** v0.9.14 batch 3: preview-only Looks, opt-in DNG look metadata, and post-capture quick review. */
+    static final String PREF_PREVIEW_LOOK = "preview_look";
+    static final String PREF_DNG_LOOK_METADATA_ENABLED = "dng_look_metadata_enabled";
+    static final String PREF_AUTO_QUICK_REVIEW = "auto_quick_review";
+    /** v0.9.15 batch 4: conservative focus-bracket configuration. Armed/running state is never persisted. */
+    static final String PREF_FOCUS_BRACKET_SHOTS = "focus_bracket_shots";
+    static final String PREF_FOCUS_BRACKET_STEP = "focus_bracket_step";
+    static final String PREF_FOCUS_BRACKET_DIRECTION = "focus_bracket_direction";
+    /** v0.9.16 batch 5: opt-in LinearRaw compute modes and static stack frame count. */
+    static final String PREF_RAW_COMPUTE_MODE = "raw_compute_mode";
+    static final String PREF_RAW_STACK_FRAMES = "raw_stack_frames";
+    static final String PREF_CUBE_NAME = "preview_cube_name";
+    static final String PREF_CUBE_SIZE = "preview_cube_size";
+    static final String PREF_MF_LOUPE_ENABLED = "mf_loupe_enabled";
+    static final String PREF_LEVEL_ENABLED = "level_enabled";
+    /** v0.9.28: 水平仪双样式 optical（默认）| minimal；非法值回退 optical。 */
+    static final String PREF_LEVEL_STYLE = "level_style";
+    static final String LEVEL_STYLE_OPTICAL = "optical";
+    static final String LEVEL_STYLE_MINIMAL = "minimal";
+    /** v0.9.30: 俯拍双十字单独开关，默认 true；不进 ThymePresets 39 字段 schema。 */
+    static final String PREF_LEVEL_TOPDOWN_ENABLED = "level_topdown_enabled";
+    /** v0.9.31: 曝光/堆栈/HDR 窗口内临时把面板背光归零（Root）；默认 false；独立 prefs，不进 ThymePresets。 */
+    static final String PREF_BACKLIGHT_OFF_CAPTURE = "backlight_off_capture";
+    /** v0.9.32: 前台期间临时把 /sys/class/qcom-battery/restrict_chg 设为 1；默认 false；独立 prefs，不进 ThymePresets。 */
+    static final String PREF_LOW_TEMP_CHARGE_LIMIT = "low_temp_charge_limit";
+    static final String PREF_VOLUME_SHUTTER_ENABLED = "volume_shutter_enabled";
+    static final String PREF_LSC_ENABLED = "lsc_enabled";
+    static final String PREF_DNG_LOSSLESS_ENABLED = "dng_lossless_enabled";
+    static final String PREF_COUNTDOWN_SEC = "countdown_sec";
+    static final String PREF_GRID_LAST_ON = "grid_last_enabled";
+    static final String PREF_EV_INDEX = "state_ev_index";
+    static final String PREF_AM_VALID = "am_snapshot_valid";
+
+    static final int GRID_OFF = 0, GRID_THIRDS = 1, GRID_GOLDEN = 2;
+    static final String[] GRID_NAMES = {"关闭", "三分线", "黄金比例"};
+
+    static final int METER_AVERAGE = 0, METER_CENTER = 1, METER_SPOT = 2;
+    static final String[] METER_NAMES = {"平均测光", "中心重点测光", "点测光"};
+    static final String WAVEFORM_OFF = "off", WAVEFORM_ON = "on";
+    static final String CROP_43 = "4:3", CROP_32 = "3:2", CROP_169 = "16:9", CROP_6524 = "65:24", CROP_11 = "1:1";
+    static final String MIN_SHUTTER_OFF = "off";
+    static final String LOOK_OFF = "off", LOOK_BW_HC = "bw_hc", LOOK_FILM_WARM = "film_warm",
+            LOOK_FILM_COOL = "film_cool", LOOK_FADE_MATTE = "fade_matte", LOOK_CUSTOM = "custom";
+    static final String[] PREVIEW_LOOKS = {LOOK_OFF, LOOK_BW_HC, LOOK_FILM_WARM, LOOK_FILM_COOL, LOOK_FADE_MATTE, LOOK_CUSTOM};
+    static final String[] MIN_SHUTTER_LABELS = {"off", "1/30", "1/60", "1/125", "1/250", "1/500"};
+    static final long[] MIN_SHUTTER_NS = {0L, 33333333L, 16666667L, 8000000L, 4000000L, 2000000L};
+    static final int DEFAULT_FOCUS_BRACKET_SHOTS = 3;
+    static final double DEFAULT_FOCUS_BRACKET_STEP = 0.25;
+    static final String FOCUS_BRACKET_NEAR = "near_to_far", FOCUS_BRACKET_FAR = "far_to_near";
+    static final int[] FOCUS_BRACKET_SHOTS = {3, 5, 7};
+    static final double[] FOCUS_BRACKET_STEPS = {0.15, 0.25, 0.50, 1.00};
+    static final String[] FOCUS_BRACKET_DIRECTIONS = {FOCUS_BRACKET_NEAR, FOCUS_BRACKET_FAR};
+    static final String RAW_COMPUTE_OFF = "off";
+    static final int DEFAULT_RAW_STACK_FRAMES = 3;
+    static final int[] RAW_STACK_FRAME_OPTIONS = {3, 5};
+
+    // Snapshot keys written by MainActivity.saveCameraState().
+    static final String STATE_ISO_IDX = "state_iso_idx";
+    static final String STATE_SHUTTER_IDX = "state_shutter_idx";
+    static final String STATE_EV = "state_ev";
+    static final String STATE_WB_IDX = "state_wb_idx";
+    static final String STATE_WB_AUTO = "state_wb_auto";
+    static final String STATE_MANUAL_ISO = "state_manual_iso";
+    static final String STATE_MANUAL_SHUTTER_NS = "state_manual_shutter_ns";
+    static final String STATE_SHUTTER_NS = "state_shutter_ns";
+    static final String STATE_SHUTTER_THIRD_EV = "state_shutter_third_ev";
+    static final String STATE_F_IDX = "state_f_idx";
+    static final String STATE_F_DIOPTER = "state_f_diopter";
+    static final String STATE_F_AUTO = "state_f_auto";
+    static final String STATE_ISO_STEP50 = "state_iso_step50";
+
+    static int getGridType(SharedPreferences p) {
+        int v = p.getInt(PREF_GRID_TYPE, GRID_THIRDS);
+        return (v >= GRID_OFF && v <= GRID_GOLDEN) ? v : GRID_THIRDS;
+    }
+
+    static int getMeteringMode(SharedPreferences p) {
+        int v = p.getInt(PREF_METERING_MODE, METER_AVERAGE);
+        return (v >= METER_AVERAGE && v <= METER_SPOT) ? v : METER_AVERAGE;
+    }
+
+    static boolean keepState(SharedPreferences p) {
+        return p.getBoolean(PREF_KEEP_STATE, true);
+    }
+
+    /** Optional memory/storage saving; conservative default is OFF. */
+    static boolean skipJpegOnDng(SharedPreferences p) {
+        return p.getBoolean(PREF_SKIP_JPEG_ON_DNG, false);
+    }
+
+    static String normalizeWaveformMode(String value) {
+        return WAVEFORM_ON.equals(value) ? WAVEFORM_ON : WAVEFORM_OFF;
+    }
+
+    static String normalizeCropAspect(String value) {
+        if (CROP_32.equals(value) || CROP_169.equals(value) || CROP_6524.equals(value) || CROP_11.equals(value)) return value;
+        return CROP_43;
+    }
+
+    static String normalizeMinShutter(String value) {
+        for (String label : MIN_SHUTTER_LABELS) if (label.equals(value)) return value;
+        return MIN_SHUTTER_OFF;
+    }
+
+    static long minShutterNs(String value) {
+        String normalized = normalizeMinShutter(value);
+        for (int i = 0; i < MIN_SHUTTER_LABELS.length; i++) if (MIN_SHUTTER_LABELS[i].equals(normalized)) return MIN_SHUTTER_NS[i];
+        return 0L;
+    }
+
+    static int normalizeGrayFrames(int value) { return (value == 1 || value == 3 || value == 5) ? value : 5; }
+    static int normalizeGrayZonePct(int value) { return value == 8 ? 8 : 16; }
+
+    static String normalizePreviewLook(String value) {
+        for (String label : PREVIEW_LOOKS) if (label.equals(value)) return label;
+        return LOOK_OFF;
+    }
+
+    static String normalizeLevelStyle(String value) {
+        return LEVEL_STYLE_MINIMAL.equals(value) ? LEVEL_STYLE_MINIMAL : LEVEL_STYLE_OPTICAL;
+    }
+
+    static int normalizeFocusBracketShots(int value) {
+        for (int allowed : FOCUS_BRACKET_SHOTS) if (allowed == value) return value;
+        return DEFAULT_FOCUS_BRACKET_SHOTS;
+    }
+
+    static boolean isValidFocusBracketStep(double value) {
+        if (!Double.isFinite(value)) return false;
+        for (double allowed : FOCUS_BRACKET_STEPS) if (Math.abs(allowed - value) <= 1e-6) return true;
+        return false;
+    }
+
+    static double normalizeFocusBracketStep(double value) {
+        for (double allowed : FOCUS_BRACKET_STEPS) if (Math.abs(allowed - value) <= 1e-6) return allowed;
+        return DEFAULT_FOCUS_BRACKET_STEP;
+    }
+
+    static String normalizeFocusBracketDirection(String value) {
+        return FOCUS_BRACKET_FAR.equals(value) ? FOCUS_BRACKET_FAR : FOCUS_BRACKET_NEAR;
+    }
+
+    static String normalizeRawComputeMode(String value) {
+        for (String m : ThymeLinearRaw.MODES) if (m.equals(value)) return m;
+        return RAW_COMPUTE_OFF;
+    }
+
+    static boolean isValidRawComputeMode(String value) {
+        for (String m : ThymeLinearRaw.MODES) if (m.equals(value)) return true;
+        return false;
+    }
+
+    static boolean isValidRawStackFrames(int value) { return value == 3 || value == 5; }
+
+    static int normalizeRawStackFrames(int value) {
+        return value == 5 ? 5 : DEFAULT_RAW_STACK_FRAMES;
+    }
+}

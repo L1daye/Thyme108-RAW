@@ -1,14 +1,15 @@
 # Thyme108 Compose
 
 Thyme108 Compose is the clean-room Jetpack Compose (Material 3 Expressive) successor to
-Thyme108's legacy WebView-based camera UI. Phase 1 is the engineering skeleton only: the
-repository, build system, design-system theme layer, the pure-Java `CameraBridge` contract
-and a minimal Compose proof screen. No Camera2 or JNI business code is migrated in this phase.
+Thyme108's legacy embedded-browser camera UI. Phase 2 ports the Camera2 engine as 17 core Java
+classes in package `app.camprobe`, builds the SOF3/LinearRaw JNI from source, and mounts a
+minimal transparent Compose camera shell over the real TextureView preview via
+`NativeCameraBridge implements CameraBridge`.
 
 ## Open-source goal
 
 - Build the next Thyme108 UI on the official Android Jetpack Compose stack
-  (`MaterialTheme` + `ExperimentalMaterial3ExpressiveApi`), without the legacy WebView.
+  (`MaterialTheme` + `ExperimentalMaterial3ExpressiveApi`), without the legacy browser layer.
 - Keep the camera engine behind a stable, pure-Java `CameraBridge` contract so the UI and the
   engine stay decoupled and independently reviewable.
 - Publish a small, auditable source tree that contains only original code and
@@ -19,12 +20,17 @@ and a minimal Compose proof screen. No Camera2 or JNI business code is migrated 
 
 ```
 app/src/main
-├── AndroidManifest.xml                       app.thyme108.compose · v0.1.0-compose · code 1
+├── AndroidManifest.xml                       app.thyme108.compose · v0.2.0-compose · code 2
+├── java/app/camprobe/                        17 core Camera2 Java classes (package app.camprobe)
+│   └── ComposeCameraActivity.java            Phase 2 host: extends LegacyActivity, transparent ComposeView
+├── jni/                                      sof3_jni.c · linear_raw_jni.c · sof3_k2_core.h
 ├── java/app/thyme108/compose/bridge/
-│   └── CameraBridge.java                     pure-Java contract — 48 method signatures (8 groups)
+│   ├── CameraBridge.java                     pure-Java contract — 48 method signatures (8 groups)
+│   └── NativeCameraBridge.java               Phase 2 implementation (zero browser)
 └── kotlin/app/thyme108/compose/
-    ├── MainActivity.kt                       edge-to-edge · portrait lock · no pinch/outer scroll
-    ├── bridge/CameraState.kt                 snapshot state skeleton + fromSnapshotJson(String)
+    ├── CameraShellHost.kt                    minimal transparent Compose camera shell (v0.2.0)
+    ├── MainActivity.kt                       Phase 1 proof activity (not the launcher)
+    ├── bridge/CameraState.kt                 snapshot state + fromSnapshotJson(String)
     └── ui/
         ├── DesignSystemScreen.kt             M3E design-system proof screen
         └── theme/
@@ -37,19 +43,21 @@ app/src/main
 
 Layers, top to bottom:
 
-1. **Entry** — `MainActivity` (ComponentActivity, edge-to-edge, locked portrait).
-2. **Presentation** — `ui/DesignSystemScreen.kt`; a Material 3 Expressive proof screen that
-   exercises SingleChoiceSegmentedButtonRow, Switch, LoadingIndicator and ContainedLoadingIndicator.
+1. **Entry** — `app.camprobe.ComposeCameraActivity` extends the unmodified `LegacyActivity`
+   engine; transparent full-screen ComposeView over the real TextureView preview.
+2. **Presentation** — `CameraShellHost.kt` minimal validation chrome (top bar, live CameraState
+   readout, M/A, shutter, thumbnail); Phase 1 `ui/DesignSystemScreen.kt` remains as a theme proof.
 3. **Design system** — `ui/theme/`: six dark M3E ColorSchemes from the legacy seed colours
    (`iris #6750a4`, `lagoon #00696d`, `graphite #3f4750`, `pine #386a20`, `ember #b3261e`,
    `blueprint #0b57d0`), one unified `FontFamily.Serif` Typography with a `tnum` style
    extension, and `MotionScheme.expressive()` plus exported slow spring tokens.
-4. **Contract** — `bridge/CameraBridge.java`: the Phase 0 Appendix A cut of the 48
-   `@JavascriptInterface` method signatures. No Android / AndroidX / Kotlin types.
-   `poll()` returns the 193-field snapshot JSON.
-5. **State skeleton** — `bridge/CameraState.kt`: light data classes for exposure, ISO,
-   shutter, focus, white balance, histogram, level, raw compute, version and rotation, with a
-   basic `fromSnapshotJson(String)` entry point for Phase 2.
+4. **Contract** — `bridge/CameraBridge.java`: the Phase 0 Appendix A cut of the 48 method
+   signatures. No Android / AndroidX / Kotlin types. `poll()` returns the 193-field snapshot JSON.
+   `NativeCameraBridge implements CameraBridge` is the Phase 2 all-48 implementation.
+5. **Engine** — `app.camprobe` 17 core Java classes (package preserved) + `jni/` sources
+   compiled at build time to `app/build/generated/jniLibs/arm64-v8a/libthyme_sof3.so`.
+6. **State** — `bridge/CameraState.kt`: light data classes for exposure, ISO, shutter, focus,
+   white balance, histogram, level, raw compute, version and rotation.
 
 ## Environment requirements
 

@@ -5,7 +5,7 @@ package app.thyme108.compose.bridge;
  *
  * <p>This is the Phase 0 Appendix A cut, carried over verbatim: the 48
  * {@code @JavascriptInterface} methods that used to live on MainActivity.NativeApi, with the
- * same names, parameter lists and return types (the Android WebView annotation is dropped).
+ * same names, parameter lists and return types (the legacy @JavascriptInterface annotation is dropped).
  * The interface is deliberately free of any Android, AndroidX or Kotlin type; it uses only
  * the Java language and java.lang types so that Phase 2 can implement it in the existing
  * MainActivity without dragging UI framework types into the contract layer.
@@ -18,7 +18,7 @@ package app.thyme108.compose.bridge;
  *
  * <p>Implementation rule for Phase 2: {@code public final class NativeApi implements CameraBridge}
  * stays inside MainActivity and keeps posting every call to the UI thread. The Compose UI holds
- * only a CameraBridge reference — never MainActivity private fields, reflection or WebView.
+ * only a CameraBridge reference — never MainActivity private fields, reflection or a browser instance.
  */
 public interface CameraBridge {
 
