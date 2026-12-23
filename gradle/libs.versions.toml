@@ -1,8 +1,8 @@
 [versions]
-agp = "8.13.2"
-# Kotlin 2.5.0 is rejected by Gradle 8.13 (Kotlin Gradle Plugin requires Gradle >= 8.14).
-# Fallback: latest compatible stable 2.x = 2.4.21 (see PHASE1_REPORT.md).
-kotlin = "2.4.21"
+agp = "9.5.3"
+# AGP 9.5.3 has built-in Kotlin enabled: do not apply org.jetbrains.kotlin.android.
+# org.jetbrains.kotlin.plugin.compose stays at 2.5.0 and aligns the built-in KGP runtime to 2.5.0.
+kotlin = "2.5.0"
 composeBom = "2026.12.00"
 activityCompose = "1.13.1"
 coreKtx = "1.20.0"
@@ -20,5 +20,4 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

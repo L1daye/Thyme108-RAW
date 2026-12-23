@@ -53,12 +53,12 @@ Layers, top to bottom:
 
 ## Environment requirements
 
-- JDK 21 (17+), Gradle **8.13** via the checked-in wrapper (`gradle/wrapper/`)
-- Android Gradle Plugin **8.13.2**, Kotlin Gradle plugin / Compose Compiler plugin **2.4.21**
-  (Kotlin 2.5.0 is rejected by Gradle 8.13 — see PHASE1_REPORT.md)
+- JDK 21 (17+), Gradle **9.6.0** via the checked-in wrapper (`gradle/wrapper/`)
+- Android Gradle Plugin **9.5.3** (AGP 9.x built-in Kotlin — `org.jetbrains.kotlin.android` is not applied)
+- Kotlin **2.5.0** via `org.jetbrains.kotlin.plugin.compose` 2.5.0 (built-in Kotlin aligns the KGP runtime to 2.5.0)
 - Jetpack Compose BOM **2026.12.00** (material3 1.5.0, ui/foundation 1.13.1),
   activity-compose **1.13.1**, core-ktx **1.20.0**
-- compileSdk **36**, build-tools 35.0.0, minSdk **29**, targetSdk **33**
+- compileSdk **37** (minorApiLevel 1 = Android SDK Platform 37.1), build-tools **36.0.0**, minSdk **29**, targetSdk **33**
 - Android SDK location from the `ANDROID_HOME` environment variable, or `sdk.dir` in
   `local.properties` (gitignored — never commit it).
 

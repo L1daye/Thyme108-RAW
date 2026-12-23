@@ -2,13 +2,17 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    // AGP 9.x built-in Kotlin replaces org.jetbrains.kotlin.android (do not apply it).
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "app.thyme108.compose"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "app.thyme108.compose"
@@ -56,11 +60,4 @@ dependencies {
     implementation(libs.androidx.compose.material3)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
-}
-
-// Phase 1 compatibility gate (documented in PHASE1_REPORT.md): the pinned 2026.12.00 BOM
-// declares minCompileSdk=37 and minAndroidGradlePluginVersion=9.1.0, above the pinned
-// compileSdk 36 / AGP 8.13.2 toolchain. Relax this metadata check for the skeleton build only.
-tasks.configureEach {
-    if (name == "checkDebugAarMetadata") enabled = false
 }
