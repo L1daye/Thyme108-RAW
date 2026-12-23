@@ -186,6 +186,20 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private android.hardware.SensorManager levelSensorManager;
     private android.hardware.Sensor levelRotationSensor;
     private android.hardware.Sensor levelFallbackSensor;
+    // v0.5.3: level sampling at 60 Hz (16.666 ms). The low-pass coefficient is time-based:
+    // alpha(dt) = 1 - exp(-dt / tau), tau = 334 ms. The old 0.18 at SENSOR_DELAY_UI
+    // (15 Hz, dt = 66.7 ms) corresponds to tau = -dt / ln(1 - 0.18) ~= 334 ms; at 60 Hz
+    // (dt = 16.7 ms) the equivalent alpha is 1 - exp(-16.7 / 334) ~= 0.049, keeping the same
+    // physical smoothing time constant instead of over-damping at 4x the sample rate.
+    private static final float LEVEL_TAU_MS = 334f;
+    private volatile long levelLastSampleNs = 0L;
+    private volatile long levelSampleCount = 0L;
+    private volatile long levelSampleIntervalNs = 0L;
+    // v0.5.3: diagnostic-only sensor-rate window. It is maintained with plain field writes
+    // inside the callback (no allocation, no locks) and is never part of any UI snapshot.
+    private volatile long levelRateWinStartNs = 0L;
+    private volatile long levelRateWinCount = 0L;
+    private volatile float levelRateHz = 0f;
     private final android.hardware.SensorEventListener levelListener = new android.hardware.SensorEventListener() {
         @Override public void onSensorChanged(android.hardware.SensorEvent event) {
             try {
@@ -198,7 +212,32 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                     float n = (float) Math.sqrt(event.values[0] * event.values[0] + event.values[1] * event.values[1] + event.values[2] * event.values[2]);
                     if (n < 0.1f) return; gx = event.values[0] / n; gy = event.values[1] / n; gz = event.values[2] / n;
                 }
-                float a = levelReady ? 0.18f : 1f;
+                long now = android.os.SystemClock.elapsedRealtimeNanos();
+                float a;
+                if (!levelReady || levelLastSampleNs == 0L) {
+                    a = 1f;
+                } else {
+                    long dtNs = now - levelLastSampleNs;
+                    if (dtNs <= 0L || dtNs > 500_000_000L) dtNs = 16_666_667L;
+                    levelSampleIntervalNs = dtNs;
+                    float dtMs = dtNs / 1_000_000f;
+                    a = (float) (1.0 - Math.exp(-dtMs / LEVEL_TAU_MS));
+                    a = Math.max(0.01f, Math.min(1f, a));
+                }
+                levelLastSampleNs = now;
+                levelSampleCount++;
+                if (levelRateWinStartNs == 0L) {
+                    levelRateWinStartNs = now;
+                    levelRateWinCount = 1L;
+                } else {
+                    levelRateWinCount++;
+                    long winNs = now - levelRateWinStartNs;
+                    if (winNs >= 500_000_000L) {
+                        levelRateHz = levelRateWinCount * 1_000_000_000f / winNs;
+                        levelRateWinStartNs = now;
+                        levelRateWinCount = 0L;
+                    }
+                }
                 levelGx += (gx - levelGx) * a; levelGy += (gy - levelGy) * a; levelGz += (gz - levelGz) * a;
                 levelReady = true;
             } catch (Throwable ignored) {}
@@ -215,7 +254,27 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             if (levelFallbackSensor == null) levelFallbackSensor = levelSensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
             android.hardware.Sensor use = levelRotationSensor != null ? levelRotationSensor : levelFallbackSensor;
             if (use == null) return;
-            if (!levelRegistered) { levelReady = false; levelRegistered = levelSensorManager.registerListener(levelListener, use, android.hardware.SensorManager.SENSOR_DELAY_UI); }
+            if (!levelRegistered) {
+                levelReady = false;
+                levelLastSampleNs = 0L;
+                levelSampleCount = 0L;
+                levelSampleIntervalNs = 0L;
+                levelRateWinStartNs = 0L;
+                levelRateWinCount = 0L;
+                levelRateHz = 0f;
+                boolean ok = false;
+                try {
+                    ok = levelSensorManager.registerListener(levelListener, use, 16_666);
+                } catch (Throwable ignored) {}
+                if (!ok) {
+                    // Device rejects custom microsecond periods: fall back to SENSOR_DELAY_GAME.
+                    ok = levelSensorManager.registerListener(levelListener, use, android.hardware.SensorManager.SENSOR_DELAY_GAME);
+                    Log.i(TAG, "LEVEL_SENSOR custom 16666us rejected, fallback SENSOR_DELAY_GAME ok=" + ok);
+                } else {
+                    Log.i(TAG, "LEVEL_SENSOR registered 16666us ok=true");
+                }
+                levelRegistered = ok;
+            }
         } catch (Throwable t) { Log.w(TAG, "level start " + t); }
     }
     private void stopLevelSensor() {
@@ -226,6 +285,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public float levelGyLive() { return levelGy; }
     public float levelGzLive() { return levelGz; }
     public boolean levelReadyLive() { return levelReady; }
+    /** v0.5.3 diagnostics: sensor callback count, windowed delivery rate (Hz) and registration state. */
+    public long levelSampleCount() { return levelSampleCount; }
+    public float levelRateHz() { return levelRateHz; }
+    public boolean levelRegisteredLive() { return levelRegistered; }
 
     @Override public Lifecycle getLifecycle() { return lifecycleRegistry; }
     @Override public SavedStateRegistry getSavedStateRegistry() { return savedStateRegistryController.getSavedStateRegistry(); }
@@ -1643,6 +1706,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("levelRegistered", levelRegistered);
             o.put("levelReady", levelReady);
             o.put("levelGx", (double) levelGx); o.put("levelGy", (double) levelGy); o.put("levelGz", (double) levelGz);
+        o.put("levelHz", levelRateHz);
+        o.put("levelPeriodUs", 16666);
+        o.put("levelSamples", levelSampleCount);
             o.put("volumeShutter", p0().getBoolean("volume_shutter_enabled", true));
             o.put("lscEnabled", p0().getBoolean("lsc_enabled", false));
             o.put("dngLosslessEnabled", p0().getBoolean("dng_lossless_enabled", false));

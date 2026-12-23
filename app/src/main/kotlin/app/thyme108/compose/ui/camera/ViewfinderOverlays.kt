@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -409,22 +410,28 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
     )
     val u = unit.value
     val rot = rememberShortestRotation(state.rotation)
-    val deg = ((state.rotation % 360) + 360) % 360
-    val dx: Float; val dy: Float
-    when (deg) {
-        // v0.5.2: user-view TOP safe seat (opposite of the old bottom seat), below the
-        // top-right WAVEFORM / RAW: DNG stack and never over the top bar.
-        90 -> { dx = 145.333f; dy = 0f }
-        180 -> { dx = 0f; dy = 145.333f }
-        270 -> { dx = -145.333f; dy = 0f }
-        else -> { dx = 0f; dy = -145.333f }
-    }
     val shape = RoundedCornerShape((16f * u).dp)
+    // v0.5.3: seat is derived from the measured capsule size so the capsule can sit centred
+    // on the reading-view top edge in all four orientations (see captureStatusCentre).
+    // Captured only after first composition; until then the capsule keeps the old centre
+    // offsets (invisible while hidden), so there is no visible jump.
+    var measuredW by remember { mutableIntStateOf(0) }
+    var measuredH by remember { mutableIntStateOf(0) }
+    val statusCentre = if (measuredW > 0 && measuredH > 0) {
+        // Both operands are Compose px, so the design-space unit cancels out.
+        val wDesign = measuredW.toFloat() / u
+        val hDesign = measuredH.toFloat() / u
+        captureStatusCentre(state.rotation, wDesign, hDesign)
+    } else {
+        null
+    }
+    val statusOffsetX = statusCentre?.x ?: 0f
+    val statusOffsetY = statusCentre?.y ?: -145.333f
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = visible && !stackDuplicate,
             modifier = Modifier.align(Alignment.Center)
-                .offset(x = (dx * u).dp, y = (dy * u).dp)
+                .offset(x = (statusOffsetX * u).dp, y = (statusOffsetY * u).dp)
                 .graphicsLayer { rotationZ = rot },
             enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) +
                 slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 5 },
@@ -432,7 +439,8 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
                 slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 5 },
         ) {
             Column(
-                Modifier.width((238f * u).dp)
+                Modifier.onSizeChanged { sz -> measuredW = sz.width; measuredH = sz.height }
+                    .width((238f * u).dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .82f), shape)
                     .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .34f), shape)
                     .padding(horizontal = (12f * u).dp, vertical = (7f * u).dp),
@@ -530,20 +538,15 @@ private fun fmtRawPct(v: Double): String {
     return String.format(Locale.US, "%.4f", v)
 }
 
-private data class RawStatsSeat(val x: Float, val y: Float)
-
 /**
- * v0.5.2: the card sits in the USER-VIEW bottom-left corner in all four orientations.
- * These are layout top-lefts before the centre-pivot counter-rotation (layouts are 192 x
- * 96 design px after the v0.5.2 compact padding). The values are the rotated equivalents of the portrait corner (6, 474):
- * 90 -> (-37, 49), 180 -> (232, 6), 270 -> (275, 418). All bounds stay inside 430 x 573.333.
+ * v0.5.3: the true-RAW card is seated from its measured box size with [rawStatsTopLeft].
+ * Reading-view corners: 0 top-left (6u inset, symmetric with the WAVEFORM stack), 90
+ * bottom-left (flash-icon side), 180 bottom-right (flash-icon side), 270 bottom-left
+ * (EV-parameter side). Compose rotates around the box centre, so the caller uses the
+ * visual (rotated) bounding box: the seat table returns the layout top-left such that the
+ * rotated visual box is inset 6u from the requested reading-view corner. The 90/180/270
+ * poses are counter-rotated with rememberShortestRotation and never clip.
  */
-private fun rawStatsSeat(rotation: Int): RawStatsSeat = when (((rotation % 360) + 360) % 360) {
-    90 -> RawStatsSeat(-37f, 49f)
-    180 -> RawStatsSeat(232f, 6f)
-    270 -> RawStatsSeat(275f, 418f)
-    else -> RawStatsSeat(6f, 474f)
-}
 
 /** 176x42 histogram canvas: gray sqrt-scaled Luma bars plus red/green/blue channel curves. */
 @Composable
@@ -608,13 +611,30 @@ fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: 
         }
     }
     val rot = rememberShortestRotation(rotation)
-    val seat = rawStatsSeat(rotation)
     val u = unit.value
     val shape = RoundedCornerShape((16f * u).dp)
+    // v0.5.3: the card is rotated about its own centre by rotationZ, so its VISUAL box is the
+    // un-rotated box swapped in width/height. Measure the box once and compute the layout
+    // top-left from the visual corner seat (rawStatsTopLeft) so all four poses hug their
+    // reading-view corner with a 6u inset and never clip or overlap WAVEFORM / level.
+    var measuredW by remember { mutableIntStateOf(0) }
+    var measuredH by remember { mutableIntStateOf(0) }
+    val rotated90 = normalizedRotation(rotation) == 90 || normalizedRotation(rotation) == 270
+    val seat = if (measuredW > 0 && measuredH > 0) {
+        val wDesign = measuredW.toFloat() / u
+        val hDesign = measuredH.toFloat() / u
+        val visualW = if (rotated90) hDesign else wDesign
+        val visualH = if (rotated90) wDesign else hDesign
+        rawStatsTopLeft(rotation, visualW, visualH)
+    } else {
+        null
+    }
+    val seatX = seat?.x ?: 6f
+    val seatY = seat?.y ?: 6f
     AnimatedVisibility(
         visible = show,
         modifier = Modifier.align(Alignment.TopStart)
-            .offset(x = (seat.x * u).dp, y = (seat.y * u).dp)
+            .offset(x = (seatX * u).dp, y = (seatY * u).dp)
             .graphicsLayer { rotationZ = rot },
         enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) +
             slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it / 8 },
@@ -629,7 +649,8 @@ fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: 
                 if (clipped > 0L) " · $clipped 点" else " · 无溢出"
             val zeroLine = "零值：${data.zeros} 点 · 连续maxRun=${data.maxRun} · <黑64：${fmtRawPct(data.belowBlackPct)}%"
             Column(
-                Modifier.width((192f * u).dp).clip(shape).background(Color(0xE018181D))
+                Modifier.onSizeChanged { sz -> measuredW = sz.width; measuredH = sz.height }
+                    .width((192f * u).dp).clip(shape).background(Color(0xE018181D))
                     .border(1.dp, Color.White.copy(alpha = .12f), shape)
                     .pointerInput(seq) { detectTapGestures { dismissedSeq = seq } }
                     .semantics {

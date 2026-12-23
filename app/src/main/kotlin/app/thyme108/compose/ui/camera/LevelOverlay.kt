@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
@@ -55,6 +54,8 @@ private const val LEVEL_GOOD_ENTER = .5f
 private const val LEVEL_GOOD_EXIT = .8f
 private const val LEVEL_TOPDOWN_ENTER = 65f
 private const val LEVEL_TOPDOWN_EXIT = 60f
+/** v0.5.3: static dead zone on the filtered gravity vector (L1). Below this the level draws nothing new. */
+private const val LEVEL_STATIC_DEAD_ZONE = 0.0008f
 
 fun levelAnglesFromGravity(gx: Float, gy: Float, gz: Float, rotation: Int): Pair<Float, Float> {
     val deg = ((rotation % 360) + 360) % 360
@@ -145,20 +146,40 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
     // composable's body — only the draw scope invalidates.
     val liveLevel = remember { mutableStateOf(LiveLevel(state.levelGx, state.levelGy, state.levelGz, state.levelReady)) }
     if (activity != null) {
+        // v0.5.3: 60 Hz VSync-synchronised local sensor loop. withFrameNanos wakes on every
+        // display frame; the sensor already runs at 60 Hz, so each frame reads the latest
+        // filtered gravity. Nothing is written unless the sample moved beyond the static
+        // dead zone: |dgx| + |dgy| + |dgz| >= 0.0008, so a still phone costs 0 state writes,
+        // 0 Canvas invalidations and 0 redraws. The value is read only inside Canvas.
         LaunchedEffect(activity) {
+            var lastGx = liveLevel.value.gx
+            var lastGy = liveLevel.value.gy
+            var lastGz = liveLevel.value.gz
+            var lastReady = liveLevel.value.ready
             while (isActive) {
                 withFrameNanos { }
-                val next = LiveLevel(activity.levelGxLive(), activity.levelGyLive(), activity.levelGzLive(), activity.levelReadyLive())
-                if (next != liveLevel.value) liveLevel.value = next
-                delay(33L) // 30 Hz local sensor draw cadence; rotation animation keeps its 60 Hz token
+                val gx = activity.levelGxLive()
+                val gy = activity.levelGyLive()
+                val gz = activity.levelGzLive()
+                val ready = activity.levelReadyLive()
+                val delta = abs(gx - lastGx) + abs(gy - lastGy) + abs(gz - lastGz)
+                if (delta >= LEVEL_STATIC_DEAD_ZONE || ready != lastReady) {
+                    lastGx = gx; lastGy = gy; lastGz = gz; lastReady = ready
+                    liveLevel.value = LiveLevel(gx, gy, gz, ready)
+                }
             }
         }
     }
-    var good by remember { mutableStateOf(false) }
-    var tdLatch by remember { mutableStateOf(false) }
-    var tdGood by remember { mutableStateOf(false) }
+    // v0.5.3: lock latches and the dynamic text cache live in draw-only state. Reading them
+    // inside Canvas invalidates the draw scope, never this composable's body or the tree.
+    val goodState = remember { mutableStateOf(false) }
+    val tdLatchState = remember { mutableStateOf(false) }
+    val tdGoodState = remember { mutableStateOf(false) }
     LaunchedEffect(state.levelTopdownEnabled, state.rotation) {
         snapshotFlow { liveLevel.value }.collect { lv ->
+            val good = goodState.value
+            val tdLatch = tdLatchState.value
+            val tdGood = tdGoodState.value
             val (roll, pitch) = levelAnglesFromGravity(lv.gx, lv.gy, lv.gz, state.rotation)
             val absR = abs(roll); val absP = abs(pitch)
             val newGood = when {
@@ -180,32 +201,49 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                 else -> tdGood
             }
             if (newTdGood && !tdGood) onHaptic()
-            good = newGood; tdLatch = newTd; tdGood = newTdGood
+            if (newGood != good) goodState.value = newGood
+            if (newTd != tdLatch) tdLatchState.value = newTd
+            if (newTdGood != tdGood) tdGoodState.value = newTdGood
         }
     }
 
     val uiAngle = rememberShortestRotation(state.rotation)
     val ink = Color(0xFFF5F5F7)
     val green = Color(0xFF8FE3A7)
-    val n = if (good) 1f else 0f
-    val td = tdLatch
-    val tg = if (tdGood) 1f else 0f
+    // v0.5.3: lock latches are read in the Canvas draw lambda only (goodState / tdLatchState /
+    // tdGoodState), so a lock toggle repaints the overlay without recomposing it.
     val u = unit.value
+    // v0.5.3: static label measurements live in draw-only state, so the very first Canvas
+    // pass populates them once without scheduling a recomposition of this composable.
     val textMeasurer = rememberTextMeasurer()
-    // Static labels: measured once per size instead of every Canvas frame.
     val angleStyle = remember(u) { TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (8.8f * u).sp) }
-    val label0: TextLayoutResult = remember(textMeasurer, angleStyle) { textMeasurer.measure("0°", angleStyle) }
-    val label10: TextLayoutResult = remember(textMeasurer, angleStyle) { textMeasurer.measure("10°", angleStyle) }
     val readoutMinStyle = remember(u) { TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (12.5f * u).sp) }
     val readoutOpticalStyle = remember(u) { TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (12f * u).sp) }
     val tdStyle = remember(u) { TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, fontSize = (11.5f * u).sp) }
+    val staticTextState = remember(textMeasurer, u) {
+        val holder = arrayOfNulls<TextLayoutResult>(2)
+        mutableStateOf(holder)
+    }
     val dynamicTextLayouts = remember(textMeasurer, u) { HashMap<String, TextLayoutResult>() }
     val sPx = with(LocalDensity.current) { unit.toPx() }
     val levelArt = remember(sPx) { LevelPathCache(sPx) }
 
     Box(modifier.fillMaxSize()) {
         Canvas(Modifier.fillMaxSize()) {
+            val n = if (goodState.value) 1f else 0f
+            val td = tdLatchState.value
+            val tg = if (tdGoodState.value) 1f else 0f
             val lv = liveLevel.value
+            // Static labels: measured once per size, cached in a draw-only holder.
+            var staticTexts = staticTextState.value
+            if (staticTexts[0] == null) {
+                staticTexts = arrayOfNulls<TextLayoutResult>(2)
+                staticTexts[0] = textMeasurer.measure("0°", angleStyle)
+                staticTexts[1] = textMeasurer.measure("10°", angleStyle)
+                staticTextState.value = staticTexts
+            }
+            val label0 = staticTexts[0]!!
+            val label10 = staticTexts[1]!!
             val (roll, pitch) = levelAnglesFromGravity(lv.gx, lv.gy, lv.gz, state.rotation)
             val drawAngle = uiAngle + roll
             val readout = "R ${levelSigned(roll)}°  ·  P ${levelSigned(pitch)}°"
@@ -249,7 +287,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                         // can never show through the centre dot "·" even at subpixel AA.
                         drawRoundRect(Color(0xFF0A0A0E), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s))
                         drawRoundRect(Color.White.copy(alpha = .26f), Offset(-w / 2f - 8f * s, 46f * s - (2 * 3.2f + 15.2f) * s / 2f), Size(w + 16f * s, (6.4f + 15.2f) * s), CornerRadius(10.2f * s), style = Stroke(.8f * s))
-                        drawText(readoutMin, color = (if (good) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, 46f * s - readoutMin.size.height / 2f))
+                        drawText(readoutMin, color = (if (n > .5f) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, 46f * s - readoutMin.size.height / 2f))
                     }
                 } else {
                     withTransform({ translate(cx, cy); rotate(uiAngle, Offset.Zero) }) {
@@ -288,7 +326,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                         val plateH = (2 * 3.4f + 15.2f) * s
                         drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 10f * s, 175.5f * s - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s))
                         drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 10f * s, 175.5f * s - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s), style = Stroke(.8f * s))
-                        drawText(readoutOptical, color = (if (good) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, 175.5f * s - readoutOptical.size.height / 2f))
+                        drawText(readoutOptical, color = (if (n > .5f) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, 175.5f * s - readoutOptical.size.height / 2f))
                     }
                     // First thin horizon wing follows the real horizon (uiAngle + roll).
                     withTransform({ translate(cx, cy); rotate(drawAngle, Offset.Zero) }) {

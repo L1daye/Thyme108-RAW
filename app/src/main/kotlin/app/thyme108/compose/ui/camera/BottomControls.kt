@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -295,32 +295,35 @@ private fun ShutterButton(state: CameraState, activity: ComposeCameraActivity, u
             .softRadialGlow(MaterialTheme.colorScheme.primary, glowAlpha, .72f),
         contentAlignment = Alignment.Center,
     ) {
-        // 106.dp circular flat progress ring: diameter 102, thickness 5.
+        // v0.5.3: flat circular progress ring 1:1 with v0.9.36 styles.css L495-506.
+        // One clean Canvas: outer diameter 102u, 5u round-capped stroke; track
+        // surfaceContainerHighest, progress primary. No wavy indicator, no petals, no rotation.
+        // Idle (!capturing): 100% full ring. Capturing: 0..1 clockwise from 12 o'clock (-90deg)
+        // driven by the real captureProgressOf(state) with a critically damped smooth spring.
         val ringTrack = MaterialTheme.colorScheme.surfaceContainerHighest
         val ringColor = MaterialTheme.colorScheme.primary
+        val progressTarget = if (capturing) captureProgressOf(state).coerceIn(0f, 1f) else 1f
+        val ringProgress by animateFloatAsState(
+            targetValue = progressTarget,
+            animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
+            label = "shutterFlatRingProgress",
+        )
         Canvas(Modifier.fillMaxSize()) {
             val sw = 5f * size.width / 106f
             val r = (102f * size.width / 106f - sw) / 2f
             drawCircle(color = ringTrack, radius = r, style = Stroke(sw))
-            drawCircle(color = ringColor, radius = r, style = Stroke(sw))
-        }
-        // Official Material 3 CircularWavyProgressIndicator. Mounted only while capturing:
-        // idle has zero infinite transitions, zero animated alpha and zero invalidations.
-        // No rotationZ: its start point is fixed; only the component's own wave moves.
-        if (capturing) {
-            val wavyProgress by animateFloatAsState(
-                targetValue = captureProgressOf(state),
-                animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
-                label = "shutterWavyProgress",
-            )
-            CircularWavyProgressIndicator(
-                progress = { wavyProgress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxSize(),
-                color = ringColor,
-                trackColor = ringTrack,
-                stroke = Stroke(width = 7f * u, cap = StrokeCap.Round),
-                trackStroke = Stroke(width = 7f * u, cap = StrokeCap.Round),
-            )
+            val sweep = 360f * ringProgress.coerceIn(0f, 1f)
+            if (sweep > 0f) {
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = Offset(center.x - r, center.y - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = Stroke(width = sw, cap = StrokeCap.Round),
+                )
+            }
         }
         // Pure solid primary 78.dp disc — no "拍摄" text. Expressive press morphs scale + corner.
         Box(
