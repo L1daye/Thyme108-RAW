@@ -152,6 +152,7 @@ public final class ThymeSplashWordmarkView extends View {
     private final int padY;
     private final float textX;
     private final float baselineY;
+    private final float inkBoundsLeft, inkBoundsTop, inkBoundsRight, inkBoundsBottom;
     private final float[] inkLeft = new float[WORD.length()];
     private final float[] inkTop = new float[WORD.length()];
     private final float[] inkRight = new float[WORD.length()];
@@ -235,6 +236,12 @@ public final class ThymeSplashWordmarkView extends View {
         baseHeight = (int) Math.ceil(measuredHeight);
         textX = padX + (baseWidth - measuredWidth) * 0.5f;
         baselineY = padY + (baseHeight - measuredHeight) * 0.5f - fm.ascent;
+        Rect inkBounds = new Rect();
+        textPaint.getTextBounds(WORD, 0, WORD.length(), inkBounds);
+        inkBoundsLeft = textX + inkBounds.left;
+        inkBoundsTop = baselineY + inkBounds.top;
+        inkBoundsRight = textX + inkBounds.right;
+        inkBoundsBottom = baselineY + inkBounds.bottom;
         textPaint.getTextWidths(WORD, advances);
         buildGeometry();
         buildKinematics();
@@ -664,6 +671,16 @@ public final class ThymeSplashWordmarkView extends View {
     public float getTextMeasuredWidth() { return measuredWidth; }
 
     public float getTextMeasuredHeight() { return measuredHeight; }
+
+    /** v0.5.4: actual painted ink bounds in this view's local coordinates (excludes glow padding). */
+    public float getInkLeft() { return inkBoundsLeft; }
+    public float getInkTop() { return inkBoundsTop; }
+    public float getInkRight() { return inkBoundsRight; }
+    public float getInkBottom() { return inkBoundsBottom; }
+    public float getInkWidth() { return Math.max(1f, inkBoundsRight - inkBoundsLeft); }
+    public float getInkHeight() { return Math.max(1f, inkBoundsBottom - inkBoundsTop); }
+    public float getInkCenterX() { return (inkBoundsLeft + inkBoundsRight) * 0.5f; }
+    public float getInkCenterY() { return (inkBoundsTop + inkBoundsBottom) * 0.5f; }
 
     /** Explicit hardware layer only for the flying pass; cleared on land/cancel. */
     public void beginFlightLayer() {

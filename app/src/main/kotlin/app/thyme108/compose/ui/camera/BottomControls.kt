@@ -44,9 +44,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -98,6 +101,64 @@ private fun Modifier.softRadialGlow(color: Color, alpha: Float, radiusScale: Flo
         onDrawBehind { drawCircle(brush = glowBrush, radius = glowRadius, center = c) }
     }
 }
+
+private class CachedShaderBrush(private val shader: Shader) : ShaderBrush() {
+    override fun createShader(size: Size): Shader = shader
+}
+
+/**
+ * v0.5.4 crescent glow: only a ~158 degree arc of the outer rim is lit, with both ends
+ * feathering to 0% and the back side left completely dark.  A native SweepGradient supplies
+ * the angular feather; a RadialGradient supplies the outward falloff.  Both are multiplied
+ * once in drawWithCache and reused for every draw (zero per-frame allocation, no breathing
+ * animation).  arcCenterDeg is in Compose canvas degrees: 0 = 3 o'clock, -90 = 12 o'clock.
+ */
+private fun Modifier.crescentGlow(
+    color: Color,
+    alpha: Float,
+    radiusScale: Float,
+    arcCenterDeg: Float,
+    arcSweepDeg: Float = 158f,
+): Modifier = drawWithCache {
+    if (alpha <= .001f) {
+        onDrawBehind { }
+    } else {
+        val radius = radiusScale * size.minDimension
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val half = (arcSweepDeg * .5f / 360f).coerceIn(.05f, .24f)
+        val edge0 = .5f - half
+        val edge1 = .5f + half
+        // Angular feather: 0 at both ends, smooth rise to the single peak at the arc centre.
+        val sweepStops = floatArrayOf(0f, edge0, edge0 + half * .18f, edge0 + half * .40f, edge0 + half * .70f, .5f,
+            edge1 - half * .70f, edge1 - half * .40f, edge1 - half * .18f, edge1, 1f)
+        val sweepAlphas = floatArrayOf(0f, 0f, .06f, .24f, .62f, 1f, .62f, .24f, .06f, 0f, 0f)
+        val sweepColors = IntArray(sweepStops.size) { i -> color.copy(alpha = (alpha * sweepAlphas[i]).coerceIn(0f, 1f)).toArgb() }
+        val sweep = android.graphics.SweepGradient(c.x, c.y, sweepColors, sweepStops).apply {
+            setLocalMatrix(android.graphics.Matrix().apply { setRotate(arcCenterDeg - 180f, c.x, c.y) })
+        }
+        // Radial falloff: white with alpha, multiplied with the coloured sweep so the hue stays exact.
+        val radial = android.graphics.RadialGradient(
+            c.x, c.y, radius,
+            intArrayOf(
+                android.graphics.Color.argb(255, 255, 255, 255),
+                android.graphics.Color.argb(245, 255, 255, 255),
+                android.graphics.Color.argb(180, 255, 255, 255),
+                android.graphics.Color.argb(92, 255, 255, 255),
+                android.graphics.Color.argb(26, 255, 255, 255),
+                android.graphics.Color.argb(0, 255, 255, 255),
+            ),
+            floatArrayOf(0f, .30f, .56f, .76f, .90f, 1f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+        val composed = android.graphics.ComposeShader(sweep, radial, android.graphics.PorterDuff.Mode.MULTIPLY)
+        val brush = CachedShaderBrush(composed)
+        onDrawBehind { drawCircle(brush = brush, radius = radius, center = c) }
+    }
+}
+
+/** Bright-arc geometry shared by M and the shutter (documented for review screenshots). */
+private const val CRESCENT_CENTER_DEG = -60f
+private const val CRESCENT_SWEEP_DEG = 158f
 
 /** v0.9.36 measurementEv(): live metering readout shown only when ISO and shutter are both manual. */
 fun measurementEvText(s: CameraState): String {
@@ -257,7 +318,10 @@ private fun AmButton(state: CameraState, activity: ComposeCameraActivity, unit: 
             .offset(x = (52f * u).dp, y = (186.667f * u).dp)
             .size((60f * u).dp)
             .graphicsLayer { rotationZ = rot; scaleX = scale; scaleY = scale }
-            .softRadialGlow(glowColor, glowAlpha, 1.18f)
+            .then(
+                if (manual) Modifier.crescentGlow(glowColor, glowAlpha, 1.24f, CRESCENT_CENTER_DEG, CRESCENT_SWEEP_DEG)
+                else Modifier.softRadialGlow(Color.Black, .28f, 1.18f),
+            )
             .background(if (manual) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, CircleShape)
             .clickable(interactionSource = interaction, indication = null) { activity.master() },
         contentAlignment = Alignment.Center,
@@ -292,7 +356,7 @@ private fun ShutterButton(state: CameraState, activity: ComposeCameraActivity, u
             .size((106f * u).dp)
             .onGloballyPositioned { coords -> onShutterBounds(coords.boundsInWindow()) }
             .graphicsLayer { rotationZ = rot }
-            .softRadialGlow(MaterialTheme.colorScheme.primary, glowAlpha, .72f),
+            .crescentGlow(MaterialTheme.colorScheme.primary, glowAlpha, .78f, CRESCENT_CENTER_DEG, CRESCENT_SWEEP_DEG),
         contentAlignment = Alignment.Center,
     ) {
         // v0.5.3: flat circular progress ring 1:1 with v0.9.36 styles.css L495-506.
@@ -330,7 +394,6 @@ private fun ShutterButton(state: CameraState, activity: ComposeCameraActivity, u
             Modifier
                 .size((78f * u).dp)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
-                .shadow(elevation = (18f * u).dp, shape = shape, spotColor = MaterialTheme.colorScheme.primary, ambientColor = MaterialTheme.colorScheme.primary)
                 .background(MaterialTheme.colorScheme.primary, shape)
                 .border(4.dp, MaterialTheme.colorScheme.surfaceContainerLowest, shape)
                 .clickable(interactionSource = interaction, indication = null) { activity.shutter() },

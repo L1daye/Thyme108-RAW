@@ -3,6 +3,8 @@
 package app.thyme108.compose
 
 import android.content.SharedPreferences
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -13,8 +15,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.Modifier
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.ui.camera.CameraMainScreen
+import app.thyme108.compose.ui.review.QuickReviewHost
 import app.thyme108.compose.ui.theme.LocalThymeMotionConfig
 import app.thyme108.compose.ui.theme.ThymeMotionConfig
 import app.thyme108.compose.ui.theme.ThymeMotionSpeed
@@ -77,7 +81,10 @@ fun setCameraShell(view: ComposeView, activity: ComposeCameraActivity) {
         val motionConfig = rememberMotionConfig(activity)
         CompositionLocalProvider(LocalThymeMotionConfig provides motionConfig) {
             ThymeTheme(palette = palette) {
-                CameraMainScreen(activity, palette) { p -> palette = p; savePalette(activity, p) }
+                Box(Modifier.fillMaxSize()) {
+                    CameraMainScreen(activity, palette) { p -> palette = p; savePalette(activity, p) }
+                    QuickReviewHost(activity)
+                }
             }
         }
     }
@@ -89,6 +96,11 @@ fun CameraShellHost(activity: ComposeCameraActivity) {
     var palette by remember { mutableStateOf(loadPalette(activity)) }
     val motionConfig = rememberMotionConfig(activity)
     CompositionLocalProvider(LocalThymeMotionConfig provides motionConfig) {
-        ThymeTheme(palette = palette) { CameraMainScreen(activity, palette) { p -> palette = p; savePalette(activity, p) } }
+        ThymeTheme(palette = palette) {
+            Box(Modifier.fillMaxSize()) {
+                CameraMainScreen(activity, palette) { p -> palette = p; savePalette(activity, p) }
+                QuickReviewHost(activity)
+            }
+        }
     }
 }

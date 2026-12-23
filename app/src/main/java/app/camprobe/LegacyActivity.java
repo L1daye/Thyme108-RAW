@@ -2363,7 +2363,16 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         rec.sessionRecord = false; rec.hasStats = false;
         Cursor c = null;
         try {
-            c = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME}, null, null, MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC");
+            // v0.5.4 Quick Review historical open: prefer the newest real DNG row, then fall back
+            // to the newest image row if the gallery contains no DNG at all.
+            String[] cols = new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME};
+            String order = MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC";
+            c = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols,
+                    "LOWER(" + MediaStore.Images.Media.DISPLAY_NAME + ") LIKE '%.dng'", null, order);
+            if (c == null || !c.moveToFirst()) {
+                if (c != null) try { c.close(); } catch (Throwable ignored) {}
+                c = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols, null, null, order);
+            }
             if (c != null && c.moveToFirst()) {
                 long id = c.getLong(0); rec.id = -id; rec.dngName = c.getString(1) == null ? "" : c.getString(1);
                 rec.dngUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id).toString();

@@ -5,12 +5,17 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -65,6 +70,140 @@ import app.thyme108.compose.bridge.NativeCameraBridge;
 public class ComposeCameraActivity extends LegacyActivity implements LifecycleOwner, SavedStateRegistryOwner, OnBackPressedDispatcherOwner {
     private static final String TAG = "THYME108_COMPOSE";
 
+    /**
+     * v0.5.4 bottom Thyme plate: independent Java View (splash track, never MotionScheme).
+     * Draws the 10.5sp+8px italic serif wordmark with a warm-white LinearGradient highlight
+     * that travels across glyphs and outer glow via a reusable Matrix.  The shimmer animator
+     * is owned by this view and is started/stopped strictly by ComposeCameraActivity only
+     * while the plate is visible, unobstructed and the activity is resumed.
+     */
+    private static final class FlowingPlateView extends View {
+        static final long SHIMMER_PERIOD_MS = 4200L;
+        private static final int BASE_COLOR = 0xFFE2DEDA;
+        private static final int HIGHLIGHT_COLOR = 0xFFFFFCF5;
+        private static final int GLOW_BASE_COLOR = 0x66F5F5F7;
+        private static final int GLOW_WARM_COLOR = 0xCCFFF0D6;
+        private final String text = "Thyme";
+        private final Paint paint;
+        private final float textPx, glowRadiusPx, bandWidth;
+        private final int pad;
+        private final float measuredWidth, measuredHeight, textX, baselineY;
+        private final float inkLeft, inkTop, inkRight, inkBottom;
+        private final LinearGradient gradient;
+        private final Matrix gradientMatrix = new Matrix();
+        private static final long SHIMMER_FRAME_MS = 80L; // 12.5 fps is ample for a soft 4.2 s gradient sweep
+        private final android.os.Handler shimmerHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        private boolean shimmerRunning = false;
+        private long shimmerStartMs = 0L;
+        private final Runnable shimmerTick = new Runnable() {
+            @Override public void run() {
+                if (!shimmerRunning) return;
+                long elapsed = android.os.SystemClock.elapsedRealtime() - shimmerStartMs;
+                float p = (elapsed % SHIMMER_PERIOD_MS) / (float) SHIMMER_PERIOD_MS;
+                applyPhase(p);
+                invalidate();
+                if (shimmerRunning) shimmerHandler.postDelayed(this, SHIMMER_FRAME_MS);
+            }
+        };
+        private float phase = 0f;
+        private boolean shimmerEnabled = true;
+
+        FlowingPlateView(Context context) {
+            super(context);
+            setWillNotDraw(false);
+            float density = getResources().getDisplayMetrics().density;
+            glowRadiusPx = SPLASH_PLATE_GLOW_RADIUS_DP * density;
+            pad = Math.round(SPLASH_PLATE_GLOW_PAD_DP * density);
+            textPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, SPLASH_PLATE_SP, getResources().getDisplayMetrics()) + SPLASH_PLATE_EXTRA_PX;
+            paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            paint.setTypeface(Typeface.create("serif", Typeface.ITALIC));
+            paint.setTextSize(textPx);
+            paint.setLetterSpacing(SPLASH_PLATE_TRACKING);
+            paint.setTextAlign(Paint.Align.LEFT);
+            paint.setColor(BASE_COLOR);
+            paint.setShadowLayer(glowRadiusPx, 0f, 0f, GLOW_BASE_COLOR);
+            measuredWidth = paint.measureText(text);
+            Paint.FontMetrics fm = paint.getFontMetrics();
+            measuredHeight = fm.descent - fm.ascent;
+            int baseW = (int) Math.ceil(measuredWidth), baseH = (int) Math.ceil(measuredHeight);
+            textX = pad + (baseW - measuredWidth) * 0.5f;
+            baselineY = pad + (baseH - measuredHeight) * 0.5f - fm.ascent;
+            Rect ink = new Rect();
+            paint.getTextBounds(text, 0, text.length(), ink);
+            inkLeft = textX + ink.left; inkTop = baselineY + ink.top;
+            inkRight = textX + ink.right; inkBottom = baselineY + ink.bottom;
+            bandWidth = Math.max(1f, (inkRight - inkLeft) * 0.62f);
+            gradient = new LinearGradient(0f, 0f, bandWidth, 0f,
+                    new int[]{BASE_COLOR, BASE_COLOR, HIGHLIGHT_COLOR, BASE_COLOR, BASE_COLOR},
+                    new float[]{0f, .22f, .50f, .78f, 1f}, Shader.TileMode.CLAMP);
+            paint.setShader(gradient);
+            applyPhase(0f);
+        }
+
+        float getInkLeft() { return inkLeft; }
+        float getInkTop() { return inkTop; }
+        float getInkRight() { return inkRight; }
+        float getInkBottom() { return inkBottom; }
+        float getInkWidth() { return Math.max(1f, inkRight - inkLeft); }
+        float getInkHeight() { return Math.max(1f, inkBottom - inkTop); }
+        float getInkCenterX() { return (inkLeft + inkRight) * 0.5f; }
+        float getInkCenterY() { return (inkTop + inkBottom) * 0.5f; }
+
+        private static int blendArgb(int a, int b, float t) {
+            float u = Math.max(0f, Math.min(1f, t));
+            int aa = Color.alpha(a), ar = Color.red(a), ag = Color.green(a), ab = Color.blue(a);
+            int ba = Color.alpha(b), br = Color.red(b), bg = Color.green(b), bb = Color.blue(b);
+            return Color.argb(Math.round(aa + (ba - aa) * u), Math.round(ar + (br - ar) * u), Math.round(ag + (bg - ag) * u), Math.round(ab + (bb - ab) * u));
+        }
+
+        private void applyPhase(float p) {
+            phase = p;
+            float tx = inkLeft - bandWidth + ((inkRight - inkLeft) + bandWidth) * p;
+            gradientMatrix.setTranslate(tx, 0f);
+            gradient.setLocalMatrix(gradientMatrix);
+            // Subtle warm lift of the outer glow as the highlight crosses the wordmark.
+            float bell = (float) Math.pow(Math.sin(Math.PI * Math.max(0f, Math.min(1f, p))), 2.0);
+            paint.setShadowLayer(glowRadiusPx, 0f, 0f, blendArgb(GLOW_BASE_COLOR, GLOW_WARM_COLOR, bell));
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int desiredW = (int) Math.ceil(measuredWidth) + 2 * pad;
+            int desiredH = (int) Math.ceil(measuredHeight) + 2 * pad;
+            setMeasuredDimension(resolveSize(desiredW, widthMeasureSpec), resolveSize(desiredH, heightMeasureSpec));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            canvas.drawText(text, textX, baselineY, paint);
+        }
+
+        void setShimmerEnabled(boolean on) {
+            shimmerEnabled = on;
+            if (!on) stopShimmer();
+        }
+        boolean isShimmerEnabled() { return shimmerEnabled; }
+        boolean isShimmerRunning() { return shimmerRunning; }
+
+        void startShimmer() {
+            if (!shimmerEnabled || shimmerRunning) return;
+            shimmerRunning = true;
+            shimmerStartMs = android.os.SystemClock.elapsedRealtime();
+            shimmerHandler.removeCallbacks(shimmerTick);
+            shimmerHandler.post(shimmerTick);
+        }
+
+        void stopShimmer() {
+            shimmerRunning = false;
+            shimmerHandler.removeCallbacks(shimmerTick);
+            applyPhase(0f);
+            invalidate();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            stopShimmer();
+            super.onDetachedFromWindow();
+        }
+    }
+
     private final OnBackPressedDispatcher backPressedDispatcher = new OnBackPressedDispatcher();
     private final Map<String, Field> fields = new HashMap<>();
     private final LifecycleRegistry lifecycleRegistry = new LifecycleRegistry(this);
@@ -73,7 +212,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private ThymeMcpBridgeServer mcpBridgeServer;
     private View previewView;
     private AnalysisOverlayView analysisView;
-    private View quickReviewRoot;
+    private boolean quickReviewVisible = false;
+    private long thumbRefreshSeq = 0L;
     private String cachedVersionName = "";
     private static boolean composeSplashShown = false;
 
@@ -87,7 +227,6 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private static final String SPLASH_SPEED_KEY = "splash_speed_tier";
     private static final String SPLASH_SPEED_DEFAULT = "medium";
     private static final long SPLASH_FLY_MS = 480L;
-    private static final long SPLASH_LAND_CROSSFADE_MS = 60L;
     private static final float SPLASH_FLY_TRIGGER_MIN_PROGRESS = 0.80f;
     private static final float SPLASH_FLY_ALPHA_FADE_START = 0.982f;
     private static final float SPLASH_FLY_ALPHA_FADE_END = 0.9955f;
@@ -107,7 +246,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private FrameLayout splashBackdropLayer, splashWordmarkLayer;
     private ImageView splashIcon;
     private ThymeSplashWordmarkView splashWordmark;
-    private TextView splashPlate;
+    private FlowingPlateView splashPlate;
+    private boolean splashShimmerEnabled = true;
     private String splashSpeedTier = SPLASH_SPEED_DEFAULT;
     private long splashWordDelayMs = 150L;
     private long splashBgMinMs = 1200L;
@@ -154,6 +294,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private RectF splashFlyFromRect = null, splashFlyToRect = null;
     private float splashFlyScaleX = 1f, splashFlyScaleY = 1f;
     private float splashFlyBaseTx = 0f, splashFlyBaseTy = 0f;
+    private float splashLastInkTargetX = 0f, splashLastInkTargetY = 0f;
+    private float splashLastInkFinalX = 0f, splashLastInkFinalY = 0f;
+    private float splashLastInkErrX = 0f, splashLastInkErrY = 0f;
     private boolean splashUiResumed = false;
     private boolean splashComposeBlocked = false;
     private String splashComposeReason = "";
@@ -181,6 +324,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private volatile boolean levelRegistered = false;
     private volatile boolean levelReady = false;
     private volatile float levelGx = 0f, levelGy = 0f, levelGz = 0f;
+    // Instrumentation-only deterministic gravity override (never enabled unless the explicit
+    // external debug command file asks for it; default false keeps the real sensor path).
+    private volatile boolean levelFakeActive = false;
+    private volatile float levelFakeGx = 0f, levelFakeGy = 1f, levelFakeGz = 0f;
     private volatile long captureSavedSeq = 0L;
     private volatile long latestMediaId = 0L;
     private android.hardware.SensorManager levelSensorManager;
@@ -281,10 +428,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         try { if (levelSensorManager != null && levelRegistered) levelSensorManager.unregisterListener(levelListener); } catch (Throwable ignored) {}
         levelRegistered = false; levelReady = false;
     }
-    public float levelGxLive() { return levelGx; }
-    public float levelGyLive() { return levelGy; }
-    public float levelGzLive() { return levelGz; }
-    public boolean levelReadyLive() { return levelReady; }
+    public float levelGxLive() { return levelFakeActive ? levelFakeGx : levelGx; }
+    public float levelGyLive() { return levelFakeActive ? levelFakeGy : levelGy; }
+    public float levelGzLive() { return levelFakeActive ? levelFakeGz : levelGz; }
+    public boolean levelReadyLive() { return levelFakeActive || levelReady; }
     /** v0.5.3 diagnostics: sensor callback count, windowed delivery rate (Hz) and registration state. */
     public long levelSampleCount() { return levelSampleCount; }
     public float levelRateHz() { return levelRateHz; }
@@ -420,19 +567,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         splashWordmarkLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         splashWordmarkLayer.addView(splashWordmark, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
-        splashPlate = new TextView(this);
-        splashPlate.setText("Thyme");
-        splashPlate.setTypeface(Typeface.create("serif", Typeface.ITALIC));
+        splashPlate = new FlowingPlateView(this);
         splashPlateTextPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, SPLASH_PLATE_SP, getResources().getDisplayMetrics()) + SPLASH_PLATE_EXTRA_PX;
-        splashPlate.setTextSize(TypedValue.COMPLEX_UNIT_PX, splashPlateTextPx);
-        splashPlate.setLetterSpacing(SPLASH_PLATE_TRACKING);
-        splashPlate.setIncludeFontPadding(false);
-        splashPlate.setTextColor(SPLASH_PLATE_COLOR);
-        splashPlate.setShadowLayer(splashDp(SPLASH_PLATE_GLOW_RADIUS_DP), 0f, 0f, SPLASH_PLATE_GLOW_COLOR);
-        int splashPlateGlowPad = splashDp(SPLASH_PLATE_GLOW_PAD_DP);
-        splashPlate.setPadding(splashPlateGlowPad, splashPlateGlowPad, splashPlateGlowPad, splashPlateGlowPad);
-        splashPlate.setSingleLine(true);
-        splashPlate.setGravity(Gravity.CENTER);
         splashPlate.setAlpha(0f);
         splashPlate.setClickable(false);
         splashPlate.setFocusable(false);
@@ -856,20 +992,27 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         float density = getResources().getDisplayMetrics().density;
         float gap = splashSafeBottom - splashRingBottom;
         float mid = (splashRingBottom + splashSafeBottom) * 0.5f;
-        float minY = splashRingBottom + plateH * 0.5f + 2f * density;
-        float maxY = splashSafeBottom - plateH * 0.5f - 3f * density;
-        float y = mid;
-        if (minY <= maxY) y = Math.max(minY, Math.min(maxY, mid));
+        // v0.5.4: the plate is a custom view with glowPad around its ink.  Centre and clamp the
+        // real painted ink (not the padded view box), then translate the view so its ink centre
+        // lands exactly on the gap centre.  The flight below targets this same ink centre.
+        float inkW = splashPlate.getInkWidth(), inkH = splashPlate.getInkHeight();
+        float inkOffX = splashPlate.getInkCenterX() - plateW * 0.5f;
+        float inkOffY = splashPlate.getInkCenterY() - plateH * 0.5f;
+        float minInkY = splashRingBottom + inkH * 0.5f + 2f * density;
+        float maxInkY = splashSafeBottom - inkH * 0.5f - 3f * density;
+        float inkCenterY = mid;
+        if (minInkY <= maxInkY) inkCenterY = Math.max(minInkY, Math.min(maxInkY, mid));
+        float targetInkX = layerW * 0.5f;
         float oldX = splashAnchorX, oldY = splashAnchorY;
-        splashAnchorX = layerW * 0.5f;
-        splashAnchorY = y;
+        splashAnchorX = targetInkX - inkOffX;
+        splashAnchorY = inkCenterY - inkOffY;
         splashPlate.setTranslationX(splashAnchorX - layerW * 0.5f);
         splashPlate.setTranslationY(splashAnchorY - layerH * 0.5f);
         if (Math.abs(oldX - splashAnchorX) > 0.05f || Math.abs(oldY - splashAnchorY) > 0.05f || "compose".equals(source)) {
             long elapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
             Log.i(TAG, "SPLASH_STATE state=wordmarkAnchor elapsedMs=" + elapsed + " source=" + source
-                    + String.format(Locale.US, " x=%.2f y=%.2f ringBottom=%.2f safeBottom=%.2f navBottom=%.0f gap=%.2f plateW=%d plateH=%d textPx=%.3f",
-                    splashAnchorX, splashAnchorY, splashRingBottom, splashSafeBottom, splashNavBottom, gap, plateW, plateH, splashPlateTextPx));
+                    + String.format(Locale.US, " x=%.2f y=%.2f ringBottom=%.2f safeBottom=%.2f navBottom=%.0f gap=%.2f plateW=%d plateH=%d textPx=%.3f inkW=%.2f inkH=%.2f inkCenter=[%.2f,%.2f] inkOffset=[%.2f,%.2f]",
+                    splashAnchorX, splashAnchorY, splashRingBottom, splashSafeBottom, splashNavBottom, gap, plateW, plateH, splashPlateTextPx, inkW, inkH, targetInkX, inkCenterY, inkOffX, inkOffY));
         }
     }
 
@@ -925,12 +1068,28 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         splashWordmark.getLocationInWindow(floc);
         splashPlate.getLocationInWindow(tloc);
         splashWordmarkLayer.getLocationInWindow(lloc);
-        splashFlyFromRect = new RectF(floc[0], floc[1], floc[0] + splashWordmark.getWidth(), floc[1] + splashWordmark.getHeight());
-        splashFlyToRect = new RectF(tloc[0], tloc[1], tloc[0] + splashPlate.getWidth(), tloc[1] + splashPlate.getHeight());
-        float baseW = Math.max(1f, splashWordmark.getTextMeasuredWidth());
-        float baseH = Math.max(1f, splashWordmark.getTextMeasuredHeight());
-        splashFlyScaleX = Math.max(0.05f, Math.min(1f, splashPlate.getWidth() / baseW));
-        splashFlyScaleY = Math.max(0.05f, Math.min(1f, splashPlate.getHeight() / baseH));
+        // v0.5.4 ink-exact geometry: both rectangles below are painted ink bounds, excluding
+        // the wordmark's overflow/glow padding and the plate's 8dp glowPad.  Scale matches ink
+        // extents, and the translation targets the plate's real ink centre after scaling about
+        // the view's centre pivot, so padding and baseline differences cannot bias the landing.
+        float wmInkLeft = splashWordmark.getInkLeft(), wmInkTop = splashWordmark.getInkTop();
+        float wmInkRight = splashWordmark.getInkRight(), wmInkBottom = splashWordmark.getInkBottom();
+        float wmInkCx = splashWordmark.getInkCenterX(), wmInkCy = splashWordmark.getInkCenterY();
+        float plateInkLeft = splashPlate.getInkLeft(), plateInkTop = splashPlate.getInkTop();
+        float plateInkRight = splashPlate.getInkRight(), plateInkBottom = splashPlate.getInkBottom();
+        float plateInkCx = splashPlate.getInkCenterX(), plateInkCy = splashPlate.getInkCenterY();
+        splashFlyFromRect = new RectF(floc[0] + wmInkLeft, floc[1] + wmInkTop, floc[0] + wmInkRight, floc[1] + wmInkBottom);
+        splashFlyToRect = new RectF(tloc[0] + plateInkLeft, tloc[1] + plateInkTop, tloc[0] + plateInkRight, tloc[1] + plateInkBottom);
+        float wmInkW = Math.max(1f, wmInkRight - wmInkLeft), wmInkH = Math.max(1f, wmInkBottom - wmInkTop);
+        float plateInkW = Math.max(1f, plateInkRight - plateInkLeft), plateInkH = Math.max(1f, plateInkBottom - plateInkTop);
+        splashFlyScaleX = Math.max(0.05f, Math.min(1f, plateInkW / wmInkW));
+        splashFlyScaleY = Math.max(0.05f, Math.min(1f, plateInkH / wmInkH));
+        float wmViewCx = floc[0] + splashWordmark.getWidth() * 0.5f;
+        float wmViewCy = floc[1] + splashWordmark.getHeight() * 0.5f;
+        float wmPivotX = splashWordmark.getWidth() * 0.5f;
+        float wmPivotY = splashWordmark.getHeight() * 0.5f;
+        splashLastInkTargetX = tloc[0] + plateInkCx;
+        splashLastInkTargetY = tloc[1] + plateInkCy;
         splashFlyBaseTx = splashWordmark.getTranslationX();
         splashFlyBaseTy = splashWordmark.getTranslationY();
         splashPlate.setAlpha(0f);
@@ -956,8 +1115,19 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                 splashAnchorX, splashAnchorY, splashRingBottom, splashSafeBottom, splashNavBottom, splashAnchorSource,
                 splashFlyTriggerProgress(), splashWordmark.getFlightTriggerProgress(), SPLASH_FLY_ALPHA_FADE_START, SPLASH_FLY_ALPHA_FADE_END, SPLASH_PLATE_ALPHA, initialInvert)
                 + " " + ringDiag);
-        final float dx = splashFlyToRect.centerX() - splashFlyFromRect.centerX();
-        final float dy = splashFlyToRect.centerY() - splashFlyFromRect.centerY();
+        final float dx = splashLastInkTargetX - wmViewCx - (wmInkCx - wmPivotX) * splashFlyScaleX;
+        final float dy = splashLastInkTargetY - wmViewCy - (wmInkCy - wmPivotY) * splashFlyScaleY;
+        splashLastInkFinalX = wmViewCx + dx + (wmInkCx - wmPivotX) * splashFlyScaleX;
+        splashLastInkFinalY = wmViewCy + dy + (wmInkCy - wmPivotY) * splashFlyScaleY;
+        splashLastInkErrX = splashLastInkFinalX - splashLastInkTargetX;
+        splashLastInkErrY = splashLastInkFinalY - splashLastInkTargetY;
+        Log.i(TAG, "SPLASH_STATE state=plateInkAlign elapsedMs=" + elapsed
+                + String.format(Locale.US, " fromInkRect=%s toInkRect=%s fromInkCenter=[%.3f,%.3f] toInkCenter=[%.3f,%.3f] finalInkCenter=[%.3f,%.3f] inkErr=[%.4f,%.4f] inkScaleX=%.6f inkScaleY=%.6f glowPadPx=%d wmViewPad=[%d,%d]",
+                splashRectText(splashFlyFromRect), splashRectText(splashFlyToRect),
+                splashFlyFromRect.centerX(), splashFlyFromRect.centerY(), splashLastInkTargetX, splashLastInkTargetY,
+                splashLastInkFinalX, splashLastInkFinalY, splashLastInkErrX, splashLastInkErrY,
+                splashFlyScaleX, splashFlyScaleY, splashDp(SPLASH_PLATE_GLOW_PAD_DP),
+                splashWordmark.getWidth() - (int) Math.ceil(splashWordmark.getTextMeasuredWidth()), splashWordmark.getHeight() - (int) Math.ceil(splashWordmark.getTextMeasuredHeight())));
         final ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
         a.setDuration(splashFrameworkDuration(SPLASH_FLY_MS));
         a.setInterpolator(new LinearInterpolator());
@@ -982,20 +1152,12 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                             now - splashCreateElapsed,
                             splashWordFlyStartAtRealtime > 0L ? now - splashWordFlyStartAtRealtime : -1L);
                 }
-                float baseAlpha = splashFlightGlyphAlpha(pos);
-                float crossStart = 1f - SPLASH_LAND_CROSSFADE_MS / (float) SPLASH_FLY_MS;
-                float w = raw <= crossStart ? 0f : Math.min(1f, (raw - crossStart) / (1f - crossStart));
-                float alpha = w > 0f ? SPLASH_PLATE_ALPHA * (1f - w) : baseAlpha;
-                alpha = Math.max(0f, Math.min(1f, alpha));
+                // v0.5.4: no early cross-fade and no (0.44-alpha)/(1-alpha) overlap.  The flying
+                // wordmark alone eases from full ink to the final plate alpha; the plate stays
+                // strictly alpha=0 until the flight has fully landed, then swaps in one frame.
+                float alpha = Math.max(0f, Math.min(1f, splashFlightGlyphAlpha(pos)));
                 splashWordmark.setAlpha(alpha);
-                if (splashPlate != null) {
-                    if (w > 0f && !splashPlateHidden) {
-                        float target = alpha >= 0.999f ? SPLASH_PLATE_ALPHA : (SPLASH_PLATE_ALPHA - alpha) / (1f - alpha);
-                        splashPlate.setAlpha(Math.max(0f, Math.min(SPLASH_PLATE_ALPHA, target)));
-                    } else {
-                        splashPlate.setAlpha(0f);
-                    }
-                }
+                if (splashPlate != null) splashPlate.setAlpha(0f);
             }
         });
         a.addListener(new AnimatorListenerAdapter() {
@@ -1030,6 +1192,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         }
         float targetAlpha = splashPlateHidden ? 0f : SPLASH_PLATE_ALPHA;
         if (splashPlate != null) { splashPlate.setAlpha(targetAlpha); splashPlateTargetAlpha = targetAlpha; }
+        if (targetAlpha > 0f && splashUiResumed) startSplashPlateShimmer("landed"); else stopSplashPlateShimmer("landed_hidden");
         long elapsed = realtimeMs - splashCreateElapsed;
         long flyElapsed = splashWordFlyStartAtRealtime > 0L ? realtimeMs - splashWordFlyStartAtRealtime : -1L;
         splashWordLandedElapsed = elapsed;
@@ -1039,6 +1202,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                 + " speedTier=" + splashSpeedTier + " wordDelayMs=" + splashWordDelayMs + " bgFadeMs=" + splashBgFadeMs + " plannedWriteMs=" + splashWordTotalMs
                 + String.format(Locale.US, " fromRect=%s -> toRect=%s scale=%.5f scaleX=%.5f scaleY=%.5f writeProgress=%.5f alpha=%.3f raw=%.5f pos=%.5f ringInvertAlpha=0.000 ringInvertCleared=true hardwareLayerCleared=true",
                 splashRectText(splashFlyFromRect), splashRectText(splashFlyToRect), geometricScale, splashFlyScaleX, splashFlyScaleY, landedProgress, targetAlpha, splashLastFlyRaw, splashLastFlyPos)
+                + String.format(Locale.US, " inkTarget=[%.3f,%.3f] inkFinal=[%.3f,%.3f] inkErr=[%.4f,%.4f] inkErrAbs=%.4f",
+                splashLastInkTargetX, splashLastInkTargetY, splashLastInkFinalX, splashLastInkFinalY, splashLastInkErrX, splashLastInkErrY, Math.max(Math.abs(splashLastInkErrX), Math.abs(splashLastInkErrY)))
                 + " " + ringDiagBeforeClear);
         maybeFinishSplashSequence(realtimeMs);
     }
@@ -1053,7 +1218,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     private void refreshSplashPlateVisibility(String source) {
         if (splashPlate == null) return;
-        boolean quickVisible = quickReviewRoot != null && quickReviewRoot.getVisibility() == View.VISIBLE;
+        boolean quickVisible = quickReviewVisible;
         StringBuilder sb = new StringBuilder();
         if (splashComposeReason != null && splashComposeReason.length() > 0) sb.append(splashComposeReason);
         if (quickVisible) { if (sb.length() > 0) sb.append(','); sb.append("quickReview"); }
@@ -1061,12 +1226,44 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         String reason = hide ? sb.toString() : "none";
         if (hide != splashPlateHidden) {
             splashPlateHidden = hide;
+            if (hide) stopSplashPlateShimmer("hidden:" + reason);
             long elapsed = splashCreateElapsed > 0L ? SystemClock.elapsedRealtime() - splashCreateElapsed : 0L;
             Log.i(TAG, "SPLASH_STATE state=plateAvoidance elapsedMs=" + elapsed + " hidden=" + hide + " reason=" + reason + " source=" + source + " durationMs=" + SPLASH_PLATE_FADE_MS);
         }
         if (splashWordSettled && splashWordFlyAnim == null) {
             animateSplashPlateAlpha(hide ? 0f : SPLASH_PLATE_ALPHA, source + ":" + reason);
+            if (hide) stopSplashPlateShimmer("hidden:" + reason);
+            else if (splashUiResumed) startSplashPlateShimmer("visible:" + source);
         }
+    }
+
+    /** v0.5.4 shimmer lifecycle: only while plate is visible, unobstructed and resumed. */
+    private void startSplashPlateShimmer(String reason) {
+        if (splashPlate == null || !splashShimmerEnabled || !splashUiResumed || splashPlateHidden
+                || !splashWordSettled || splashWordFlyAnim != null) return;
+        if (splashPlate.getAlpha() <= 0.001f && splashPlateTargetAlpha <= 0.001f) return;
+        if (!splashPlate.isShimmerRunning()) {
+            splashPlate.startShimmer();
+            Log.i(TAG, "SPLASH_STATE state=plateShimmer start reason=" + reason + " periodMs=" + FlowingPlateView.SHIMMER_PERIOD_MS
+                    + " alpha=" + String.format(Locale.US, "%.3f", splashPlate.getAlpha()) + " enabled=" + splashShimmerEnabled);
+        }
+    }
+
+    private void stopSplashPlateShimmer(String reason) {
+        if (splashPlate != null && splashPlate.isShimmerRunning()) {
+            splashPlate.stopShimmer();
+            Log.i(TAG, "SPLASH_STATE state=plateShimmer stop reason=" + reason);
+        }
+    }
+
+    /** Instrumentation only: toggles the bottom Thyme shimmer for the on/off idle A/B run. */
+    public void setSplashShimmerEnabledForTest(boolean on) {
+        runOnUiThread(() -> {
+            splashShimmerEnabled = on;
+            if (splashPlate != null) splashPlate.setShimmerEnabled(on);
+            if (on) startSplashPlateShimmer("test_on"); else stopSplashPlateShimmer("test_off");
+            Log.i(TAG, "SPLASH_STATE state=plateShimmer config enabled=" + on + " running=" + (splashPlate != null && splashPlate.isShimmerRunning()));
+        });
     }
 
     private void animateSplashPlateAlpha(float target, String reason) {
@@ -1078,6 +1275,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         }
         float current = splashPlate.getAlpha();
         splashPlateTargetAlpha = target;
+        if (target <= 0f) stopSplashPlateShimmer("fade_out:" + reason);
         if (Math.abs(current - target) < 0.001f) { splashPlate.setAlpha(target); return; }
         Log.i(TAG, "SPLASH_STATE state=plateFadeStart elapsedMs=" + (SystemClock.elapsedRealtime() - splashCreateElapsed)
                 + String.format(Locale.US, " fromAlpha=%.3f targetAlpha=%.3f durationMs=%d reason=%s", current, target, SPLASH_PLATE_FADE_MS, reason));
@@ -1099,6 +1297,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private void cleanupSplashForLifecycle(String why) {
         // Hotfix v0.4.2 alpha fallback: a lifecycle interruption must not strand the
         // previewView at the alpha 0f installed by showColdSplash.
+        stopSplashPlateShimmer("lifecycle:" + why);
         if (previewView != null) previewView.setAlpha(1f);
         splashHandler.removeCallbacks(splashGatePoll);
         splashHandler.removeCallbacks(splashOverlayPoll);
@@ -1155,6 +1354,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         if (lifecycleRegistry.getCurrentState() != Lifecycle.State.RESUMED) lifecycleRegistry.setCurrentState(Lifecycle.State.RESUMED);
         startLevelSensorIfEnabled();
         if (splashWordmarkLayer != null && composeFirstFrameReady) startSplashOverlayPoll();
+        if (splashWordSettled && !splashPlateHidden) startSplashPlateShimmer("resume");
         scheduleBridgeProofIfEnabled();
     }
 
@@ -1204,7 +1404,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             String cmd = new String(java.nio.file.Files.readAllBytes(cf.toPath()), "UTF-8").trim();
             if (cmd.equals(lastDebugCommand) || cmd.isEmpty()) return;
             lastDebugCommand = cmd;
-            String[] p = cmd.split(":", 3);
+            String[] p = cmd.split(":", 5);
             String res = "unknown";
             if ("setParam".equals(p[0]) && p.length >= 3) { setParam(p[1], Integer.parseInt(p[2])); res = "setParam " + p[1] + "=" + p[2]; }
             else if ("resetParam".equals(p[0]) && p.length >= 2) { resetParam(p[1]); res = "resetParam " + p[1]; }
@@ -1216,6 +1416,11 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             else if ("rotate".equals(p[0]) && p.length >= 2) { int d = Math.floorMod(Integer.parseInt(p[1]), 360); field("deviceRotation").setInt(this, d); call("applyOverlayOrientation", d); res = "rotate " + d; }
             else if ("setting".equals(p[0]) && p.length >= 3) { setting(p[1], p[2]); res = "setting " + p[1] + "=" + p[2]; }
             else if ("rawCompute".equals(p[0]) && p.length >= 3) { rawComputeConfig(p[1], Integer.parseInt(p[2])); res = "rawCompute " + p[1] + "/" + p[2]; }
+            else if ("splashShimmer".equals(p[0]) && p.length >= 2) { setSplashShimmerEnabledForTest("on".equals(p[1]) || "1".equals(p[1])); res = "splashShimmer " + p[1]; }
+            else if ("levelFake".equals(p[0]) && p.length >= 2) {
+                if ("off".equals(p[1])) { levelFakeActive = false; res = "levelFake off"; }
+                else if (p.length >= 4) { levelFakeGx = Float.parseFloat(p[1]); levelFakeGy = Float.parseFloat(p[2]); levelFakeGz = Float.parseFloat(p[3]); levelFakeActive = true; res = "levelFake " + p[1] + "," + p[2] + "," + p[3]; }
+            }
             Log.i(TAG, "DEBUG_CMD " + res);
             java.io.File lf = new java.io.File(ext, "phase2_command_log.txt");
             java.io.FileOutputStream lo = new java.io.FileOutputStream(lf, true); lo.write((res + "\n").getBytes("UTF-8")); lo.close();
@@ -1224,6 +1429,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     @Override protected void onPause() {
         splashUiResumed = false;
+        stopSplashPlateShimmer("onPause");
         cleanupSplashForLifecycle("onPause");
         stopLevelSensor();
         super.onPause();
@@ -1445,7 +1651,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public void shutter() { post(new Runnable() { public void run() { call("onShutterClick"); } }); }
     public void tripodCancel() { }
     public void hapticDial(int major) { post(new Runnable() { public void run() { call("nativeDialHaptic", major == 0 ? 0 : 1); } }); }
-    public void thumbnail() { post(new Runnable() { public void run() { call("openLatestThumbnail"); } }); }
+    /** v0.5.4: thumbnail tile opens the native Compose Quick Review instead of jumping to Gallery. */
+    public void thumbnail() { post(new Runnable() { public void run() { openQuickReviewInternal(null, false); } }); }
     /** Phase 3 live thumbnail tile: snapshot of LegacyActivity's own thumb ImageView (no extra decode). */
     public Bitmap thumbnailBitmap() {
         try {
@@ -1457,10 +1664,65 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         } catch (Throwable ignored) {}
         return null;
     }
-    public void openQuickReview() { thumbnail(); }
+    public void openQuickReview() { post(new Runnable() { public void run() { openQuickReviewInternal(null, false); } }); }
     public String lookProbe() { return lookProbeJson().toString(); }
     public String captureRecords() { JSONArray a = new JSONArray(); synchronized (captureRecordsLock) { for (CaptureRecord r : captureRecords) a.put(r.toJson()); } return a.toString(); }
-    public String quickReviewInfo() { JSONObject o = new JSONObject(); try { o.put("open", false); o.put("zoom100", false); } catch (Throwable ignored) {} return o.toString(); }
+    public String quickReviewInfo() { return app.thyme108.compose.ui.review.QuickReviewUi.infoJson(); }
+
+    private void openQuickReviewInternal(CaptureRecord preferred, boolean auto) {
+        try {
+            if (quickReviewVisible) app.thyme108.compose.ui.review.QuickReviewUi.dismiss(this, "reopen");
+            if (preferred == null && (getBool("busy") || getBool("b2Active") || getBool("captureCallActive"))) {
+                toast("拍摄或保存进行中，稍后打开快检");
+                return;
+            }
+            CaptureRecord rec = preferred != null ? preferred : latestCaptureRecord();
+            if (rec == null) rec = historicalLatestRecord();
+            if (rec == null) { toast("暂无可快检的照片"); return; }
+            app.thyme108.compose.ui.review.QuickReviewUi.open(this, rec.toJson().toString(), auto);
+        } catch (Throwable t) {
+            Log.w(TAG, "QUICK_REVIEW open fail " + t);
+        }
+    }
+
+    /** Called by QuickReviewUi.open on the UI thread. */
+    public void onQuickReviewOpened(boolean auto) {
+        quickReviewVisible = true;
+        quickReviewActive = true;
+        quickSuspendAssist();
+        if (analysisView != null) analysisView.setVisibility(View.INVISIBLE);
+        refreshSplashPlateVisibility("quickReviewOpen");
+        Log.i(TAG, "QUICK_REVIEW event=open auto=" + auto + " active=true");
+    }
+
+    /** Called by QuickReviewUi.dismiss; restores camera assist and the splash plate avoidance. */
+    public void onQuickReviewClosed(String reason) {
+        quickReviewVisible = false;
+        quickReviewActive = false;
+        if (analysisView != null) analysisView.setVisibility(View.VISIBLE);
+        quickWakeAssist();
+        refreshSplashPlateVisibility("quickReviewClosed");
+        Log.i(TAG, "QUICK_REVIEW event=close reason=" + reason + " active=false splashPlateHidden=" + splashPlateHidden);
+    }
+
+    /** Called after the linked DNG/JPEG/private-copy delete fully succeeded. */
+    public void onQuickReviewDeleted(String dngName) {
+        try {
+            synchronized (captureRecordsLock) {
+                if (dngName != null && !dngName.isEmpty()) captureRecords.removeIf(r -> dngName.equals(r.dngName));
+            }
+        } catch (Throwable ignored) {}
+        thumbRefreshSeq++;
+        quickRefreshThumbnail();
+        toast("已连带删除 DNG + 配对 JPEG + 私有副本");
+        Log.i(TAG, "QUICK_REVIEW event=delete ok=true dngName=" + dngName + " thumbRefreshSeq=" + thumbRefreshSeq + " remainingRecords=" + captureRecordCount());
+    }
+
+    public void openQuickReviewGallery(String uri) {
+        post(new Runnable() { public void run() {
+            try { openGalleryUri(android.net.Uri.parse(uri)); } catch (Throwable t) { Log.w(TAG, "QUICK_REVIEW gallery fail " + t); }
+        }});
+    }
     public void importLookCubeSaf() { post(new Runnable() { public void run() { try { android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT); i.addCategory(android.content.Intent.CATEGORY_OPENABLE); i.setType("*/*"); startActivityForResult(i, REQ_SAF_CUBE_IMPORT); } catch (Throwable t) { Log.w(TAG, "importLookCubeSaf " + t); } } }); }
     public void master() { post(new Runnable() { public void run() { call("onMasterToggle"); } }); }
     public void flash() { post(new Runnable() { public void run() { call("onFlashClick"); } }); }
@@ -1474,6 +1736,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     @Override protected void onCaptureSaved(CaptureRecord rec) {
         captureSavedSeq++;
         if (rec != null) latestMediaId = rec.id;
+        if (isAutoQuickReviewEnabled() && rec != null && !isFocusBracketSequenceRunning() && !isRawStackSequenceRunning()) {
+            openQuickReviewInternal(rec, true);
+        }
     }
 
     private void nativeSetParam(final String kind, final int value) throws Exception {
@@ -1732,6 +1997,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("splashActive", splashActive);
             o.put("splashComposeFirstFrame", composeFirstFrameReady);
             o.put("splashPlateAlpha", splashPlate == null ? 0.0 : (double) splashPlate.getAlpha());
+            o.put("splashShimmerEnabled", splashShimmerEnabled);
+            o.put("splashShimmerRunning", splashPlate != null && splashPlate.isShimmerRunning());
             // Hotfix v0.4.2 evidence fields: previewView alpha / view-stack z-order.
             o.put("previewAlpha", previewView == null ? -1.0 : (double) previewView.getAlpha());
             o.put("previewVisible", previewView != null && previewView.getVisibility() == View.VISIBLE);
@@ -1762,7 +2029,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("lookCubeName", String.valueOf(getVal("cubeName")));
             o.put("lookCubeSize", getInt("cubeSize"));
             o.put("lookError", String.valueOf(getVal("lookLastError")));
-            o.put("quickReviewOpen", quickReviewRoot != null && quickReviewRoot.getVisibility() == View.VISIBLE);
+            o.put("quickReviewOpen", quickReviewVisible);
+            o.put("thumbRefreshSeq", thumbRefreshSeq);
             o.put("captureRecordCount", captureRecordCount());
             o.put("safCubeSeq", safCubeSeq);
             o.put("safCubeResult", safCubeResult);

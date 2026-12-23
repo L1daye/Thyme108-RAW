@@ -609,10 +609,12 @@ private fun RawStatsChart(data: RawStatsData, unit: Dp) {
  * clear of WAVEFORM / RAW: DNG and the electronic-level readout.
  */
 @Composable
-fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: Int) {
+fun BoxScope.RawStatsToast(rawStatsJson: String?, seq: Int, unit: Dp, rotation: Int, suppressed: Boolean = false) {
     val data = remember(rawStatsJson) { parseRawStats(rawStatsJson) }
     var dismissedSeq by remember { mutableIntStateOf(-1) }
-    val show = seq > 0 && seq != dismissedSeq && data != null
+    // v0.5.4: while the enlarged RAW container is expanded it intentionally dismisses this
+    // transient toast (never overlapping it); the 6.5s timer still runs from the capture.
+    val show = seq > 0 && seq != dismissedSeq && data != null && !suppressed
     LaunchedEffect(seq, show) {
         if (show) {
             delay(6500L)

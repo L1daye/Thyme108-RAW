@@ -101,17 +101,27 @@ private class LevelPathCache(val s: Float) {
             p.moveTo(cos(t) * (R - len * s), sin(t) * (R - len * s)); p.lineTo(cos(t) * R, sin(t) * R)
         }
     }
-    val tipsAll: Path = Path().apply {
+    /**
+     * v0.5.4 dynamic roll pointers.  The two small triangles are no longer welded to 0/180:
+     * every frame the cached Path is rewound and rebuilt at (0 + roll, 180 + roll), clamped
+     * to the ±15° arc.  roll=0 therefore points exactly at the 0° tick, and the coreBlend
+     * colour state turns both pointers green together with the horizon on lock.
+     */
+    val tipsDynamic: Path = Path()
+    fun updateTips(rollDeg: Float) {
+        val r = rollDeg.coerceIn(-15f, 15f)
+        tipsDynamic.rewind()
         for (center in listOf(0f, 180f)) {
-            val a = center * Math.PI.toFloat() / 180f
+            val a = (center + r) * Math.PI.toFloat() / 180f
             val cs = cos(a)
             val sn = sin(a)
             fun rx(x: Float, y: Float) = x * cs - y * sn
             fun ry(x: Float, y: Float) = x * sn + y * cs
             val R = 134f * s
-            moveTo(rx(R - 2f * s, 0f), ry(R - 2f * s, 0f))
-            lineTo(rx(R - 9f * s, -3.1f * s), ry(R - 9f * s, -3.1f * s))
-            lineTo(rx(R - 9f * s, 3.1f * s), ry(R - 9f * s, 3.1f * s)); close()
+            tipsDynamic.moveTo(rx(R - 2f * s, 0f), ry(R - 2f * s, 0f))
+            tipsDynamic.lineTo(rx(R - 9f * s, -3.1f * s), ry(R - 9f * s, -3.1f * s))
+            tipsDynamic.lineTo(rx(R - 9f * s, 3.1f * s), ry(R - 9f * s, 3.1f * s))
+            tipsDynamic.close()
         }
     }
     val needle: Path = Path().apply { moveTo(0f, -90f * s); lineTo(0f, -22f * s); moveTo(0f, 22f * s); lineTo(0f, 90f * s) }
@@ -258,7 +268,9 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
             val pitchPtr = Path()
 
             fun DrawScope.coreBlend(path: Path, width: Float, alpha: Float) {
-                drawPath(path, Color.Black.copy(alpha = .68f), style = Stroke((width + 1.8f) * s, cap = StrokeCap.Round))
+                // v0.5.4: lighter, thinner dark under-stroke keeps bright-scene legibility while
+                // letting the bright-field readout feel airy in optical, minimal and topdown.
+                drawPath(path, Color.Black.copy(alpha = .34f), style = Stroke((width + 1.2f) * s, cap = StrokeCap.Round))
                 drawPath(path, ink.copy(alpha = alpha * (1f - n)), style = Stroke(width * s, cap = StrokeCap.Round))
                 if (n > .002f) drawPath(path, green.copy(alpha = alpha * n), style = Stroke(width * s, cap = StrokeCap.Round))
             }
@@ -307,7 +319,8 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                         }
                         coreBlend(levelArt.tickMajor, 1.12f, .93f)
                         coreBlend(levelArt.tickMinor, .72f, .76f)
-                        coreBlend(levelArt.tipsAll, .9f, .95f)
+                        levelArt.updateTips(roll)
+                        coreBlend(levelArt.tipsDynamic, .9f, .95f)
                         // thin needle + hollow diamond pitch cursor (vertical rail, centre gap)
                         coreBlend(levelArt.needle, .8f, .64f)
                         coreBlend(levelArt.pitchTicksAll, .75f, .78f)
@@ -341,7 +354,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                 // v0.9.30 top-down minimal double cross: no rings, no tick bars, no centre text.
                 val tdColor = lerp(Color.White, green, tg)
                 fun DrawScope.tdStroke(path: Path, width: Float, alpha: Float) {
-                    drawPath(path, Color.Black.copy(alpha = .68f), style = Stroke((width + 1.8f) * s, cap = StrokeCap.Round))
+                    drawPath(path, Color.Black.copy(alpha = .34f), style = Stroke((width + 1.2f) * s, cap = StrokeCap.Round))
                     drawPath(path, tdColor.copy(alpha = alpha), style = Stroke(width * s, cap = StrokeCap.Round))
                 }
                 withTransform({ translate(cx, cy); rotate(uiAngle, Offset.Zero) }) {

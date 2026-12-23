@@ -202,6 +202,7 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val captureRecordCount: Int get() = json.optInt("captureRecordCount", 0)
     val captureSavedSeq: Long get() = json.optLong("captureSavedSeq", 0L)
     val latestMediaId: Long get() = json.optLong("latestMediaId", 0L)
+    val thumbRefreshSeq: Long get() = json.optLong("thumbRefreshSeq", 0L)
     val safCubeSeq: Int get() = json.optInt("safCubeSeq", 0)
     val safCubeResult: String get() = json.optString("safCubeResult", "")
     val safCubeState: String get() = json.optString("safCubeState", "")
@@ -244,7 +245,7 @@ class CameraState(val json: JSONObject = JSONObject()) {
         versionName, aeLockAvailable, aeLocked, aebActive, aebArmed, aebCount, aebEtaSec,
         aebIndex, aebStepEv, aebStepTenths, autoQuickReview, awbLockAvailable, awbLocked,
         b2Active, backlightOffCapture, burstActive, burstCount, burstIntervalSec, busy,
-        captureCallActive, captureSavedSeq, latestMediaId, countdown, countdownRemaining,
+        captureCallActive, captureSavedSeq, latestMediaId, thumbRefreshSeq, countdown, countdownRemaining,
         countdownRunning, cropAspect, dngLookMetadataEnabled, dngLosslessEnabled, ettrEnabled,
         evUnits, ettrAppliedEv, exifArtistEnabled, exifArtistText, exifCopyrightEnabled, exifCopyrightText,
         exifGpsEnabled, fDiopter, falseColorEnabled, flashMode, focusAuto, focusBracket.toString(),

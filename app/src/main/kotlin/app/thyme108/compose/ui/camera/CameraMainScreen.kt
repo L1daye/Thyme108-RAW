@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -122,7 +124,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
         }
     }
     // Thumbnail only changes on a new saved capture (sequence/media id); never re-decode every s.
-    LaunchedEffect(activity, state.captureSavedSeq, state.latestMediaId) {
+    LaunchedEffect(activity, state.captureSavedSeq, state.latestMediaId, state.thumbRefreshSeq) {
         val b = withContext(Dispatchers.Default) { activity.thumbnailBitmap() }
         if (b != null) thumbnail = b.asImageBitmap()
     }
@@ -189,42 +191,29 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onClick = { activity.histNext() },
                     modifier = Modifier.align(Alignment.TopStart),
                 )
-                RawBadge(
-                    unit, state.rotation, rawMenuOpen,
-                    onClick = { rawMenuOpen = !rawMenuOpen },
-                    modifier = Modifier.align(Alignment.TopStart),
-                )
-                val rdeg = ((state.rotation % 360) + 360) % 360
-                val menuPlacement = when (rdeg) {
-                    90 -> UiPlacement(8f, 28f, -90f)
-                    180 -> UiPlacement(125f, 114f, 180f)
-                    270 -> UiPlacement(8f, 28f, 90f)
-                    else -> UiPlacement(125f, 114f, 0f)
-                }
-                val rawOrigin = when (rdeg) {
-                    90 -> TransformOrigin(1f, 1f)
-                    180 -> TransformOrigin(1f, 1f)
-                    270 -> TransformOrigin(0f, 0f)
-                    else -> TransformOrigin(1f, 0f) // top-right anchor before rotation
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = rawMenuOpen,
-                    enter = scaleIn(animationSpec = ThymeSlowSpatialSpring, initialScale = .86f, transformOrigin = rawOrigin) + fadeIn(ThymeSlowEffectsSpring),
-                    exit = scaleOut(animationSpec = ThymeSlowSpatialSpring, targetScale = .86f, transformOrigin = rawOrigin) + fadeOut(ThymeSlowEffectsSpring),
-                    modifier = Modifier.align(Alignment.TopStart),
-                ) {
-                    RawQuickMenu(
-                        state, unit,
-                        onDismiss = { rawMenuOpen = false },
-                        onMode = { mode, frames -> activity.rawComputeConfig(mode, frames) },
-                        onStop = { activity.rawComputeCancel() },
-                        modifier = Modifier
-                            .offset(x = (menuPlacement.x * u).dp, y = (menuPlacement.y * u).dp)
-                            .graphicsLayer { rotationZ = menuPlacement.angle },
+                // v0.5.4 RAW: DNG container transform. A transparent full-viewfinder scrim
+                // catches outside taps while expanded; the pill itself morphs into the panel
+                // anchored at its own corner instead of a detached card on the other side.
+                if (rawMenuOpen) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                            ) { rawMenuOpen = false }
+                            .semantics { contentDescription = "计算 RAW 面板外空白，点击收起" },
                     )
                 }
+                RawComputeControl(
+                    state, unit, state.rotation, rawMenuOpen,
+                    onToggle = { rawMenuOpen = !rawMenuOpen },
+                    onDismiss = { rawMenuOpen = false },
+                    onMode = { mode, frames -> activity.rawComputeConfig(mode, frames) },
+                    onStop = { activity.rawComputeCancel() },
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
                 PreviewHint(hint, hint.isNotEmpty(), Modifier.align(Alignment.BottomCenter).padding(bottom = (10f * u).dp))
-                RawStatsToast(rawStatsJson, state.rawStatsSeq, unit, state.rotation)
+                RawStatsToast(rawStatsJson, state.rawStatsSeq, unit, state.rotation, suppressed = rawMenuOpen)
             }
             Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
                 val onSlotClick: (String) -> Unit = { kind ->
