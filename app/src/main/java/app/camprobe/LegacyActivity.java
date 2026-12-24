@@ -5094,6 +5094,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         }});
     }
 
+    /** Window-level light feedback for Compose host: visible above the ComposeView, never a status. */
+    private void systemHint(final String s) {
+        try { Toast.makeText(getApplicationContext(), s, Toast.LENGTH_LONG).show(); } catch (Throwable t) {}
+    }
+
     /** Insurance only: watcher's finally remains the primary reset/cleanup path. */
     private void b2SafetyReset(String why) {
         final ThymeB2Bridge.Session s = b2Session;
@@ -6276,11 +6281,17 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             toast(msg + (disarmedAeb ? " · 已解除 AEB 待命" : "") + (disarmedFocus ? " · 已解除包围对焦待命" : ""));
         } else if (ThymeLinearRaw.MODE_BIN2.equals(mode) || ThymeLinearRaw.MODE_BIN3.equals(mode)) {
             String msg = "计算 RAW · " + rawComputeModeLabel(mode) + " · 单帧 Linear DNG";
-            setStatus(msg);
-            toast(msg + " · 暂跳过 Bayer LSC Opcode，中性线性输出");
+            // Mode selection is transient feedback, not capture progress: never populate the
+            // long-lived status line that drives the Compose CaptureStatus capsule.
+            String hint = msg + " · 暂跳过 Bayer LSC Opcode，中性线性输出";
+            ThymeLogger.event("RAW_COMPUTE", "HINT mode=" + mode + " text=\"" + hint + "\"");
+            systemHint(hint);
         } else {
+            // Clear only a stale native status; the off confirmation itself is toast-only.
             setStatus("");
-            toast("计算 RAW 已关闭 · 恢复原 108MP CFA 路径");
+            String hint = "计算 RAW 已关闭 · 恢复原 108MP CFA 路径";
+            ThymeLogger.event("RAW_COMPUTE", "HINT mode=off text=\"" + hint + "\"");
+            systemHint(hint);
         }
         refreshDrawerState();
     }

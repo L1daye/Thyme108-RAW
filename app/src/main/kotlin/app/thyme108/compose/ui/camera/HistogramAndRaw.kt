@@ -142,7 +142,7 @@ fun HistogramCard(
             .padding(horizontal = (6f * u).dp, vertical = (5f * u).dp),
     ) {
         Text(
-            histLabel(state.histMode),
+            if (state.waveformMode == "on") "WAVEFORM" else histLabel(state.histMode),
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = (9f * u).sp,
             lineHeight = (10f * u).sp,

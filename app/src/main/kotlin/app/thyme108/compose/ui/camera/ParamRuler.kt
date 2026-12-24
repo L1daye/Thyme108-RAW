@@ -307,6 +307,7 @@ fun ParamRuler(
             val minIndex = maxOf(0, floor(pos - center / stepPx).toInt() - 1)
             val maxIndex = minOf(lastIndex, ceil(pos + center / stepPx).toInt() + 1)
             fun xOf(i: Int): Float = center + (i - pos) * stepPx
+            fun xOfFraction(i: Float): Float = center + (i - pos) * stepPx
             val dofMode = kind == "focus"
 
             // Fine subdivisions sit behind the numbered ticks.
@@ -375,17 +376,36 @@ fun ParamRuler(
                     drawRoundRect(Color(0x3DF5BE00), Offset(left, 32f * s), Size(maxOf(2f * s, right - left), 11f * s), CornerRadius(3f * s))
                     drawLine(Color(0xD6F5BE00), Offset(xNear, 26f * s), Offset(xNear, 45f * s), 1f * s)
                     drawLine(Color(0xD6F5BE00), Offset(xFar, 26f * s), Offset(xFar, 45f * s), 1f * s)
-                    val xH = xOf(focusIndexForDiopter(dof.hyperfocalDiopter).roundToInt())
+                    val xH = xOfFraction(focusIndexForDiopter(dof.hyperfocalDiopter))
                     val p = androidx.compose.ui.graphics.Path().apply {
                         moveTo(xH, 22f * s); lineTo(xH - 4.5f * s, 28f * s); lineTo(xH, 34f * s); lineTo(xH + 4.5f * s, 28f * s); close()
                     }
                     drawPath(p, Color(0xFFF5BE00))
-                    val msg = "景深 ${dofDistanceLabel(dof.nearM)} – ${dofDistanceLabel(dof.farM)} · 超焦距 ${dofDistanceLabel(dof.hyperfocalM)} · 估 CoC0.0083mm"
-                    val lay = dynamicTextLayouts.getOrPut(msg) { textMeasurer.measure(msg, TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp)) }
+                    val pre = "景深 ${dofDistanceLabel(dof.nearM)} – ${dofDistanceLabel(dof.farM)} · "
+                    val post = "超焦距 ${dofDistanceLabel(dof.hyperfocalM)} · 估 CoC0.0083mm"
+                    val pillStyle = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = (10.5f * u).sp)
+                    val preLay = dynamicTextLayouts.getOrPut("dof:pre:$pre") { textMeasurer.measure(pre, pillStyle) }
+                    val postLay = dynamicTextLayouts.getOrPut("dof:post:$post") { textMeasurer.measure(post, pillStyle) }
+                    // Inline vector twin of the amber hyperfocal diamond, inside the DOF capsule
+                    // directly before "超焦距". It shares the pill's measurement so it can never
+                    // cover the tick numerals or the capsule copy.
+                    val iconSlot = 11f * s
+                    val contentW = preLay.size.width + iconSlot + postLay.size.width
                     val padX = 8f * s; val padY = 2.5f * s
-                    drawRoundRect(pillColor, Offset(center - lay.size.width / 2f - padX, 66f * s - lay.size.height / 2f - padY), Size(lay.size.width + 2 * padX, lay.size.height + 2 * padY), CornerRadius(lay.size.height / 2f + padY))
-                    drawRoundRect(onSurface.copy(alpha = .18f), Offset(center - lay.size.width / 2f - padX, 66f * s - lay.size.height / 2f - padY), Size(lay.size.width + 2 * padX, lay.size.height + 2 * padY), CornerRadius(lay.size.height / 2f + padY), style = Stroke(1f * s))
-                    drawText(lay, color = onSurface.copy(alpha = .92f), topLeft = Offset(center - lay.size.width / 2f, 66f * s - lay.size.height / 2f))
+                    val contentH = maxOf(preLay.size.height, postLay.size.height)
+                    val pillTop = 66f * s - contentH / 2f - padY
+                    val pillLeft = center - contentW / 2f - padX
+                    drawRoundRect(pillColor, Offset(pillLeft, pillTop), Size(contentW + 2 * padX, contentH + 2 * padY), CornerRadius(contentH / 2f + padY))
+                    drawRoundRect(onSurface.copy(alpha = .18f), Offset(pillLeft, pillTop), Size(contentW + 2 * padX, contentH + 2 * padY), CornerRadius(contentH / 2f + padY), style = Stroke(1f * s))
+                    val contentLeft = center - contentW / 2f
+                    drawText(preLay, color = onSurface.copy(alpha = .92f), topLeft = Offset(contentLeft, 66f * s - preLay.size.height / 2f))
+                    val iconX = contentLeft + preLay.size.width + iconSlot / 2f
+                    val iconY = 66f * s
+                    val icon = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(iconX, iconY - 4.2f * s); lineTo(iconX - 3.3f * s, iconY); lineTo(iconX, iconY + 4.2f * s); lineTo(iconX + 3.3f * s, iconY); close()
+                    }
+                    drawPath(icon, Color(0xFFF5BE00))
+                    drawText(postLay, color = onSurface.copy(alpha = .92f), topLeft = Offset(contentLeft + preLay.size.width + iconSlot, 66f * s - postLay.size.height / 2f))
                 }
             }
 

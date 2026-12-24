@@ -50,6 +50,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -156,7 +157,10 @@ fun ViewfinderOverlays(
         focusVisible = false
     }
 
-    Box(Modifier.fillMaxSize()) {
+    // Gesture-driven overlays (notably FocusMatrixReticle) may be centred on the very edge of
+    // the framebuffer. Keep their drawing inside this 430 x 573.333 viewfinder; sibling cards
+    // such as HistogramCard, RawComputeControl and RawStatsToast live outside this clipped Box.
+    Box(Modifier.fillMaxSize().clipToBounds()) {
         if (!state.independentAeEnabled) {
             // Blank tap layer; the independent-AE drag layer owns the gesture when enabled.
             Box(Modifier.fillMaxSize().pointerInput(Unit) {
@@ -587,10 +591,12 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
     val statusText = state.status
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(active, statusText) {
-        if (active || statusText.isNotEmpty()) {
+        // Guard: only live capture stages or a real capture outcome may show the wavy progress
+        // capsule. Mode-selection advisories such as "计算 RAW · BIN…" must never trigger it.
+        if (active || isCaptureOutcomeStatus(statusText)) {
             visible = true
             // Completion/final states stay readable briefly, then fade out by themselves.
-            if (!active && statusText.isNotEmpty()) {
+            if (!active) {
                 delay(1800L)
                 visible = false
             }
@@ -677,6 +683,19 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
             }
         }
     }
+}
+
+/** Native statuses emitted when a real still/sequence finishes or fails (never mode switches). */
+private fun isCaptureOutcomeStatus(status: String): Boolean {
+    val s = status.trim()
+    if (s.isEmpty()) return false
+    val done = s.startsWith("已保存") || s.startsWith("HDR 完成") || s.startsWith("堆栈完成") ||
+        s.startsWith("AEB 完成") || s.startsWith("包围对焦完成")
+    val failed = s.startsWith("拍摄失败") || s.startsWith("保存失败") || s.startsWith("封装失败") ||
+        s.startsWith("请求失败") || s.startsWith("会话失败") || s.startsWith("108MP 配置失败") ||
+        s.startsWith("分配失败") || s.startsWith("DNG 封装失败") || s.startsWith("RAW16 超时") ||
+        s.startsWith("RAW16 数据不完整") || s.startsWith("已拒绝保存")
+    return done || failed
 }
 
 @Composable

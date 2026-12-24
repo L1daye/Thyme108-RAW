@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -97,12 +98,44 @@ private fun FlashGlyph(mode: Int) {
 private fun MeterGlyph(mode: Int) {
     val c = MaterialTheme.colorScheme.onSurface
     Canvas(Modifier.size(24.dp)) {
-        val w = size.width; val h = size.height
-        val r = w * if (mode == 0) .32f else if (mode == 1) .26f else .13f
-        drawCircle(c, r, center = androidx.compose.ui.geometry.Offset(w / 2, h / 2), style = Stroke(2.dp.toPx()))
-        if (mode == 1) drawCircle(c, r * .45f)
-        if (mode == 2) drawCircle(c)
-        if (mode == 0) drawCircle(c, r * .28f)
+        // v0.5.7: one camera-reticle language on a 24dp canvas with a uniform 1.8dp stroke.
+        // Four rounded corner brackets frame all three modes; only the interior differs.
+        val w = size.width
+        val h = size.height
+        val center = Offset(w / 2f, h / 2f)
+        val stroke = 1.8.dp.toPx()
+        val inset = 2.6.dp.toPx()
+        val arm = 3.9.dp.toPx()
+        fun bracket(x: Float, y: Float, dx: Float, dy: Float) {
+            drawLine(c, Offset(x + dx * arm, y), Offset(x, y), stroke, StrokeCap.Round)
+            drawLine(c, Offset(x, y), Offset(x, y + dy * arm), stroke, StrokeCap.Round)
+        }
+        val l = inset
+        val t = inset
+        val r = w - inset
+        val b = h - inset
+        bracket(l, t, 1f, 1f)
+        bracket(r, t, -1f, 1f)
+        bracket(l, b, 1f, -1f)
+        bracket(r, b, -1f, -1f)
+        when (mode.coerceIn(0, 2)) {
+            0 -> {
+                // Evaluative/average: nine quiet metering cells.
+                val step = 4.6.dp.toPx()
+                val dot = 1.05.dp.toPx()
+                for (row in -1..1) for (col in -1..1) {
+                    drawCircle(c, dot, center = Offset(center.x + col * step, center.y + row * step))
+                }
+            }
+            1 -> {
+                // Centre-weighted: one generous, clearly outlined ring.
+                drawCircle(c, 4.8.dp.toPx(), center = center, style = Stroke(stroke))
+            }
+            else -> {
+                // Spot: a single compact solid point, never a filled canvas-sized disc.
+                drawCircle(c, 2.6.dp.toPx(), center = center)
+            }
+        }
     }
 }
 
