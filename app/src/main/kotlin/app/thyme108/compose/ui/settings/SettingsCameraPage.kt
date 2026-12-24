@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.camera.gridLabel
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymePalette
 import app.thyme108.compose.ui.theme.ThymePalettes
@@ -73,7 +74,6 @@ import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.darkColorScheme
 
-private fun gridLabel(v: Int): String = when (v) { 1 -> "三分线"; 2 -> "黄金比例"; else -> "关闭" }
 private fun meterLabel(v: Int): String = when (v) { 1 -> "中心重点测光"; 2 -> "点测光"; else -> "平均测光" }
 private fun peakingModeLabel(v: String): String = when (v) { "mf" -> "仅 MF"; "always" -> "常开"; else -> "关" }
 private fun peakingColorLabel(v: String): String = when (v) { "green" -> "绿"; "yellow" -> "黄"; "white" -> "白"; else -> "红" }
@@ -96,7 +96,7 @@ fun CameraSettingsPage(
         }
         Spacer(Modifier.height(20.dp))
         SettingsGroup("VIEWFINDER", "取景与辅助") {
-            SettingLinkRow("网格类型", gridLabel(state.grid), Icons.Filled.GridOn) { onChoice("grid") }
+            SettingLinkRow("网格类型", if (state.grid == 0) "关闭" else gridLabel(state.grid), Icons.Filled.GridOn) { onChoice("grid") }
             SettingLinkRow("测光方式", meterLabel(state.metering), Icons.Filled.MyLocation) { onChoice("meter") }
             LevelSettingCard(activity, state)
             SettingSwitchRow("MF 对焦放大镜", "拖动 F 刻度时放大画面中心 3.3×，松手停留约 1.5 秒；纯预览裁切",

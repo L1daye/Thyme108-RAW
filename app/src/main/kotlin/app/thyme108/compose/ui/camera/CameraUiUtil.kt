@@ -73,7 +73,15 @@ fun formatShutterNs(ns: Long): String = when {
 fun flashLabel(mode: Int): String = when (mode and 3) { 0 -> "关"; 1 -> "自动"; 2 -> "单闪"; else -> "常亮" }
 fun meterLabel(mode: Int): String = when (mode) { 0 -> "平均"; 1 -> "中央重点"; else -> "点测" }
 fun histLabel(mode: Int): String = when (mode) { 0 -> "HISTOGRAM"; 1 -> "RGB HIST"; else -> "WAVEFORM" }
-fun gridLabel(grid: Int): String = when (grid) { 0 -> "关"; 1 -> "三分"; else -> "黄金" }
+fun gridLabel(grid: Int): String = when (grid) {
+    0 -> "关"
+    1 -> "三分线"
+    2 -> "黄金比例"
+    3 -> "对角线"
+    4 -> "中心十字"
+    5 -> "九宫+十字"
+    else -> "关"
+}
 
 /** True for the whole real capture window: prepare, capture request, B2 wait, DNG encode/write. */
 fun isCaptureActive(state: CameraState): Boolean = state.busy || state.captureCallActive || state.b2Active

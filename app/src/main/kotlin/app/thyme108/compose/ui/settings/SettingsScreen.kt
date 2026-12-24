@@ -249,8 +249,16 @@ data class SettingChoiceSpec(val key: String, val title: String, val options: Li
 
 fun settingChoiceSpec(key: String, state: CameraState): SettingChoiceSpec? = when (key) {
     "grid" -> SettingChoiceSpec("grid", "网格类型", listOf(
-        ChoiceOption("off", "关闭"), ChoiceOption("thirds", "三分线"), ChoiceOption("golden", "黄金比例")),
-        when (state.grid) { 1 -> "thirds"; 2 -> "golden"; else -> "off" })
+        ChoiceOption("off", "关闭"), ChoiceOption("thirds", "三分线"), ChoiceOption("golden", "黄金比例"),
+        ChoiceOption("diagonal", "对角线"), ChoiceOption("centerCross", "中心十字"), ChoiceOption("nineCross", "九宫+十字")),
+        when (state.grid) {
+            1 -> "thirds"
+            2 -> "golden"
+            3 -> "diagonal"
+            4 -> "centerCross"
+            5 -> "nineCross"
+            else -> "off"
+        })
     "meter" -> SettingChoiceSpec("meter", "测光方式", listOf(
         ChoiceOption("average", "平均测光"), ChoiceOption("center", "中心重点测光"), ChoiceOption("spot", "点测光")),
         when (state.metering) { 1 -> "center"; 2 -> "spot"; else -> "average" })

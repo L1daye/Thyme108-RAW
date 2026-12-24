@@ -72,7 +72,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     /**
      * v0.5.4 bottom Thyme plate: independent Java View (splash track, never MotionScheme).
-     * Draws the 10.5sp+8px italic serif wordmark with a warm-white LinearGradient highlight
+     * Draws the 10.5sp+10px italic serif wordmark with a warm-white LinearGradient highlight
      * that travels across glyphs and outer glow via a reusable Matrix.  The shimmer animator
      * is owned by this view and is started/stopped strictly by ComposeCameraActivity only
      * while the plate is visible, unobstructed and the activity is resumed.
@@ -235,7 +235,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private static final long SPLASH_PLATE_FADE_MS = 150L;
     private static final float SPLASH_PLATE_ALPHA = 0.44f;
     private static final float SPLASH_PLATE_SP = 10.5f;
-    private static final float SPLASH_PLATE_EXTRA_PX = 8f;
+    private static final float SPLASH_PLATE_EXTRA_PX = 10f;
     private static final float SPLASH_PLATE_TRACKING = 0.14f;
     private static final int SPLASH_PLATE_COLOR = 0xFFF5F5F7;
     private static final float SPLASH_PLATE_GLOW_RADIUS_DP = 6f;
@@ -1726,10 +1726,16 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                 Bitmap bm = bitmapField == null || ov == null ? null : (Bitmap) bitmapField.get(ov);
                 boolean any = getBool("peakingEnabled") || getBool("zebraEnabled") || getBool("falseColorEnabled");
                 int seq = getInt("overlayPublishSeq");
-                if (bm != null && !bm.isRecycled() && any && seq != lastOverlaySeq) {
+                // v0.5.8: onDraw rebuilds the view's display list on every invalidate. Skipping the
+                // draw when seq was unchanged therefore erased the coloured layer for a beat
+                // whenever the 85 ms UI tick raced ahead of the next published preview frame.
+                // Always draw the current published buffer; a genuinely new seq simply swaps it.
+                if (bm != null && !bm.isRecycled() && any) {
                     float s = getWidth() / 1080f;
                     c.drawBitmap(bm, null, new android.graphics.RectF(0f, 120f * s, getWidth(), 1560f * s), paint);
                     lastOverlaySeq = seq;
+                } else {
+                    lastOverlaySeq = -1;
                 }
                 if (any) postInvalidateDelayed(85L); else lastOverlaySeq = -1;
             } catch (Throwable ignored) {}
@@ -1977,6 +1983,17 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     /** Compose main-thread tap entry: returns the committed mode so the hint never trails by one tap. */
     public int flashCycleAndGetMode() { try { call("onFlashClick"); return getInt("flashMode"); } catch (Throwable t) { return -1; } }
     public int meterCycleAndGetMode() { try { call("onMeterClick"); return getInt("meteringMode"); } catch (Throwable t) { return -1; } }
+    /** Compose drawer grid tap: commit and return the new 0..5 mode synchronously for the hint. */
+    public int gridCycleAndGetMode() {
+        try {
+            int mode = cycleGridTypeAndGetMode();
+            Log.i(TAG, "GRID_COMMIT mode=" + mode + " label=" + ThymeSettings.GRID_NAMES[mode]);
+            return mode;
+        } catch (Throwable t) {
+            Log.e(TAG, "gridCycleAndGetMode", t);
+            return -1;
+        }
+    }
     public void focus(float designX, float designPageY) { post(new Runnable() { public void run() { nativeTapFocus(designX, designPageY); } }); }
     public void raw() { post(new Runnable() { public void run() { call("cycleRawMode"); } }); }
     public void setParam(String kind, int value) { post(new Runnable() { public void run() { try { nativeSetParam(kind, value); } catch (Throwable t) { Log.e(TAG, "setParam " + kind, t); } } }); }
@@ -2009,7 +2026,22 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         SharedPreferences p = p0();
         if ("keep".equals(key)) p.edit().putBoolean("keep_camera_state", "1".equals(value)).apply();
         else if ("skipJpeg".equals(key)) { boolean want = "1".equals(value); if (getBool("skipJpegOnDng") != want) call("toggleStoreMode"); }
-        else if ("grid".equals(key)) { int v = "off".equals(value) ? 0 : "thirds".equals(value) ? 1 : 2; field("gridType").setInt(this, v); p.edit().putInt("grid_type", v).apply(); }
+        else if ("grid".equals(key)) {
+            int v;
+            if ("off".equals(value)) v = ThymeSettings.GRID_OFF;
+            else if ("thirds".equals(value)) v = ThymeSettings.GRID_THIRDS;
+            else if ("golden".equals(value)) v = ThymeSettings.GRID_GOLDEN;
+            else if ("diagonal".equals(value)) v = ThymeSettings.GRID_DIAGONAL;
+            else if ("centerCross".equals(value)) v = ThymeSettings.GRID_CENTER_CROSS;
+            else if ("nineCross".equals(value)) v = ThymeSettings.GRID_NINE_CROSS;
+            else return;
+            field("gridType").setInt(this, v);
+            SharedPreferences.Editor editor = p.edit().putInt("grid_type", v);
+            if (v != ThymeSettings.GRID_OFF) editor.putInt(ThymeSettings.PREF_GRID_LAST_ON, v);
+            editor.apply();
+            call("refreshDrawerState");
+            ThymeLogger.event("GRID", "mode=" + v + " name=" + ThymeSettings.GRID_NAMES[v] + " source=settings");
+        }
         else if ("meter".equals(key)) { int v = "average".equals(value) ? 0 : "center".equals(value) ? 1 : 2; field("meteringMode").setInt(this, v); p.edit().putInt("metering_mode", v).apply(); call("updateToolButtons"); call("applyPreviewEvNow"); }
         else if ("histMode".equals(key)) { int m = Math.max(0, Math.min(2, Integer.parseInt(value))); field("histMode").setInt(this, m); p.edit().putInt("hist_mode", m).apply(); }
         else if ("levelEnabled".equals(key)) { p.edit().putBoolean("level_enabled", "1".equals(value)).apply(); if ("1".equals(value)) startLevelSensorIfEnabled(); else stopLevelSensor(); }

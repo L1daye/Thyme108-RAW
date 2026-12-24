@@ -66,8 +66,9 @@ final class ThymeSettings {
     static final String PREF_EV_INDEX = "state_ev_index";
     static final String PREF_AM_VALID = "am_snapshot_valid";
 
-    static final int GRID_OFF = 0, GRID_THIRDS = 1, GRID_GOLDEN = 2;
-    static final String[] GRID_NAMES = {"关闭", "三分线", "黄金比例"};
+    static final int GRID_OFF = 0, GRID_THIRDS = 1, GRID_GOLDEN = 2, GRID_DIAGONAL = 3,
+            GRID_CENTER_CROSS = 4, GRID_NINE_CROSS = 5;
+    static final String[] GRID_NAMES = {"关闭", "三分线", "黄金比例", "对角线", "中心十字", "九宫+十字"};
 
     static final int METER_AVERAGE = 0, METER_CENTER = 1, METER_SPOT = 2;
     static final String[] METER_NAMES = {"平均测光", "中心重点测光", "点测光"};
@@ -106,7 +107,7 @@ final class ThymeSettings {
 
     static int getGridType(SharedPreferences p) {
         int v = p.getInt(PREF_GRID_TYPE, GRID_THIRDS);
-        return (v >= GRID_OFF && v <= GRID_GOLDEN) ? v : GRID_THIRDS;
+        return (v >= GRID_OFF && v <= GRID_NINE_CROSS) ? v : GRID_THIRDS;
     }
 
     static int getMeteringMode(SharedPreferences p) {

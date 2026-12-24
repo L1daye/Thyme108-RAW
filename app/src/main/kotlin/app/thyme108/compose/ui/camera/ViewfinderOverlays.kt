@@ -177,7 +177,7 @@ fun ViewfinderOverlays(
         }
         if (state.grid != 0) GridOverlay(state.grid)
         CropFrame(state.cropAspect)
-        if (state.falseColorEnabled) FalseColorLegend(unit)
+        if (state.falseColorEnabled) FalseColorLegend(unit, state.rotation)
         if (state.grayProbePending) GraySampleFrame(state.grayFramesDone, state.grayFramesTarget)
         if (handshakeAlpha > .001f) {
             val centre = handshakeWarningCentre(state.rotation)
@@ -229,16 +229,26 @@ fun GridOverlay(grid: Int) {
     Canvas(Modifier.fillMaxSize()) {
         val c = Color.White.copy(alpha = .34f)
         val sw = 1.2.dp.toPx()
-        if (grid == 1) {
-            listOf(1f / 3f, 2f / 3f).forEach { f ->
-                drawLine(c, Offset(size.width * f, 0f), Offset(size.width * f, size.height), sw)
-                drawLine(c, Offset(0f, size.height * f), Offset(size.width, size.height * f), sw)
+        fun vertical(f: Float) = drawLine(c, Offset(size.width * f, 0f), Offset(size.width * f, size.height), sw)
+        fun horizontal(f: Float) = drawLine(c, Offset(0f, size.height * f), Offset(size.width, size.height * f), sw)
+        fun thirds() {
+            listOf(1f / 3f, 2f / 3f).forEach { f -> vertical(f); horizontal(f) }
+        }
+        when (grid) {
+            1 -> thirds()
+            2 -> listOf(.382f, .618f).forEach { f -> vertical(f); horizontal(f) }
+            3 -> {
+                drawLine(c, Offset(0f, 0f), Offset(size.width, size.height), sw)
+                drawLine(c, Offset(size.width, 0f), Offset(0f, size.height), sw)
             }
-        } else {
-            // golden-section-like thirds used by v0.9.36 黄金 grid
-            listOf(.382f, .618f).forEach { f ->
-                drawLine(c, Offset(size.width * f, 0f), Offset(size.width * f, size.height), sw)
-                drawLine(c, Offset(0f, size.height * f), Offset(size.width, size.height * f), sw)
+            4 -> {
+                vertical(.5f)
+                horizontal(.5f)
+            }
+            5 -> {
+                thirds()
+                vertical(.5f)
+                horizontal(.5f)
             }
         }
     }
@@ -266,12 +276,99 @@ fun CropFrame(aspect: String) {
     }
 }
 
+private data class FalseColorStep(val range: String, val color: Color)
+
+private val FalseColorSteps = listOf(
+    FalseColorStep("<5%", Color(0xFF6A3FD1)),
+    FalseColorStep("5–18%", Color(0xFF3AA7FF)),
+    FalseColorStep("38–46%", Color(0xFF2BCB73)),
+    FalseColorStep("54–66%", Color(0xFFFF91A6)),
+    FalseColorStep("80–94%", Color(0xFFFFC928)),
+    FalseColorStep("≥95%", Color(0xFFFF2D2D)),
+)
+
+private const val FALSE_COLOR_W_U = 112f
+private const val FALSE_COLOR_H_U = 86f
+
+/**
+ * v0.5.8 four-way FalseColorLegend centres in RAW framebuffer design coordinates.
+ * The card keeps its 112x86u reading layout and is rotated about its centre by the shared
+ * rememberShortestRotation track. Therefore 0/180 occupy 112x86u visually while 90/270 occupy
+ * 86x112u. Each seat is deliberately chosen against the full occupied boxes of the siblings:
+ *   raw fb 0   centre (62, 146.5) -> visual [6,103.5..118,189.5]; upright angle 0.
+ *              Between RawStatsToast top-left (ends ~97.4u) and RAW expanded (starts x=125u),
+ *              above the optical level and Waveform/RAW top-right stack.
+ *   raw fb 90  centre (62, 511)   -> visual [19,455..105,567]; upright angle -90.
+ *   raw fb 270 centre (62, 511)   -> visual [19,455..105,567]; upright angle +90.
+ *              Bottom-left framebuffer pocket, below the level (ends <440u), WAVEFORM/RAW
+ *              (bottom <=305u), CaptureStatus (ends <=406u) and HandshakeWarning (ends <=341u).
+ *              rot90 RawStatsToast is bottom-right (starts x≈232u); rot270 is top-left.
+ *   raw fb 180 centre (62, 473)   -> visual [6,430..118,516]; upright angle 180.
+ *              Between the level bottom (<378u) and CaptureStatus top (≈521u).
+ * All four rotated visual boxes remain strictly inside [0,430]x[0,573.333], so the parent's
+ * clipToBounds is only a safety boundary and never crops the legend.
+ */
+private fun falseColorLegendCentre(rotation: Int): Offset = when (normalizedRotation(rotation)) {
+    90, 270 -> Offset(62f, 511f)
+    180 -> Offset(62f, 473f)
+    else -> Offset(62f, 146.5f)
+}
+
 @Composable
-private fun BoxScope.FalseColorLegend(unit: Dp) {
-    val steps = listOf("<5%" to Color(0xFF6A3FD1), "5–18%" to Color(0xFF3AA7FF), "38–46%" to Color(0xFF2BCB73), "54–66%" to Color(0xFFFF91A6), "80–94%" to Color(0xFFFFC928), "≥95%" to Color(0xFFFF2D2D))
-    Column(Modifier.align(Alignment.TopStart).padding(top = 6.dp, start = 6.dp).background(Color(0xCC101014), RoundedCornerShape(8.dp)).padding(6.dp)) {
-        Text("FALSE COLOR · IRE", color = VfWhite, fontSize = 8.sp)
-        Row { steps.forEach { (s, c) -> Column(horizontalAlignment = Alignment.CenterHorizontally) { Box(Modifier.width(20.dp).height(7.dp).background(c)); Text(s, color = VfWhite, fontSize = 6.sp) } } }
+private fun BoxScope.FalseColorLegend(unit: Dp, rotation: Int) {
+    val u = unit.value
+    val upright = rememberShortestRotation(rotation)
+    val centre = falseColorLegendCentre(rotation)
+    val shape = RoundedCornerShape((10f * u).dp)
+    Column(
+        Modifier.align(Alignment.TopStart)
+            .offset(x = ((centre.x - FALSE_COLOR_W_U / 2f) * u).dp, y = ((centre.y - FALSE_COLOR_H_U / 2f) * u).dp)
+            .graphicsLayer { rotationZ = upright }
+            .size((FALSE_COLOR_W_U * u).dp, (FALSE_COLOR_H_U * u).dp)
+            .clip(shape)
+            .background(Color(0xF20D0E12), shape)
+            .border((.8f * u).dp, Color.White.copy(alpha = .20f), shape)
+            .padding(horizontal = (6f * u).dp, vertical = (5f * u).dp)
+            .semantics { contentDescription = "假色曝光 IRE 图例：<5%、5–18%、38–46%、54–66%、80–94%、≥95%" },
+    ) {
+        Text(
+            "FALSE COLOR · IRE",
+            color = VfWhite,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Bold,
+            fontSize = (8.4f * u).sp,
+            lineHeight = (10f * u).sp,
+            letterSpacing = (.055f * 8.4f * u).sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Spacer(Modifier.height((2f * u).dp))
+        Column(verticalArrangement = Arrangement.spacedBy((2f * u).dp)) {
+            FalseColorSteps.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy((6f * u).dp)) {
+                    pair.forEach { step ->
+                        Column(Modifier.weight(1f)) {
+                            Box(
+                                Modifier.fillMaxWidth().height((7f * u).dp)
+                                    .clip(RoundedCornerShape((2f * u).dp))
+                                    .background(step.color),
+                            )
+                            Spacer(Modifier.height((1f * u).dp))
+                            Text(
+                                step.range,
+                                color = VfWhite,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = (8.8f * u).sp,
+                                lineHeight = (10.5f * u).sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle().tabularNums(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

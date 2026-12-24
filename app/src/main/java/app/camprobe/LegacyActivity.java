@@ -2778,9 +2778,28 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private void toggleStoreMode(){skipJpegOnDng=!skipJpegOnDng;prefs.edit().putBoolean(ThymeSettings.PREF_SKIP_JPEG_ON_DNG,skipJpegOnDng).apply();refreshDrawerState();ThymeLogger.event("DRAWER","skip_jpeg_on_dng="+(skipJpegOnDng?1:0)+(skipJpegOnDng?" 仅DNG":" 双存"));}
 
     private void toggleGridFromDrawer(){
-        int last=prefs.getInt(ThymeSettings.PREF_GRID_LAST_ON,2);if(last<1||last>2)last=2;
+        int last=prefs.getInt(ThymeSettings.PREF_GRID_LAST_ON,2);if(last<1||last>ThymeSettings.GRID_NINE_CROSS)last=2;
         if(gridType==0)gridType=last;else{prefs.edit().putInt(ThymeSettings.PREF_GRID_LAST_ON,gridType).apply();gridType=0;}
         prefs.edit().putInt(ThymeSettings.PREF_GRID_TYPE,gridType).apply();if(overlay!=null)overlay.invalidate();refreshDrawerState();ThymeLogger.event("DRAWER","grid="+gridType);
+    }
+
+    /**
+     * v0.5.8: synchronous six-mode cycle for the native Compose drawer. The caller gets the
+     * committed value in the same main-thread turn, so its bottom PreviewHint cannot trail one tap.
+     */
+    protected synchronized int cycleGridTypeAndGetMode() {
+        int current = prefs != null ? ThymeSettings.getGridType(prefs) : Math.max(0, Math.min(ThymeSettings.GRID_NINE_CROSS, gridType));
+        int next = (current + 1) % ThymeSettings.GRID_NAMES.length;
+        gridType = next;
+        if (prefs != null) {
+            SharedPreferences.Editor editor = prefs.edit().putInt(ThymeSettings.PREF_GRID_TYPE, next);
+            if (next != ThymeSettings.GRID_OFF) editor.putInt(ThymeSettings.PREF_GRID_LAST_ON, next);
+            editor.apply();
+        }
+        if (overlay != null) overlay.invalidate();
+        refreshDrawerState();
+        ThymeLogger.event("GRID", "mode=" + next + " name=" + ThymeSettings.GRID_NAMES[next] + " source=drawer_cycle");
+        return next;
     }
 
     private String burstIntervalLabel(){return burstIntervalSec==0?"0s":(burstIntervalSec+"s");}
@@ -8199,10 +8218,14 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 previewDst.set(left, top, right, bottom);
                 c.drawBitmap(ab, null, previewDst, null);
             }
-            if (gridType == ThymeSettings.GRID_THIRDS) {
+            if (gridType == ThymeSettings.GRID_THIRDS || gridType == ThymeSettings.GRID_NINE_CROSS) {
                 for (int i = 1; i <= 2; i++) {
                     c.drawLine(left + gw * i / 3f, top, left + gw * i / 3f, bottom, grid);
                     c.drawLine(left, top + gh * i / 3f, right, top + gh * i / 3f, grid);
+                }
+                if (gridType == ThymeSettings.GRID_NINE_CROSS) {
+                    c.drawLine(left + gw * .5f, top, left + gw * .5f, bottom, grid);
+                    c.drawLine(left, top + gh * .5f, right, top + gh * .5f, grid);
                 }
             } else if (gridType == ThymeSettings.GRID_GOLDEN) {
                 // Golden-ratio composition lines at 1-1/phi (~0.382) and 1/phi (~0.618).
@@ -8211,6 +8234,12 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 c.drawLine(left + gw * b, top, left + gw * b, bottom, grid);
                 c.drawLine(left, top + gh * a, right, top + gh * a, grid);
                 c.drawLine(left, top + gh * b, right, top + gh * b, grid);
+            } else if (gridType == ThymeSettings.GRID_DIAGONAL) {
+                c.drawLine(left, top, right, bottom, grid);
+                c.drawLine(right, top, left, bottom, grid);
+            } else if (gridType == ThymeSettings.GRID_CENTER_CROSS) {
+                c.drawLine(left + gw * .5f, top, left + gw * .5f, bottom, grid);
+                c.drawLine(left, top + gh * .5f, right, top + gh * .5f, grid);
             }
             if (focusX >= left && focusX < right && focusY >= top && focusY < bottom) {
                 float r = dp(60);

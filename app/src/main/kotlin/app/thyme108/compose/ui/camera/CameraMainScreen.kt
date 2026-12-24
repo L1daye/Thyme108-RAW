@@ -184,8 +184,9 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     // inset. ComposeCameraActivity hides both bars with WindowInsetsControllerCompat; this
     // container stays at the full-screen top and is stable if they ever blink in.
     // lockViewport() installs a full-consume nestedScroll that intentionally blocks the
-    // viewfinder from scrolling — while settings are open the lock is lifted so lists scroll.
-    BoxWithConstraints(Modifier.fillMaxSize().then(if (settingsOpen) Modifier else Modifier.lockViewport())) {
+    // viewfinder from scrolling — while settings or the paged tool drawer are open the lock
+    // is lifted so their horizontal gestures are not swallowed by the viewfinder guard.
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (settingsOpen || drawerOpen) Modifier else Modifier.lockViewport())) {
         val unit = maxWidth / 430f
         val u = unit.value
         Column(Modifier.fillMaxSize()) {
@@ -324,7 +325,18 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                 exit = slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { -it } + fadeOut(ThymeSlowEffectsSpring),
                 modifier = Modifier.align(Alignment.TopStart),
             ) {
-                ToolsDrawer(true, state, activity, unit, onDismiss = { drawerOpen = false }, onOpenSettings = { page -> drawerOpen = false; settingsStartPage = page; settingsOpen = true })
+                ToolsDrawer(
+                    true, state, activity, unit,
+                    onDismiss = { drawerOpen = false },
+                    onOpenSettings = { page -> drawerOpen = false; settingsStartPage = page; settingsOpen = true },
+                    onGridHint = { mode ->
+                        if (mode in 0..5) {
+                            val text = "参考线 · ${gridLabel(mode)}"
+                            hint = text
+                            android.util.Log.i("THYME108_COMPOSE", "GRID_HINT mode=$mode text=\"$text\"")
+                        }
+                    },
+                )
             }
         }
         androidx.compose.animation.AnimatedVisibility(
