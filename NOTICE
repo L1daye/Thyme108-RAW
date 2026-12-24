@@ -1,20 +1,89 @@
-Thyme108 Compose
-Copyright (c) 2026 Thyme108
+Thyme108 RAW (Thyme108 Compose)
+Copyright (C) 2026 L1daye (@L1daye)
 
-NOTICE — third-party attribution
+Author and project maintainer: L1daye (@L1daye)
+License: GNU General Public License, version 3 (GPL-3.0). See LICENSE for the full license text.
 
-This project uses the following open-source software, all licensed under the
-Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0):
+=====================================================================
+1. Project artwork
+=====================================================================
 
-- AndroidX libraries (Jetpack Compose: androidx.compose.ui, androidx.compose.foundation,
-  androidx.compose.material3; androidx.activity:activity-compose; androidx.core:core-ktx)
-  — Copyright (C) The Android Open Source Project.
-- Kotlin Standard Library, Kotlin Gradle Plugin and Compose Compiler Gradle Plugin
-  — Copyright (C) JetBrains s.r.o.
-- Gradle wrapper — Copyright (C) Gradle, Inc.
+The following project artwork is authored/owned by L1daye (@L1daye) and is
+published as part of this open-source repository under GPL-3.0, with the
+attribution above:
 
-These components are distributed in unmodified binary form as Gradle dependencies.
-No third-party source code is vendored in this repository.
+- app/src/main/res/drawable-nodpi/ic_launcher_foreground.png
+  Launcher foreground artwork for the adaptive and legacy launcher icons.
+- app/src/main/res/mipmap-*/ic_launcher.png and ic_launcher_round.png
+  Dense launcher icon renditions derived from the project artwork.
+- app/src/main/res/drawable-nodpi/ic_thyme_splash.png
+  Cold-start camera-aperture / "raw" splash emblem, animated by the native
+  Java splash view. The release shrinker keep rule in app/src/main/res/raw/
+  keep.xml ensures this dynamically loaded asset remains in the APK.
+- docs/media/camera_raw_s2_final_transparent.png
+  Official transparent RGBA cover source artwork, copied without modification
+  from the project's own reference icon set so it accompanies the repository.
+- docs/media/banner.png
+  Dark editorial cover banner derived from the RGBA artwork above.
+- docs/media/00_splash_icon.png and docs/media/01..12_*.png
+  Documentation renditions of the project's own final-release frames and
+  device screenshots. Product UI words and marks shown in them belong to the
+  project; third-party marks, if any, remain the property of their owners.
 
-This NOTICE is provided for attribution. The project's own license is currently a
-TODO placeholder; see LICENSE.
+All rights in the original project artwork and application code remain with
+L1daye (@L1daye). The GPL-3.0 grant applies to the original work; third-party
+components listed below remain under their own licenses.
+
+=====================================================================
+2. Third-party open-source software
+=====================================================================
+
+This project builds with and/or redistributes unmodified open-source binary
+artifacts of the following projects. They are not vendored as source code.
+
+AndroidX / Jetpack / Material 3
+- Jetpack Compose: androidx.compose.ui (ui, ui-graphics, ui-tooling,
+  ui-tooling-preview), androidx.compose.foundation, androidx.compose.runtime,
+  androidx.compose.animation and related Compose libraries
+  Copyright (C) The Android Open Source Project
+- Material 3 / Material 3 Expressive: androidx.compose.material3
+  Copyright (C) The Android Open Source Project
+- Material Icons: androidx.compose.material:material-icons-extended
+  Copyright (C) The Android Open Source Project
+- AndroidX: androidx.activity:activity-compose, androidx.core:core-ktx and
+  their transitive AndroidX runtime libraries
+  Copyright (C) The Android Open Source Project
+License: Apache License, Version 2.0
+https://www.apache.org/licenses/LICENSE-2.0
+
+Kotlin
+- Kotlin Standard Library (packaged runtime dependency)
+- Kotlin Gradle Plugin / Compose Compiler Gradle Plugin (build-time tooling)
+  Copyright (C) JetBrains s.r.o. and Kotlin Programming Language contributors
+License: Apache License, Version 2.0
+https://www.apache.org/licenses/LICENSE-2.0
+
+Gradle
+- Gradle wrapper scripts and checked-in gradle-wrapper.jar (build bootstrap)
+  Copyright (C) Gradle, Inc. and contributors
+License: Apache License, Version 2.0
+https://www.apache.org/licenses/LICENSE-2.0
+
+The pinned versions and exact dependency coordinates used by this release are
+declared in gradle/libs.versions.toml, app/build.gradle.kts and build.gradle.kts.
+Other transitive dependencies carry their own attribution/license metadata in
+their published artifacts. No third-party source code is copied into this
+repository.
+
+=====================================================================
+3. Components intentionally not distributed
+=====================================================================
+
+This repository does not contain or license the Xiaomi proprietary remosaic
+vendor library, device firmware, KernelSU itself, proprietary UI or vendor
+browser bundles. The JNI shared library built from this repository's own C
+sources is libthyme_sof3.so. No signing keystore, APK, MP4 or device backup is
+distributed in Git history.
+
+This NOTICE is provided for attribution and provenance. It is not legal advice
+and does not modify the terms of LICENSE or any third-party license.

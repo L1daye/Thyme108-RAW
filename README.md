@@ -1,101 +1,301 @@
-# Thyme108 Compose
+# Thyme108 RAW
 
-Thyme108 Compose is the clean-room Jetpack Compose (Material 3 Expressive) successor to
-Thyme108's legacy embedded-browser camera UI. Phase 2 ports the Camera2 engine as 17 core Java
-classes in package `app.camprobe`, builds the SOF3/LinearRaw JNI from source, and mounts a
-minimal transparent Compose camera shell over the real TextureView preview via
-`NativeCameraBridge implements CameraBridge`.
+**A true-Bayer, 108 MP RAW camera for the Xiaomi Mi 10S — built natively with Kotlin, Jetpack Compose and Material 3 Expressive.**
 
-## Open-source goal
+<p align="center">
+  <img src="docs/media/banner.png" width="100%" alt="Thyme108 RAW — dark editorial banner with the camera aperture RAW emblem, subtitle 108MP True Bayer RAW Camera · Jetpack Compose M3E and sensor/format ruler 12032×9024 · 10-bit CFA / Linear DNG · SOF3 Lossless · S5KHMX">
+</p>
 
-- Build the next Thyme108 UI on the official Android Jetpack Compose stack
-  (`MaterialTheme` + `ExperimentalMaterial3ExpressiveApi`), without the legacy browser layer.
-- Keep the camera engine behind a stable, pure-Java `CameraBridge` contract so the UI and the
-  engine stay decoupled and independently reviewable.
-- Publish a small, auditable source tree that contains only original code and
-  Apache-2.0-compatible open-source dependencies (see `NOTICE`; `LICENSE` is a TODO placeholder
-  awaiting the owner's choice of MIT / Apache-2.0 / GPL-3.0).
+<p align="center">
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.0.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="Version v1.0.0-beta"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="License GPL-3.0"></a>
+  <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="Stack: Kotlin + Jetpack Compose M3E">
+  <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="Device: Xiaomi thyme / S5KHMX">
+</p>
 
-## Architecture / 架构分层
+**Thyme108 RAW is an open-source native Android camera for Xiaomi Mi 10S (`thyme`, S5KHMX).** It preserves full-resolution Bayer sensor samples as real DNG raw instead of accepting only a vendor-processed JPEG as the source of truth, then adds lossless compression, calibrated metadata and optional native RGB16 compute output. It is a focused, device-specific **v1.0.0-beta Pre-release**, not a universal camera app.
 
-```
-app/src/main
-├── AndroidManifest.xml                       app.thyme108.compose · v0.2.0-compose · code 2
-├── java/app/camprobe/                        17 core Camera2 Java classes (package app.camprobe)
-│   └── ComposeCameraActivity.java            Phase 2 host: extends LegacyActivity, transparent ComposeView
-├── jni/                                      sof3_jni.c · linear_raw_jni.c · sof3_k2_core.h
-├── java/app/thyme108/compose/bridge/
-│   ├── CameraBridge.java                     pure-Java contract — 48 method signatures (8 groups)
-│   └── NativeCameraBridge.java               Phase 2 implementation (zero browser)
-└── kotlin/app/thyme108/compose/
-    ├── CameraShellHost.kt                    minimal transparent Compose camera shell (v0.2.0)
-    ├── MainActivity.kt                       Phase 1 proof activity (not the launcher)
-    ├── bridge/CameraState.kt                 snapshot state + fromSnapshotJson(String)
-    └── ui/
-        ├── DesignSystemScreen.kt             M3E design-system proof screen
-        └── theme/
-            ├── Color.kt                      six legacy seed palettes + variants
-            ├── TonalMath.kt                  OKLCH tonal math → dark ColorScheme roles
-            ├── Typography.kt                 FontFamily.Serif scale + tabularNums()
-            ├── Motion.kt                     slow spatial/effects spring tokens
-            └── Theme.kt                      MaterialTheme + MotionScheme.expressive()
-```
+## Contents
 
-Layers, top to bottom:
+- [Why Thyme108 RAW exists](#why-thyme108-raw-exists)
+- [RAW and imaging pipeline](#raw-and-imaging-pipeline)
+- [Architecture](#architecture)
+- [What the Beta can do](#what-the-beta-can-do)
+- [Screenshot tour](#screenshot-tour)
+- [Build and signing](#build-and-signing)
+- [Measured Release evidence](#measured-release-evidence)
+- [Device scope and Beta limits](#device-scope-and-beta-limits)
+- [Security and privacy](#security-and-privacy)
+- [Contributing](#contributing)
+- [License and attribution](#license-and-attribution)
 
-1. **Entry** — `app.camprobe.ComposeCameraActivity` extends the unmodified `LegacyActivity`
-   engine; transparent full-screen ComposeView over the real TextureView preview.
-2. **Presentation** — `CameraShellHost.kt` minimal validation chrome (top bar, live CameraState
-   readout, M/A, shutter, thumbnail); Phase 1 `ui/DesignSystemScreen.kt` remains as a theme proof.
-3. **Design system** — `ui/theme/`: six dark M3E ColorSchemes from the legacy seed colours
-   (`iris #6750a4`, `lagoon #00696d`, `graphite #3f4750`, `pine #386a20`, `ember #b3261e`,
-   `blueprint #0b57d0`), one unified `FontFamily.Serif` Typography with a `tnum` style
-   extension, and `MotionScheme.expressive()` plus exported slow spring tokens.
-4. **Contract** — `bridge/CameraBridge.java`: the Phase 0 Appendix A cut of the 48 method
-   signatures. No Android / AndroidX / Kotlin types. `poll()` returns the 193-field snapshot JSON.
-   `NativeCameraBridge implements CameraBridge` is the Phase 2 all-48 implementation.
-5. **Engine** — `app.camprobe` 17 core Java classes (package preserved) + `jni/` sources
-   compiled at build time to `app/build/generated/jniLibs/arm64-v8a/libthyme_sof3.so`.
-6. **State** — `bridge/CameraState.kt`: light data classes for exposure, ISO, shutter, focus,
-   white balance, histogram, level, raw compute, version and rotation.
+## Why Thyme108 RAW exists
 
-## Environment requirements
+A conventional phone camera turns sensor measurements into a finished picture before the gallery ever sees it: demosaicing, denoising, sharpening, tone mapping and compression happen inside the vendor image-signal pipeline. That output is convenient, but its final pixels are no longer a faithful record of what the sensor measured.
 
-- JDK 21 (17+), Gradle **9.6.0** via the checked-in wrapper (`gradle/wrapper/`)
-- Android Gradle Plugin **9.5.3** (AGP 9.x built-in Kotlin — `org.jetbrains.kotlin.android` is not applied)
-- Kotlin **2.5.0** via `org.jetbrains.kotlin.plugin.compose` 2.5.0 (built-in Kotlin aligns the KGP runtime to 2.5.0)
-- Jetpack Compose BOM **2026.12.00** (material3 1.5.0, ui/foundation 1.13.1),
-  activity-compose **1.13.1**, core-ktx **1.20.0**
-- compileSdk **37** (minorApiLevel 1 = Android SDK Platform 37.1), build-tools **36.0.0**, minSdk **29**, targetSdk **33**
-- Android SDK location from the `ANDROID_HOME` environment variable, or `sdk.dir` in
-  `local.properties` (gitignored — never commit it).
+Thyme108 RAW takes a different route on the one device it was engineered for. It retrieves the **12032×9024, 10-bit Bayer RAW16** frames through the phone's existing 108 MP capture environment and packages the CFA plane itself in a standalone DNG 1.4 container. The photographer can then decide how to demosaic, denoise, balance colour and render the image. Thyme108 supplies the capture, compression, calibration and inspection tools; it does not pretend that a phone is a general-purpose interchangeable-lens camera.
 
-## Build commands
+The system is a clean-room **Kotlin + Jetpack Compose Material 3 Expressive** application over a retained Camera2 engine (`app.camprobe`). There is no embedded browser UI. Its native processing core is compiled from the C sources in this repository.
 
-```sh
-./gradlew assembleDebug --stacktrace
+## RAW and imaging pipeline
+
+### From sensor frame to DNG
+
+```text
+ Xiaomi Mi 10S · S5KHMX
+          │  existing KernelSU + B2 remosaic environment
+          ▼
+ 12032 × 9024 RAW16 Bayer · actual stream phase GRBG
+          │  length / integrity checks; no vendor library bundled in this repo
+          ▼
+ ThymeDngWriter — standalone DNG 1.4 CFA writer
+   ├─ uncompressed RAW16 (Compression 1)
+   └─ adaptive SOF3 lossless (Compression 7) ──failure──▶ uncompressed fallback
+          │  optional calibration/profile metadata; pixels are not rewritten
+          ▼
+ MediaStore / DCIM · DNG (+ optional paired full-resolution JPEG)
+          │
+          ├─ Quick Review · IFD0 preview · 100% BitmapRegionDecoder on JPEG
+          └─ optional before writing: LinearRaw RGB16 → BIN 2×2 / 3×3 · STACK · HDR
 ```
 
-On Windows:
+- **Full-resolution CFA capture.** `LegacyActivity` arms the camera at `W = 12032`, `H = 9024`. The RAW frame is a one-channel Bayer mosaic with a nominal 10-bit range packed into `uint16` words (diagnostic range `0..1023`, black pedestal `64`). The real B2 stream is empirically **GRBG**, even though the platform reports RGGB; the metadata and LinearRaw kernels follow the validated GRBG phase. The uncompressed RAW payload is **217,153,536 bytes** (`12032 × 9024 × 2`).
+- **Integrity before packaging.** The RAW path is intentionally conservative: the supplied B2 environment must match a known vendor-library hash, the app checks the returned frame length and samples for zero-filled or incomplete data, and refuses to publish an incomplete DNG. It never writes vendor library files; `ThymeB2Bridge` talks to the already-installed environment through `su`. If that bridge is unavailable, ordinary JPEG capture can continue, but it is **not** a 108 MP DNG capture.
+- **Own DNG writer.** `ThymeDngWriter` writes the TIFF/DNG structures directly with `java.io`; it does not depend on Android's `DngCreator`. Calibration, orientation, exposure metadata, optional LSC opcodes, crop and look tags are described below. The native encoder reads the raw data read-only, and the published file is handed to MediaStore as `image/x-adobe-dng`.
 
-```bat
+> **Device prerequisite, not a hidden feature.** Full 108 MP RAW requires the Beta's existing KernelSU root and supported B2 remosaic proxy environment on the phone. This is separate from the two optional user-facing Root laboratory switches described below. No root binary, vendor proxy source, proprietary remosaic binary, or key is distributed here.
+
+### Three output modes
+
+The output selector cycles through three states. It lives both in the Camera tools drawer and in Settings; legacy `skip_jpeg_on_dng` preferences migrate to the equivalent state, and the mode is also stored in preset backups.
+
+| Mode | What is written | What happens in the app |
+|---|---|---|
+| **`dng_only`** — DNG only | One standalone **single-IFD** DNG. No paired JPEG is requested. | Pure RAW-first workflow. The DNG can still use SOF3 lossless compression. Quick Review shows a professional placeholder instead of an embedded preview and disables 100%; the true RAW statistics remain available. |
+| **`dng_jpeg`** — Dual save *(default)* | A **dual-IFD DNG** (IFD0 reduced same-frame preview + SubIFD0 Bayer RAW) **and a paired full-resolution JPEG** at 12032×9024. | Best of both: the DNG keeps the original CFA for processing, the independent JPEG opens quickly and provides the sharp 100% inspection source. This is the mode exercised in the final recorded dual-save capture. |
+| **`jpeg_only`** — JPEG only | One 12032×9024 JPEG. | The 108 MP B2/RAW/DNG path, RAW statistics, SOF3, LSC and LinearRaw are bypassed. The UI greys DNG-only controls. Quick Review decodes the independent JPEG itself and never pretends a DNG exists. |
+
+The final Phase 5A R8 package was checked across the state machine. Its full paused/dual path wrote a real **217,301,072-byte DNG + 23,352,067-byte paired JPEG**. Candidate-package checks covered the three modes' distinct Quick Review cards, including linked deletion of the correct gallery/private objects.
+
+### SOF3 lossless compression
+
+SOF3 is a native C encoder built from [`sof3_jni.c`](app/src/main/jni/sof3_jni.c), [`sof3_k2_core.h`](app/src/main/jni/sof3_k2_core.h) and the Java bridge [`ThymeSof3.java`](app/src/main/java/app/camprobe/ThymeSof3.java), and compiled together with LinearRaw into `libthyme_sof3.so`. It is an opt-in setting; uncompressed DNG remains the fallback.
+
+- **Lossless predictor-1 tiling.** The baseline CFA DNG is divided into **47 × 36 = 1,692 tiles of 256×256 samples** (the lower edge is zero-padded where necessary). Each tile is delta-predicted, counted and encoded with its own **adaptive canonical Huffman table** over 17 difference symbols, in JPEG SOF3 predictor-1 format. The codec is designed to reproduce the original 16-bit samples, not to discard noise as a lossy JPEG would.
+- **Multithreaded by tile.** A native worker pool (up to six workers on the tested phone) claims tiles atomically. Each worker reuses its own `BitWriter` and `uint16` tile scratch buffer while reading the temp RAW through a read-only `mmap`.
+- **Byte stuffing is part of the format.** Every emitted `0xFF` payload byte is followed by `0x00`, so compressed entropy data cannot be mistaken for a marker. The encoder writes the final tile lengths and a header-only DNG, avoiding a second full-size raw template on the success path.
+- **Failure is safe.** If native encoding fails or returns invalid metrics, the app discards the partial compressed work and writes the ordinary uncompressed DNG instead. The shipped **Release** build strips the DEBUG-only fault-injection hooks; the fallback path itself is production code.
+- **Measured, not projected.** On the final R8 package, a real 108 MP SOF3 capture produced **`THYME108_1798102153248.dng` — 96,705,103 bytes**, payload **96,689,487 bytes**, threads **6**, fallback **none**. That is **2.2459× smaller payload**, saving **55.47%** versus uncompressed RAW16. Compression speed depends on sensor noise and scene content; SOF3 is an optional way to keep RAW archive sizes practical, not a guarantee of a fixed ratio for every frame.
+
+### LinearRaw compute path
+
+The second native pipeline is for photographers who want a lower-resolution **16-bit RGB DNG** computed directly from RAW frames on-device. It is implemented in `linear_raw_jni.c` / `ThymeLinearRaw`. The C core streams each RAW16 input in bands; Java never holds a full raw frame, and the output accumulator is explicitly released after finalisation.
+
+| Mode | Native operation | Output | Release validation |
+|---|---|---|---|
+| **BIN** | Single-frame centroid-aligned Bayer binning. 2×2 uses symmetric four-phase interpolation; 3×3 uses overlap symmetric normalisation and drops the two rightmost output columns. | **2×2 → 6016×4512, 27 MP**; **3×3 → 4010×3008, 12 MP**. Chunky RGB16 Linear DNG, fixed scaling `k=64`. | **BIN 2×2 was measured on the final Release package:** 162,866,704-byte DNG, payload 162,865,152 bytes, 6016×4512, `k=64`, one frame, compute ≈1.76 s, native accumulator freed and temp files gone. BIN 3×3 is present in the panel/code but was not the Release acceptance capture. |
+| **STACK** | Multi-frame static averaging at the selected bin factor. The panel offers **3 or 5 frames**; the default is 3. | RGB16 Linear DNG at the corresponding binned size. | **Not recaptured in the Release validation round.** Requires a genuinely stationary camera for a meaningful test. |
+| **HDR** | Three-exposure fusion (three frames, weighted RGB16 output with highlight headroom metadata). | RGB16 Linear DNG with HDR profile metadata. | **Not recaptured in the Release validation round.** The UI entry is not evidence of a completed Release test. |
+
+Linear DNG is a different product from the 108 MP CFA DNG: it has already been demosaiced and scaled into RGB16. It is therefore not SOF3-compressed on this path, and the panel restores to OFF for ordinary 108 MP captures. The presence of the three modes in the UI must not be read as a claim that every mode was re-photographed on the final Release build.
+
+### Calibration, metadata and lossless marks
+
+Thyme108 writes data that a raw developer needs to interpret the capture, and clearly separates pixel-changing work from metadata-only choices.
+
+- **Lens shading correction (LSC), optional.** `ThymeLsc` carries the calibrated original camera0 `13×17×4` LensShadingMap as four GRBG `GainMap` opcodes in **`OpcodeList2`, exactly 3,908 bytes**. Enabling LSC writes those opcodes into the CFA DNG; the candidate R8 build confirmed `opcodeBytes=3908` together with SOF3. It is experimental, default OFF, and skipped for neutral Linear DNG output. A raw developer must understand DNG GainMap opcodes for them to take effect; the app does not bake the correction into the Bayer numbers.
+- **Calibrated colour, manual white balance.** The DNG carries `ColorMatrix1` and `ColorMatrix2` derived from the S5KHMX calibration (D65 / 6504 K and Standard Light A / 2856 K). Manual white balance builds a gain model by interpolating those matrices in **mired space**, multiplies the CIE white point through them, normalises to `G=1`, and applies tint as a green↔magenta trim. It uses this owned static calibration because the tested HAL leaves the runtime sensor colour-transform characteristics unavailable. The in-app manual WB UI covers 2000–10000 K and tint −50…+50, with a multi-frame grey-card sampling option for a measured neutral; it is not a claim of a universal calibrated illuminant.
+- **`DefaultUserCrop` — framing without cropping pixels.** The Pro framing control offers 4:3, 3:2, 16:9, 65:24 and 1:1. The default 4:3 writes no crop tag. Other ratios write DNG **DefaultUserCrop `0xC7B5`** as RATIONAL[4] in stored RAW coordinates. RAW, embedded preview and paired JPEG pixels stay full-size; only the recommended composition is communicated to a DNG reader.
+- **`ProfileLookTable` — a look hint, not a baked filter.** With “DNG lossless Look metadata” enabled and a built-in preview Look selected, the writer adds the Adobe profile tags to root IFD0 only: `ProfileName`, `ProfileLookTableDims`, `ProfileLookTableData` and `ProfileLookTableEncoding`. The Bayer pixels are untouched; a compatible raw developer may apply the look non-destructively. It is default OFF. A user-imported `.cube` is a preview-only feature and is not embedded as DNG metadata.
+- **EXIF and privacy controls are opt-in.** The optional EXIF card can add artist, copyright and GPS only when explicitly enabled and populated; all are off by default. Camera and exposure tags needed to interpret the file are handled separately from those personal fields.
+
+### True RAW diagnostics and Quick Review
+
+- **Full-frame 10-bit RAW statistics.** After a raw frame is acquired, `ThymeRawStats.nativeAnalyze` reads the packed RAW16 Bayer data and returns 265 native values. The UI reports real clipped samples (nominal **≥1023**), zero-valued samples and their longest consecutive run, samples below the black floor (**<64**), min/max/mean and **64-bin histograms** for R, G, B and luma. This is a measurement of the acquired RAW frame, unlike an 8-bit preview warning. Animated capture feedback is separate from these final numbers.
+- **Quick Review without leaving the camera.** Saving updates the thumbnail. Tapping it uses a native Compose morph from the real thumbnail bounds to full-screen review. FIT mode loads the embedded IFD0 preview for a DNG, or the independent JPEG in `jpeg_only`; tapping 100% performs a genuine **1:1 regional decode with `BitmapRegionDecoder`** on the paired/private JPEG. Dragging reveals a different crop rather than stretching a low-resolution preview. The information card changes with the output mode:
+  - **Dual / RAW:** “真 10-bit RAW · 参数卡”, real RAW histogram and diagnostics plus paired-JPEG information.
+  - **JPEG only:** “全分辨率 JPEG · 信息卡 / JPEG ONLY · 独立输出”, with no RAW stats or SOF3 claims.
+  - **DNG only:** a single-IFD professional placeholder; 100% is disabled because there is no embedded JPEG preview, while the DNG still carries real RAW statistics.
+- **Linked delete is explicit.** Deleting a capture reconfirms and removes the matching MediaStore rows plus private working copies according to the mode (DNG + JPEG + private copies, or JPEG-only row + its private full-resolution file). It does not silently delete a different side of a pair.
+
+## Architecture
+
+| Layer | Main paths | Responsibility |
+|---|---|---|
+| **Host and entry** | `app/src/main/AndroidManifest.xml`, `ComposeCameraActivity.java` | Exported portrait launcher `app.thyme108.compose`; transparent native Compose view over the Camera2 preview; Java splash views; lifecycle, gyroscope and review host. |
+| **Camera engine** | `app.camprobe.LegacyActivity`, `ThymeExposureController`, `ThymeB2Bridge`, `ThymeDngWriter`, `ThymeDngMetadata`, `ThymeRawStats`, `ThymeSof3`, `ThymeLinearRaw`, `ThymeWbCalib`, `ThymeLsc` | Preview and still capture, manual/auto exposure supervision, guarded sysfs supervisors, RAW bridge, DNG packaging, calibration, native codecs and diagnostics. |
+| **Stable Java contract** | `app/src/main/java/app/thyme108/compose/bridge/CameraBridge.java`, `NativeCameraBridge.java` | The 48-method pure-Java camera contract and its 193-key `poll()` snapshot compatibility surface. The Kotlin UI observes this rather than owning Camera2. |
+| **Compose UI and state** | `app/src/main/kotlin/app/thyme108/compose/` (`CameraShellHost`, `bridge/CameraState`, `ui/camera`, `ui/settings`, `ui/review`, `ui/theme`) | Material 3 Expressive camera screen, parameter rulers, overlays, drawer, dual settings pages, Quick Review, stateful serialisation, six themes and motion. |
+| **Native codecs** | `app/src/main/jni/sof3_jni.c`, `sof3_k2_core.h`, `linear_raw_jni.c` | Built at Gradle time by `buildThymeSof3` into `libthyme_sof3.so`; SOF3 tile encoder, LinearRaw streaming bin/stack/HDR and RAW analysis. No prebuilt `.so` is tracked. |
+| **Release guardrails** | `app/build.gradle.kts`, `app/proguard-rules.pro`, `res/raw/keep.xml`, `res/xml/network_security_config.xml` | Version, optional external signing, R8 code/resource shrinking, JNI/reflection keep rules, dynamic splash keep rule and loopback-only cleartext policy. |
+
+Design tokens follow one system: serif `FontFamily.Serif` typography with real 400/700 weights, `tabularNums()` for changing measurements, six dark tonal palettes, and shared slow spatial/effects springs. The cold-start splash is deliberately an independent Java `View` track and does not consume the Compose motion scheme.
+
+## What the Beta can do
+
+**RAW is the centre of the product; the rest is a complete camera interface around it.** The table maps every major feature group to its real screenshot. A screenshot shows one genuine UI state, so it may not depict every selectable setting mentioned in the description.
+
+| Area | Capability | See |
+|---|---|---|
+| **Cold-start splash** | Independent Java splash: camera-aperture `raw` emblem fades in, the italic serif `Thyme` wordmark is revealed letter by letter under a brush mask, the emblem shrinks and flies into alignment with the landed wordmark, then a restrained FlowingPlate shimmer runs while visible and resumed. Splash speed is adjustable; normal shimmer is not a DEBUG hook. | `00` |
+| **Main viewfinder** | Live Camera2 preview under native Compose: top flash/metering/menu controls, viewfinder guides and reticle, RAW/WAVEFORM/level feedback, five bottom parameter slots (`WB`, `F`, `S`, `ISO`, `EV`), M/A mode, flat shutter ring with a tight two-layer halo and bottom `Thyme` signature. Parameter slots reset on double tap where applicable; EV is read-only under full manual exposure. | `01`, `05`, `06` |
+| **Flash and metering** | Four flash UI modes — off, auto, single still flash, torch — cycle from the top-left glyph. Three metering modes — average, centre-weighted, spot — have distinct reticle artwork in the top-centre control. | `01` (one live state) |
+| **Electronic level** | Optional dual-axis roll/pitch level driven by real device rotation sensors. Precision optical style with round dial/corner brackets or minimal horizon style; gentle colour lock near level. The final Release was exercised with live R/P readings, not injected tilt. | `01` |
+| **Common tools page** | Paged drawer with settings, **six reference grids** (off, thirds, golden, diagonal, centre cross, nine-grid + cross), timed burst and AEB setup, output-mode cycle, focus peaking and overexposure zebra. Timed burst offers 3/5/10/∞ shots at 0/3/5/10/30 s intervals. AEB offers 3/5 shots at ±0.5/±1/±2 EV. The visible card is configuration; the Phase 5A final video does not claim every armed capture mode was run. | `02`, `03` |
+| **Quick tools page** | Swipe or tap from Common to Quick for one-tap electronic level, MF magnifier, false-colour, waveform, SOF3 lossless, LSC correction, handshake reminder, backlight-off Root and charge-limit Root. JPEG-only automatically disables the DNG-only entries. | `04` |
+| **Exposure monitoring** | Six-zone Rec.709 false-colour IRE legend whose placement follows four reading orientations, plus a live luma waveform card with 0/25/50/75/100% IRE markings. Both can share the viewfinder with the level and MF loupe. False-colour temporarily yields to zebra; focus-peaking artwork stays on top. | `01`, `05` |
+| **Manual focus tools** | Dragging the `F` ruler can show a **3.33× apparent centre loupe**, taken from a lease-protected preview ROI and withdrawn shortly after release — a view aid, not a crop of the saved RAW. The full-width focus ruler estimates depth of field; at infinity the screenshot state shows the amber diamond inline with `景深 3.21m–∞ · ◆超焦距3.21m · 估CoC≈0.0083mm`. DOF is an optical estimate, not a measurement of the scene. | `05`, `06` |
+| **Compute RAW panel** | In-place morph exposes OFF / BIN / STACK / HDR, BIN factor 2×2·27MP or 3×3·12MP, and stack frame count. This is the native LinearRaw entry point described above. Final Release measurement: BIN 2×2; STACK3/HDR not recaptured. | `02` |
+| **Quick Review** | Native Compose overlay from real thumbnail rectangle to full screen, FIT preview, loading state, then 100% regional inspection and pan on the full-resolution JPEG. Three output-aware information cards and linked delete. The final Release video re-demonstrated the full open → FIT → 100% load/pan → close flow. | `07`, `08`, `12` |
+| **Appearance settings** | Two-page settings (`相机设置` / `专业控制`). Six dark palettes — **Iris 鸢尾, Lagoon 潮汐, Graphite 石墨, Pine 松针, Ember 赤陶, Blueprint 蓝图** — recolour the whole UI. Motion has `expressive ↔ standard` rhythm and `fast / medium / slow` speed, persisted and applied globally; splash speed is separate. | `09` |
+| **Professional controls** | Blueprint-themed Pro page includes frame marks, false-colour/waveform, preview Looks (B&W, warm/cool film, matte, custom 3D LUT on supported APIs; preview-only), opt-in DNG Look metadata, manual calibrated WB + grey-card sampling, AWB-L, AE-L, independent metering, minimum shutter, semi-auto ETTR highlight protection, gyro handshake reminder, tripod-stability shutter, focus bracketing and compute RAW. Implemented controls are not all individually re-accepted on the final R8 package; see limits. | `10` |
+| **Presets and SAF** | C1–C3 store named parameter presets. Pro settings can export them as strict `schemaVersion=1` JSON through the Android system document picker and import them back. Phase 5A round-tripped a real C3 after reset; imported parameters matched the exported JSON and active camera state remained unchanged. Backups are plain JSON, not signed/encrypted secrets. | `03`, `10` (entry points) |
+| **Root laboratory tools** | Two opt-in switches only: **exposure-window backlight off** and **low-temperature charge limiting**. Each ON requires the themed confirmation dialog explaining purpose, exact sysfs node and recovery; cancel/failure leaves it OFF. No UI confirmation is needed to turn OFF. | `11` |
+| **Gyroscope aids** | Optional handshake warning monitors `TYPE_GYROSCOPE` only while enabled and resumed, scales its angular-rate threshold to shutter time, and unregisters on pause. Separate tripod-stability shutter waits for a stable hold before firing. Phase 5A verified register → pause/unregister → resume/callbacks on the final Release. No dedicated final amber shake-warning photo was taken. | `01`, `04` (feature tiles) |
+
+Additional viewfinder assists visible in the tools are **focus peaking** (off / MF-only / always; four colours and three sensitivities) and **overexposure zebra stripes** (90/95/98% thresholds). Zebra is explicitly an 8-bit preview highlight warning that normally trips before true RAW 1023 clipping; use the post-capture true RAW diagnostics for the final answer. Optional 2/5/10 s self-timer, volume-key shutter, haptic profiles, save-state persistence and diagnostic export live in Settings as implemented controls; they are not all showcased separately above.
+
+## Screenshot tour
+
+All images below are real project captures, not mockups. They are stored as **480×1040, 256-colour optimized PNGs** in [`docs/media/`](docs/media) so the documentation stays light. The banner is a separate composed 1440×460 PNG; its official RGBA cover source is preserved as [`docs/media/camera_raw_s2_final_transparent.png`](docs/media/camera_raw_s2_final_transparent.png).
+
+<table>
+<tr>
+<td width="50%" align="center" valign="top"><img src="docs/media/00_splash_icon.png" width="280" alt="Final Release video frame at 0.95 seconds: the aperture RAW emblem and the first handwritten letters of Thyme on black"><br><strong>00 · Cold-start splash</strong><br>The RAW emblem and first brush-revealed strokes, decoded from the final repaired Release video at 0.95 s.</td>
+<td width="50%" align="center" valign="top"><img src="docs/media/01_home_viewfinder.png" width="280" alt="Main viewfinder over a camera test chart with waveform, RAW DNG badge, electronic level, parameter slots, shutter halo and Thyme signature"><br><strong>01 · Main viewfinder</strong><br>Live preview, waveform card, RAW mode badge, roll/pitch level, five slots and the tight shutter halo.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src="docs/media/02_raw_compute_panel.png" width="280" alt="RAW compute panel expanded over viewfinder showing OFF BIN STACK HDR and BIN factor choices"><br><strong>02 · Compute RAW panel</strong><br>In-place panel with OFF / BIN / STACK / HDR and 2×2·27MP / 3×3·12MP choices.</td>
+<td width="50%" align="center" valign="top"><img src="docs/media/03_drawer_common_burst.png" width="280" alt="Common tools drawer with timer choices, six grid and tool tiles, and expanded timed burst versus AEB configuration"><br><strong>03 · Common tools and burst/AEB</strong><br>Readable tiles, grid shortcut, timed burst card, AEB tab and Pro quick chips.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src="docs/media/04_drawer_quick.png" width="280" alt="Quick tools page with nine tiles for level, MF loupe, false colour, waveform, SOF3, LSC, handshake reminder and Root tools"><br><strong>04 · Quick tools page</strong><br>Reached by a real horizontal swipe from Common; one-tap exposure, focus and Root entries.</td>
+<td width="50%" align="center" valign="top"><img src="docs/media/05_false_color_waveform_loupe.png" width="280" alt="Viewfinder with six-zone false colour legend, waveform, 3.3 times focus loupe and electronic level"><br><strong>05 · False colour, waveform and MF loupe</strong><br>Exposure monitoring and the 3.33× focus magnifier can coexist with the level.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src="docs/media/06_focus_ruler_hyperfocal.png" width="280" alt="Full-width focus ruler below viewfinder showing amber depth-of-field band and hyperfocal diamond with caption"><br><strong>06 · Focus ruler and hyperfocal marker</strong><br>Amber DOF band, inline ◆ and the estimated hyperfocal / circle-of-confusion caption at the demonstrated state.</td>
+<td width="50%" align="center" valign="top"><img src="docs/media/07_quick_review_dual_raw.png" width="280" alt="Quick Review FIT card for a dual-save DNG with real RAW histogram and file information"><br><strong>07 · Quick Review · RAW card</strong><br>FIT preview from the DNG IFD0, true RAW histogram and diagnostics, paired-JPEG information.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src="docs/media/08_quick_review_100_zoom.png" width="280" alt="Quick Review at 100 percent showing a sharp regional crop of the lens test target and pan readout"><br><strong>08 · Quick Review · 100% inspect</strong><br>Regional BitmapRegionDecoder crop of the paired JPEG at 1:1; dragging moves the region.</td>
+<td width="50%" align="center" valign="top"><img src="docs/media/09_settings_camera_themes.png" width="280" alt="Camera settings page in Graphite theme showing six palette swatches, splash speed and global motion style and speed"><br><strong>09 · Camera settings, themes and motion</strong><br>Six theme swatches, separate splash speed, global rhythm and speed controls.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src="docs/media/10_settings_pro_controls.png" width="280" alt="Blueprint-themed Pro settings page showing monitor and framing, preview look cards and varied pro controls"><br><strong>10 · Pro controls in Blueprint</strong><br>Blueprint-themed Pro page: frame metadata, false colour, waveform, preview Looks and more controls below the fold.</td>
+<td width="50%" align="center" valign="top"><img src="docs/media/11_root_auth_dialog.png" width="280" alt="Material dialog asking confirmation for low-temperature charge limiting with Root and listing the exact sysfs node and recovery behavior"><br><strong>11 · Root consent dialog</strong><br>Real low-temperature charge-limit confirmation: reason, exact node, recovery and system authorization warning.</td>
+</tr>
+<tr>
+<td width="50%" align="center" valign="top"><img src="docs/media/12_output_mode_jpeg_only.png" width="280" alt="Quick Review for JPEG-only mode showing independent full-resolution JPEG information card and JPEG Only indicator"><br><strong>12 · JPEG-only Quick Review</strong><br>Independent JPEG information card; RAW, SOF3 and LSC are explicitly absent and 100% decodes this JPEG.</td>
+<td width="50%" align="center" valign="top"><br><br><strong>Video · full workflow</strong><br><a href="https://github.com/L1daye/Thyme108-RAW/releases">Watch the demo from the GitHub Releases page →</a><br><br>The MP4 is a Release asset and is not committed to Git. It is a 1080×2340 scrcpy 5.2 recording of the final repaired R8 build, 89.90 s, natural variable frame rate with a 60 fps request ceiling and an average of about 48.5 fps — not a constant 60 fps.</td>
+</tr>
+</table>
+
+**Screenshot provenance — exact builds.** `00_splash_icon.png` is a frame decoded from the final repaired R8 package's video (`2e059f…`, SHA-256 below), showing the restored icon after the resource-shrinker keep fix. **`01–12` were captured on the immediately preceding R8 Release candidate `26f437…`**, whose normal camera/settings/review UI is the same but whose splash icon resource had been wrongly removed by shrinking. They were not re-photographed one by one on the final package; instead the final package was independently rechecked for the repaired splash, hook isolation, SOF3, BIN 2×2 and the complete recorded dual-save/Quick Review flow. The screenshots are honestly labelled candidate-origin normal UI, never substituted with older Debug art. The optional amber gyro-warning image was not captured and is not included.
+
+## Build and signing
+
+### Requirements
+
+- **JDK 17+**. The validated Phase 5A build used **Eclipse Temurin JDK 21.0.13**. Java/Kotlin bytecode targets Java 17.
+- **Android SDK** with the configured **compileSdk 37.1**, `minSdk 29`, `targetSdk 33`. Gradle resolves AndroidX/Compose dependencies online on the first build.
+- **Android NDK r28+** exported as `ANDROID_NDK_HOME`. The validated local NDK was **r28.0.13004108**. The `buildThymeSof3` task invokes the NDK's `aarch64-linux-android29-clang` with `-O3 -pthread` and 16 KB page-size alignment to produce the arm64-v8a library.
+- Toolchain versions are pinned: Gradle wrapper **9.6.0**, Android Gradle Plugin **9.5.3** (built-in Kotlin; do not apply the old `org.jetbrains.kotlin.android` plugin), Kotlin Compose plugin **2.5.0**, Compose BOM **2026.12.00**. See [`gradle/libs.versions.toml`](gradle/libs.versions.toml) and [`app/build.gradle.kts`](app/build.gradle.kts).
+- A supported **Xiaomi Mi 10S (`thyme`, S5KHMX)** is required to exercise the imaging paths. Building the APK does not require a phone. A device without the existing KernelSU + B2 environment can compile and launch the app but cannot obtain the true 108MP RAW DNG described here.
+
+### Build from source
+
+From a checkout of this repository on Windows PowerShell:
+
+```powershell
+git clone https://github.com/L1daye/Thyme108-RAW.git
+Set-Location Thyme108-RAW
+
+# Use your own SDK/NDK locations; never commit local.properties.
+$env:ANDROID_HOME = "C:\Android\Sdk"
+$env:ANDROID_NDK_HOME = "C:\Android\Sdk\ndk\28.0.13004108"
+
+# Debug: includes the Compose tooling and DEBUG-only diagnostics.
 .\gradlew.bat assembleDebug --stacktrace
+
+# Release: R8 minify + resource shrink. Without signing env it stays unsigned.
+.\gradlew.bat assembleRelease --stacktrace
+
+# Optional: install the Debug APK on a USB-connected supported phone.
+adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-The first build downloads the Compose/AndroidX artifacts from Google Maven and Maven Central.
-Phase 1 is a build-only verification: no ADB is used, no device install is performed.
+A successful Debug build reports `BUILD SUCCESSFUL` and writes `app/build/outputs/apk/debug/app-debug.apk`; launching it shows the cold-start splash followed by the viewfinder. On stock hardware the UI can run, but true RAW capture additionally needs the device prerequisite above. The POSIX wrapper is equivalent (`./gradlew assembleDebug --stacktrace`). `buildThymeSof3` is wired automatically before debug/release JNI merge and can also be invoked as `.\gradlew.bat buildThymeSof3`. Generated native output lands under `app/build/generated/jniLibs/arm64-v8a/libthyme_sof3.so`; APKs land under `app/build/outputs/apk/`. Gradle caches, APKs, `.so` files and `local.properties` are ignored and must not be committed.
 
-## Redistribution and compliance
+The last local Phase 5A build used:
 
-- The Xiaomi closed-source remosaic library (libremosaiclib) is **not** part of this repository
-  and must never be bundled or redistributed. Only an interface placeholder exists.
-- No signing keystores, APKs, `.so` files, capture data or legacy Web vendor bundles belong in
-  this repository. `.gitignore` blocks `local.properties`, `*.jks`, `*.keystore`, `build/`,
-  `.gradle/`, `.idea/`, `*.apk`, `*.idsig`, `*.so`, `captures/` and `.DS_Store`.
-- All scripts and configuration are path-neutral: use `ANDROID_HOME`, `JAVA_HOME` or
-  project-relative paths. No personal absolute path is written into the repository.
+```powershell
+.\gradlew.bat clean assembleRelease assembleDebug --no-build-cache --stacktrace
+```
 
-## License
+It completed with exit code 0 and produced a 3,847,944-byte R8 Release APK from the same source revision. No hosted CI run is claimed by this Beta.
 
-`LICENSE` is intentionally an unfilled TODO placeholder: the owner will pick
-MIT / Apache-2.0 / GPL-3.0. `NOTICE` records the Apache-2.0 AndroidX and Kotlin dependencies.
+### Optional external signing
+
+Plain `assembleRelease` is unsigned. To produce an installable Release for **local testing**, the Gradle script reads an optional `releaseTest` configuration only from process environment or external Gradle properties; there are no hard-coded paths, keystore files or passwords in the repository:
+
+```powershell
+# Example values only. Put the real keystore outside the repository.
+$env:THYME_RELEASE_TEST_STORE_FILE = "C:\keys\thyme-release.jks"
+$env:THYME_RELEASE_TEST_STORE_PASSWORD = "<store-password>"
+$env:THYME_RELEASE_TEST_KEY_ALIAS = "<key-alias>"
+$env:THYME_RELEASE_TEST_KEY_PASSWORD = "<key-password>"
+
+.\gradlew.bat clean assembleRelease --stacktrace
+```
+
+Equivalent project properties are `thyme.releaseTest.storeFile`, `thyme.releaseTest.storePassword`, `thyme.releaseTest.keyAlias`, `thyme.releaseTest.keyPassword`. The name `releaseTest` is retained from QA: Phase 5A used a temporary local test certificate to validate R8 and prove `adb install -r` upgrade over the installed test build. That test signature is **not** a production distribution identity. Maintainers must sign any published APK with their own official release key and re-verify the signed artifact; never commit keys, passwords, `local.properties` or an APK.
+
+## Measured Release evidence
+
+The Phase 5A acceptance was performed on **`v1.0.0-beta` / versionCode 18**, application id `app.thyme108.compose`. Key measured facts are listed so the claims in this README can be audited, with their limits attached.
+
+| Item | Measured result |
+|---|---|
+| Final R8 Release validation APK | **3,847,944 bytes (3.85 MB)**, SHA-256 `2e059f644ef369767594d4668a546779ffa80e338af13152899ae8cee5bdee09`; arm64 `libthyme_sof3.so` 66,392 bytes inside the APK. This is a temporary-test-signed QA artifact, kept outside Git. |
+| Same-round Debug APK | 68,624,058 bytes (68.6 MB). R8 Release removes **64,776,114 bytes — 94.39% smaller**; Debug is 17.83× Release. |
+| Release isolation | R8 + resource shrinking enabled. DEBUG-only bridge files/commands, overlay injection, level fake, Root-test property, SOF3 fault latches and MCP startup are compiled out. Runtime probes on the final Release confirmed they do not respond. `keep.xml` pins the dynamically loaded splash drawable. |
+| Network policy | Cleartext disabled by default; only exact loopback `127.0.0.1` and `localhost` allowed, without subdomains. Debug MCP bridge is loopback-only and refuses to start in Release. |
+| Final R8 SOF3 capture | DNG **96,705,103 bytes**, payload 96,689,487, **2.2459× / 55.47% saved**, threads 6, fallback none. |
+| Final R8 LinearRaw capture | BIN 2×2 **6016×4512 RGB16 Linear DNG, 162,866,704 bytes**, payload 162,865,152, `k=64`, one frame, compute ≈1.76 s, accumulator freed. Only BIN 2×2 was recaptured here; STACK3/HDR were not. |
+| Final R8 dual-save | Real paired capture produced a **217,301,072-byte DNG** and **23,352,067-byte JPEG**. Quick Review opened from the thumbnail, loaded 100% (1000×1241 px region) and returned to the viewfinder; Fatal/ANR zero in that recording. |
+| 30-second idle Release observation | Single-core-normalised CPU **84.3%**, 1,488 frames with **82 janky (5.51%)**, p50/p90/p95/p99 **11/15/16/19 ms**, average delivered **49.60 FPS**, no completed GC lines; battery 40.0→40.0 °C. Archived Debug v0.5.6 same-script baseline: CPU 98.47%, janky 11.37%, p95 20 ms, 43.44 FPS, battery 36.2 °C. This is an observed comparison of different builds, **not a same-commit controlled A/B**; the Release run began hotter. |
+
+Demo video: [`Thyme108-RAW-v1.0.0-beta-demo.mp4`](https://github.com/L1daye/Thyme108-RAW/releases) is hosted on the **GitHub Releases page**, not in Git. It is 1080×2340 H.264, 89.90 s, 4,364 frames, no audio track, 31.3 MB. scrcpy 5.2 was requested with `--max-fps=60`; the recorded phone output is naturally variable and averages **≈48.5 fps**, so this project does not call it constant 60 fps. No frames were interpolated or duplicated to pretend otherwise.
+
+## Device scope and Beta limits
+
+- **One phone only.** Xiaomi Mi 10S (`thyme`, S5KHMX) is the sole target. Sensor calibration tables, GRBG phase, B2 remosaic handoff, RAW16 dimensions and root-node names are hardware-specific. `minSdk 29` is a build manifest fact, not a compatibility promise for other Android phones. The tested device ran Android 13.
+- **Beta quality.** `v1.0.0-beta` is a Pre-release. APIs, file formats and settings may change before a stable release. There is no earlier public stable release or migration guarantee.
+- **RAW environment.** True 108MP DNG requires the pre-existing KernelSU + supported B2 proxy environment. The repository contains neither proprietary remosaic code nor a root installer. Without it the app can only fall back to ordinary JPEG; it must not be presented as raw capture on an unmodified phone.
+- **Root toggles are optional and narrow.** Only two feature switches invoke Root: exposure-window backlight off and low-temperature charge limit. Both default off and require confirmation. Their safeguards are described next. This optional-pair statement does not remove the B2 prerequisite above.
+- **Coverage is explicit.** Final R8 package: complete splash, hook isolation, SOF3, BIN 2×2, real dual save/Quick Review and the full recorded demo were rechecked. Broader interaction coverage (three modes, LSC with SOF3, themes/motion, Root authorization, SAF round-trip, focus loupe, false-colour, metering overlays) came primarily from the R8 candidate before the splash-resource keep fix. That is why screenshots `01–12` are labelled candidate. No claim says the final package re-ran every earlier sub-test.
+- **Not measured in Release.** STACK 3/5-frame and three-exposure HDR were not re-photographed in Release validation because a fixed tripod was not confirmed. BIN 2×2 was measured; 3×3, focus bracket, every custom LUT branch and every possible legacy preset/malicious input were not individually recertified on the final package. Optional amber gyro-warning artwork was not captured.
+- **RAW computation is not a quality guarantee.** Linear DNG modes trade spatial resolution or acquisition time for different RGB16 output. They are tools, not claims that one algorithm suits every scene. Performance figures come from one warm phone/window and are not universal battery or thermal guarantees.
+- **No production signature or hosted release in Git.** The QA APK uses a throwaway local certificate. Official distribution awaits maintainer signing and manual release. APKs and the 31 MB MP4 are not tracked; both belong to GitHub Release assets when published.
+
+## Security and privacy
+
+- **Local-first camera.** Captures are written to the device's MediaStore/private working storage for processing and Quick Review. The project contains no analytics SDK, advertising SDK, cloud account or upload service. Optional personal EXIF (artist, copyright, GPS) is off by default and only added when explicitly enabled and populated.
+- **No blanket cleartext.** [`network_security_config.xml`](app/src/main/res/xml/network_security_config.xml) sets `cleartextTrafficPermitted=false` globally and permits cleartext only for exact `127.0.0.1` / `localhost`, `includeSubdomains=false`. The only HTTP-JSON bridge is a DEBUG diagnostic bound strictly to `127.0.0.1`; its startup is compiled out of Release and `start()` independently refuses non-DEBUG builds.
+- **No secret or proprietary binary in Git.** Signing keys, keystores, APKs, compiled `.so`, captures and MP4 belong outside version control. The app's native library is built from checked-in C. `ThymeB2Bridge` only talks to the device's installed vendor environment after a known-hash check and never modifies vendor files.
+- **Root laboratory feature 1 — backlight off during exposure.** Default OFF. After the user confirms and Root probe succeeds, the app saves the original brightness and writes `0` to `/sys/class/backlight/panel0-backlight/brightness` only inside the capture/exposure window to reduce sensor dark-current/leak light and heat. It restores the original value on touch, second shutter/cancel, capture or sequence completion, background, exit, disabling or the bounded watchdog; read/write/read-back failure rolls back and leaves the switch OFF. Phase 5A real Root window read back brightness `0` and restored original `596 / 2047` after the capture.
+- **Root laboratory feature 2 — low-temperature charge limiting.** Default OFF. After explicit confirmation the app saves the prior state of `/sys/class/qcom-battery/restrict_chg` (baseline `0`), verifies `su -c id`, writes `1`, and read-backs it. It remains only while enabled and in the foreground; disabling, background, screen-off, exit or watchdog restores the original value. Failure, timeout, or evidence that another program already changed the node leaves the toggle OFF with a reason. This limits charging current; it is not a 0 mA bypass. The dialog and recovery text are shown in screenshot `11`.
+- **No vendor/allowlist mutation.** The project never writes vendor libraries or KernelSU allowlist entries. Root is checked only after consent for those switches; B2 is a separate existing-device prerequisite.
+
+## Contributing
+
+Issues and focused pull requests are welcome through the [target repository](https://github.com/L1daye/Thyme108-RAW). Because this Beta is tightly coupled to one sensor and vendor environment, a useful bug report includes the phone model, build fingerprint/Android version, app versionName and versionCode, whether output was DNG/dual/JPEG, exact reproduction steps, expected versus observed result and relevant logcat lines. Remove personal paths, serial numbers, capture metadata and other private information before posting logs or images.
+
+Keep changes device-honest and reviewable: preserve the `app.camprobe` JNI-compatible names, the CameraBridge/CameraState snapshot contracts, GRBG handling, colour calibration and existing failure rollbacks unless the change explicitly justifies and tests them. Do not attach APKs, compiled native binaries, keystore files, proprietary vendor libraries, large videos or unrelated personal captures. Run the Gradle build you can (Debug at minimum; Release when changing shrinking or JNI) and describe what was tested on real hardware versus compile-only. For security-sensitive findings, avoid publishing exploitable details or private device data in a public issue first; use the repository's private reporting channel if GitHub offers one for the target repository.
+
+## License and attribution
+
+- **Project license:** [GNU General Public License v3.0](LICENSE) (GPL-3.0). The full license text is in [`LICENSE`](LICENSE). Source and redistribution must comply with its terms; there is no warranty for this Beta.
+- **Copyright and artwork:** Copyright (C) 2026 **L1daye (@L1daye)**. The launcher foreground, adaptive icon renditions, `ic_thyme_splash.png`, official RGBA cover artwork and derived banner are project artwork published with this repository under the attribution recorded in [`NOTICE`](NOTICE). The cold-start icon is pinned by `app/src/main/res/raw/keep.xml`; the original RGBA cover source is available at [`docs/media/camera_raw_s2_final_transparent.png`](docs/media/camera_raw_s2_final_transparent.png).
+- **Third-party software:** Jetpack Compose, Material 3 / AndroidX, Kotlin and Gradle are attributed in [`NOTICE`](NOTICE) under the Apache License 2.0. They remain under their own licenses; the project's GPL notice does not replace them. No third-party source and no proprietary Xiaomi remosaic library is bundled here.
+- **Release history:** See [`RELEASE_NOTES.md`](RELEASE_NOTES.md) for the commit-traceable `v1.0.0-beta` changes, measured packaging/performance results and Pre-release caveats. See the [GitHub Releases page](https://github.com/L1daye/Thyme108-RAW/releases) for published source snapshots and the separately hosted demo video / signed APK, when the maintainer publishes them.

@@ -14,10 +14,11 @@ build/
 *.jks
 *.keystore
 
-# --- APK / install artifacts ---
+# --- APK / install / large video artifacts ---
 *.apk
 *.idsig
 *.aab
+*.mp4
 
 # --- native binaries: vendor .so is never redistributed ---
 *.so
