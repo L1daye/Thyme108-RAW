@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.review.QuickReviewUi
 import app.thyme108.compose.ui.settings.SettingsPage
 import app.thyme108.compose.ui.settings.SettingsScreen
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
@@ -141,8 +142,11 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     val splashBlockReasons = buildList {
         if (settingsOpen) add("settings")
         if (state.aebActive) add("aebHud")
+        // QuickReview's morph keeps the plate hidden through the whole reverse shrink,
+        // even after the Java session flag has already been cleared by dismiss().
+        if (QuickReviewUi.morphSplashBlocking) add("quickReviewMorph")
     }.joinToString(",")
-    LaunchedEffect(settingsOpen, state.aebActive) {
+    LaunchedEffect(settingsOpen, state.aebActive, QuickReviewUi.morphSplashBlocking) {
         activity.setSplashUiBlocked(splashBlockReasons.isNotEmpty(), splashBlockReasons)
     }
     DisposableEffect(Unit) { onDispose { activity.setSplashUiBlocked(false, "") } }
@@ -240,7 +244,10 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                         }
                     }
                 }
-                BottomControls(state, activity, thumbnail, unit, rulerKind, onSlotClick, onSlotDoubleClick)
+                BottomControls(
+                    state, activity, thumbnail, unit, rulerKind, onSlotClick, onSlotDoubleClick,
+                    onThumbBounds = { rect, radiusPx -> QuickReviewUi.updateThumbAnchor(rect, radiusPx) },
+                )
                 androidx.compose.animation.AnimatedVisibility(
                     visible = rulerKind != null,
                     enter = slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 10 } +

@@ -6,6 +6,7 @@ import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -31,15 +32,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -54,16 +59,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -75,6 +85,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.media.ExifInterface
@@ -105,16 +116,60 @@ import kotlin.math.roundToInt
  * color comes from the current MaterialTheme.colorScheme (all six palettes).
  */
 object QuickReviewUi {
-    data class Session(val seq: Long, val recordJson: String, val auto: Boolean)
+    data class ThumbAnchor(val rect: ComposeRect, val cornerRadiusPx: Float)
+    data class Session(
+        val seq: Long,
+        val recordJson: String,
+        val auto: Boolean,
+        val anchor: ThumbAnchor? = null,
+    )
     var session by mutableStateOf<Session?>(null)
+        private set
+    var thumbAnchor by mutableStateOf<ThumbAnchor?>(null)
+        private set
+    var morphSplashBlocking by mutableStateOf(false)
         private set
     private var nextSeq = 0L
     @Volatile private var infoCache: String = "{\"open\":false,\"zoom100\":false}"
+    @Volatile private var morphActive = false
+    @Volatile private var morphProgress = 0f
+    @Volatile private var morphRect: ComposeRect? = null
+    @Volatile private var morphCornerPx = 0f
+    @Volatile private var morphAnchored = false
+    @Volatile private var morphContentAlpha = 0f
+
+    /** Called from ThumbnailButton's onGloballyPositioned (before graphicsLayer), UI thread only. */
+    fun updateThumbAnchor(rect: ComposeRect, cornerRadiusPx: Float) {
+        if (rect.width <= 0f || rect.height <= 0f || cornerRadiusPx < 0f) return
+        val cur = thumbAnchor
+        if (cur != null && cur.rect == rect && cur.cornerRadiusPx == cornerRadiusPx) return
+        thumbAnchor = ThumbAnchor(rect, cornerRadiusPx)
+    }
+
+    internal fun setMorphSplashBlocking(blocking: Boolean) {
+        if (morphSplashBlocking != blocking) morphSplashBlocking = blocking
+    }
+
+    internal fun publishMorph(
+        active: Boolean,
+        progress: Float,
+        rect: ComposeRect?,
+        cornerPx: Float,
+        anchored: Boolean,
+        contentAlpha: Float,
+    ) {
+        morphActive = active
+        morphProgress = progress
+        morphRect = rect
+        morphCornerPx = cornerPx
+        morphAnchored = anchored
+        morphContentAlpha = contentAlpha
+    }
 
     @JvmStatic
     fun open(activity: ComposeCameraActivity, recordJson: String, auto: Boolean) {
         nextSeq++
-        session = Session(nextSeq, recordJson, auto)
+        session = Session(nextSeq, recordJson, auto, thumbAnchor)
         activity.onQuickReviewOpened(auto)
     }
 
@@ -127,7 +182,22 @@ object QuickReviewUi {
     }
 
     @JvmStatic
-    fun infoJson(): String = infoCache
+    fun infoJson(): String = try {
+        val o = JSONObject(infoCache)
+        o.put("morphActive", morphActive)
+        o.put("morphProgress", morphProgress.toDouble())
+        val r = morphRect
+        if (r != null) {
+            o.put("morphRect", JSONArray().put(r.left.toDouble()).put(r.top.toDouble()).put(r.right.toDouble()).put(r.bottom.toDouble()))
+        } else {
+            o.put("morphRect", JSONObject.NULL)
+        }
+        o.put("morphCornerPx", morphCornerPx.toDouble())
+        o.put("morphAnchored", morphAnchored)
+        o.put("morphContentAlpha", morphContentAlpha.toDouble())
+        o.put("morphSplashBlocked", morphSplashBlocking)
+        o.toString()
+    } catch (_: Throwable) { infoCache }
 
     internal fun publishSnapshot(json: String) { infoCache = json }
 }
@@ -356,6 +426,8 @@ private fun quickShutterText(ns: Long): String {
     return String.format(Locale.US, "1/%.0f s (%.3f ms)", inv, ns / 1_000_000.0)
 }
 
+private const val SINGLE_IFD_DETAIL = "当前已开启「DNG 模式跳过并发 JPEG」；关闭该设置后新拍照片可显示预览与配对 JPEG"
+
 private fun formatQuickStats(rec: QuickReviewRecord): String {
     if (!rec.sessionRecord) {
         return "历史文件无本次统计\n本会话未缓存该照片的 RAW 采样；仅展示可读取的预览与文件信息。"
@@ -434,23 +506,126 @@ private fun performQuickDelete(activity: ComposeCameraActivity, rec: QuickReview
 @Composable
 fun QuickReviewHost(activity: ComposeCameraActivity) {
     val s = QuickReviewUi.session
-    var last by remember { mutableStateOf<QuickReviewUi.Session?>(null) }
-    if (s != null) last = s
-    val shown = last
-    AnimatedVisibility(
-        visible = s != null,
-        enter = fadeIn(ThymeSlowEffectsSpring) + scaleIn(ThymeSlowSpatialSpring, initialScale = .97f),
-        exit = fadeOut(ThymeSlowEffectsSpring) + scaleOut(ThymeSlowSpatialSpring, targetScale = .98f),
+    var shown by remember { mutableStateOf<QuickReviewUi.Session?>(null) }
+    if (s != null) shown = s
+    // One critically damped progress drives open (0→1) and close (1→0).  The session object
+    // stays available as `shown` until the reverse morph settles, so the same container can
+    // shrink back into the real thumbnail Rect while its content fades out.
+    val progress by animateFloatAsState(
+        targetValue = if (s != null) 1f else 0f,
+        animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
+        label = "quickReviewMorphProgress",
+    )
+    val p = progress.coerceIn(0f, 1f)
+    val visible = shown != null && (s != null || p > .01f)
+    val blocking = s != null || p > .01f
+    val contentAlpha = remember { mutableFloatStateOf(1f) }
+    val activeAnchor = shown?.anchor
+    contentAlpha.floatValue = if (activeAnchor == null) 1f else quickReviewSmooth(.22f, .86f, p)
+    SideEffect { QuickReviewUi.setMorphSplashBlocking(blocking) }
+    LaunchedEffect(blocking, s != null, shown?.seq) {
+        Log.i(
+            "THYME108_COMPOSE",
+            String.format(
+                Locale.US,
+                "QUICK_REVIEW_MORPH event=splashBlock blocking=%s session=%s seq=%s progress=%.4f anchored=%s",
+                blocking, s != null, shown?.seq, p, activeAnchor != null,
+            ),
+        )
+    }
+
+    var hostOrigin by remember { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().onGloballyPositioned { coords ->
+            val origin = coords.boundsInWindow().topLeft
+            if (hostOrigin != origin) hostOrigin = origin
+        },
     ) {
-        if (shown != null) {
-            key(shown.seq) {
-                QuickReviewScreen(
-                    activity, shown.recordJson, shown.auto,
-                    onClose = { reason -> QuickReviewUi.dismiss(activity, reason) },
-                )
+        val activeSession = shown
+        if (!visible || activeSession == null || constraints.maxWidth <= 0 || constraints.maxHeight <= 0) {
+            SideEffect { QuickReviewUi.publishMorph(false, 0f, null, 0f, false, 0f) }
+            return@BoxWithConstraints
+        }
+        val density = LocalDensity.current
+        val fullW = constraints.maxWidth.toFloat()
+        val fullH = constraints.maxHeight.toFloat()
+        val fullRect = ComposeRect(0f, 0f, fullW, fullH)
+        val anchor = activeSession.anchor
+        val anchored = anchor != null && anchor.rect.width > 0f && anchor.rect.height > 0f
+        val start = if (anchored) {
+            ComposeRect(
+                anchor!!.rect.left - hostOrigin.x,
+                anchor.rect.top - hostOrigin.y,
+                anchor.rect.right - hostOrigin.x,
+                anchor.rect.bottom - hostOrigin.y,
+            )
+        } else {
+            fullRect
+        }
+        // Single-container transform: centre, width, height and corner radius interpolate
+        // continuously between the real thumbnail tile and the full-screen Quick Review area.
+        val startCx = (start.left + start.right) * .5f
+        val startCy = (start.top + start.bottom) * .5f
+        val cx = startCx + (fullRect.center.x - startCx) * p
+        val cy = startCy + (fullRect.center.y - startCy) * p
+        val w = start.width + (fullW - start.width) * p
+        val h = start.height + (fullH - start.height) * p
+        val rect = ComposeRect(cx - w * .5f, cy - h * .5f, cx + w * .5f, cy + h * .5f)
+        val cornerPx = if (anchored) (anchor!!.cornerRadiusPx * (1f - p)).coerceIn(0f, min(w, h) * .5f) else 0f
+        val shape = RoundedCornerShape(with(density) { cornerPx.toDp() })
+        val wDp = with(density) { w.toDp() }
+        val hDp = with(density) { h.toDp() }
+        val fullWDp = with(density) { fullW.toDp() }
+        val fullHDp = with(density) { fullH.toDp() }
+        // Anchor unavailable at open: safe fade + .97→1.0 scale fallback (the old entrance).
+        val fallbackAlpha = if (anchored) 1f else p
+        val fallbackScale = if (anchored) 1f else .97f + .03f * p
+        SideEffect {
+            QuickReviewUi.publishMorph(true, p, rect, cornerPx, anchored, contentAlpha.floatValue)
+        }
+        Box(
+            Modifier
+                .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+                .size(wDp, hDp)
+                .graphicsLayer {
+                    if (!anchored) {
+                        alpha = fallbackAlpha
+                        scaleX = fallbackScale
+                        scaleY = fallbackScale
+                        transformOrigin = TransformOrigin.Center
+                    }
+                }
+                .clip(shape),
+        ) {
+            // Keep QuickReviewScreen laid out at the stable full-screen size and scale the
+            // whole render into the animated container.  Content alpha is delayed separately,
+            // so tiny intermediate sizes never reflow/overflow text or buttons.
+            Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)) {
+                Box(
+                    Modifier
+                        .requiredSize(fullWDp, fullHDp)
+                        .graphicsLayer {
+                            scaleX = w / fullW
+                            scaleY = h / fullH
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        },
+                ) {
+                    key(activeSession.seq) {
+                        QuickReviewScreen(
+                            activity, activeSession.recordJson, activeSession.auto,
+                            onClose = { reason -> QuickReviewUi.dismiss(activity, reason) },
+                            contentAlpha = contentAlpha,
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+private fun quickReviewSmooth(edge0: Float, edge1: Float, x: Float): Float {
+    val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
 }
 
 @Composable
@@ -459,6 +634,7 @@ fun QuickReviewScreen(
     recordJson: String,
     auto: Boolean,
     onClose: (String) -> Unit,
+    contentAlpha: State<Float>? = null,
 ) {
     val rec = remember(recordJson) { parseRecord(recordJson) }
     val cs = MaterialTheme.colorScheme
@@ -587,13 +763,14 @@ fun QuickReviewScreen(
     // Publish live state for the Java quickReviewInfo() bridge and automated acceptance.
     SideEffect {
         val info = JSONObject()
-            .put("open", true).put("zoom100", zoom100).put("auto", auto)
+            .put("open", QuickReviewUi.session != null).put("zoom100", zoom100).put("auto", auto)
             .put("recordId", rec.id).put("session", rec.sessionRecord).put("hasStats", rec.hasStats)
             .put("dngName", rec.dngName).put("dngUri", rec.dngUri)
             .put("previewStatus", preview?.status ?: if (loading) "loading" else "none")
             .put("previewWidth", preview?.width ?: 0).put("previewHeight", preview?.height ?: 0)
             .put("loadPreviewMs", preview?.ms ?: -1L).put("previewOrientation", previewOrientation)
             .put("placeholder", placeholderText).put("statsText", statsText).put("pathsText", pathsText)
+            .put("placeholderDetail", if (preview?.status == "single_ifd_no_embedded") SINGLE_IFD_DETAIL else "")
             .put("readout", readout).put("zoomBadge", zoomBadge)
             .put("regionResult", regionResult).put("regionDecodeMs", regionDecodeMs)
             .put("regionWidth", regionW).put("regionHeight", regionH)
@@ -621,7 +798,7 @@ fun QuickReviewScreen(
             }
             .semantics { contentDescription = "拍后快检，主题跟随当前配色" },
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha?.value ?: 1f }) {
             val unit = maxWidth.value / 430f
             Column(
                 Modifier.fillMaxSize().padding(horizontal = (16f * unit).dp, vertical = (12f * unit).dp),
@@ -727,9 +904,44 @@ fun QuickReviewScreen(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
+                    } else if (zoom100) {
+                        Text(
+                            "正在局部解码 100%…",
+                            color = cs.onSurfaceVariant,
+                            fontSize = (16f * unit).sp,
+                            lineHeight = (21f * unit).sp,
+                            fontFamily = FontFamily.Serif,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = (22f * unit).dp),
+                        )
+                    } else if (preview?.status == "single_ifd_no_embedded") {
+                        Column(
+                            Modifier.padding(horizontal = (22f * unit).dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                "单 IFD 无内嵌预览",
+                                color = cs.onSurface,
+                                fontSize = (16f * unit).sp,
+                                lineHeight = (21f * unit).sp,
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height((10f * unit).dp))
+                            Text(
+                                SINGLE_IFD_DETAIL,
+                                color = cs.onSurfaceVariant,
+                                fontSize = (12.4f * unit).sp,
+                                lineHeight = (17.5f * unit).sp,
+                                fontFamily = FontFamily.Serif,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     } else {
                         Text(
-                            if (zoom100) "正在局部解码 100%…" else placeholderText,
+                            placeholderText,
                             color = cs.onSurfaceVariant,
                             fontSize = (16f * unit).sp,
                             lineHeight = (21f * unit).sp,

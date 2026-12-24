@@ -63,33 +63,31 @@ import kotlin.math.min
 data class UiPlacement(val x: Float, val y: Float, val angle: Float)
 
 /**
- * v0.5.3: WAVEFORM + RAW: DNG stack re-seated for the four-way READING view (same physical-pose
- * naming as CameraUiUtil.captureStatusCentre; `rotation` is the snapshot deviceRotation):
- *  0   (portrait)            -> framebuffer top-right  = reading-view top-right
- *  90  (user "270° 顺时针")  -> framebuffer top-left   = reading-view top-right
- *  180 (inverted portrait)   -> framebuffer top-right  = reading-view bottom-left
- *  270 (user "90° 逆时针")   -> framebuffer bottom-right = reading-view top-right
- * In every pose the reading view shows WAVEFORM above RAW: DNG, upright (v0.9.36 only rotated
- * the glyphs in place, so the 90° pose landed bottom-right with the stack order inverted).
- * Layout box top-lefts are in the 430 x 573.333 viewfinder; rotationZ is around the box centre,
- * so the returned offsets already account for the width/height swap (108x65 -> 65x108 etc.).
- * The stack keeps 5u side inset / 6u top inset in the reading view and stays clear of
- * CaptureStatus, RawStatsToast, the level dial and the WAVEFORM-free corners.
- * 180° keeps the legacy bottom-left seat because the top-right corner (framebuffer bottom-left)
- * is occupied by the bottom-centred CaptureStatus capsule; only its internal order is fixed
- * (badge moved above histogram in the framebuffer so the reading view reads WAVEFORM first).
+ * v0.5.5 WAVEFORM + RAW: DNG physical anchors.  `rotation` is CameraState.rotation; every
+ * layout stays in the portrait framebuffer and only rotates about its own centre:
+ *  0   (portrait)            -> fb top-right    = reading-view top-right
+ *  90  (user "270° 顺时针")  -> fb top-left     = reading-view top-right
+ *  180 (inverted portrait)   -> fb top-right    = reading-view bottom-left
+ *  270 (user "90° 逆时针")   -> fb top-right    = reading-view top-left
+ * The 270° pose is anchored to the physical menu corner: framebuffer top-right, just below
+ * the ≡ glyph (fb top bar is y=0..48, viewfinder starts at y=48).  Rotating that framebuffer
+ * counter-clockwise by 90° for reading puts the stack at the reading view's top-left beside ≡,
+ * with WAVEFORM above RAW: DNG and both glyphs upright.  It must never fall back to the old
+ * fb bottom-right / EV corner.  Layout box top-lefts are in the 430 x 573.333 viewfinder;
+ * rotationZ is around the box centre, so the returned offsets already account for the
+ * width/height swap (108x65 -> 65x108 for 90/270).
  */
 fun histogramCardPlacement(rotation: Int): UiPlacement = when (((rotation % 360) + 360) % 360) {
     90 -> UiPlacement(-15.5f, 26.5f, -90f)   // framebuffer top-left -> reading-view top-right
     180 -> UiPlacement(317f, 41f, 180f)      // framebuffer top-right, below badge -> reading bottom-left
-    270 -> UiPlacement(337.5f, 481.833f, 90f) // framebuffer bottom-right -> reading-view top-right
+    270 -> UiPlacement(337.5f, 26.5f, 90f)   // framebuffer top-right -> reading-view top-left beside menu
     else -> UiPlacement(317f, 6f, 0f)
 }
 
 fun rawBadgePlacement(rotation: Int): UiPlacement = when (((rotation % 360) + 360) % 360) {
     90 -> UiPlacement(37f, 44f, -90f)        // framebuffer top-left, right of histogram card
     180 -> UiPlacement(317f, 6f, 180f)       // framebuffer top-right, above histogram card
-    270 -> UiPlacement(285f, 499.333f, 90f)  // framebuffer bottom-right, left of histogram card
+    270 -> UiPlacement(285f, 44f, 90f)       // framebuffer top-right, left of histogram card (legacy helper)
     else -> UiPlacement(317f, 76f, 0f)
 }
 
@@ -207,16 +205,23 @@ private fun RawMenuButton(
 // The pill/panel live in reading orientation and are rotated by the existing per-pose angle,
 // so the text stays upright in the user's reading view.  Geometry was solved against every
 // fixed overlay in the 430 x 573.333 viewfinder:
-//   * panel reading size 114 x 92u; 0/90/270 anchor the pill's reading top-right corner,
-//     180 expands to the right of the bottom-left pill (clear of WAVEFORM above it).
-//   * every pose clears WAVEFORM / RAW badge, RawStatsToast (192x94 corner card), the
-//     optical-level dial + readout, CaptureStatus and the viewfinder edges.
+//   * panel sizes: 300x114u for 0/90, 310x92u for 180, and 274x100u for 270.
+//     0/90 anchor the pill's reading top-right corner; 180 expands right from the bottom-left
+//     pill; 270 anchors the pill's framebuffer top-right (reading top-left) and expands toward
+//     framebuffer left/down (reading right/down).
+//   * every pose clears WAVEFORM / RAW badge, RawStatsToast (suppressed while expanded), the
+//     optical-level dial + R/P readout, CaptureStatus and the viewfinder edges.  For 270 the
+//     optical dial occupies reading-local [131.67,125.0,441.67,401.5]; the 274x100 panel at
+//     reading-local [5,76,279,176] stops before the central needle/ticks (outer edge x≈282.7
+//     at y164) and above the top brackets/arcs (y≈179.7), giving a measured zero-overlap seat.
 private const val RAW_PILL_W = 108f
 private const val RAW_PILL_H = 30f
 private const val RAW_PANEL_W = 300f
 private const val RAW_PANEL_H = 114f
 private const val RAW_PANEL_W_180 = 310f
 private const val RAW_PANEL_H_180 = 92f
+private const val RAW_PANEL_W_270 = 274f
+private const val RAW_PANEL_H_270 = 100f
 
 private data class RawComputeSeat(
     val pillCenter: Offset,
@@ -231,7 +236,7 @@ private fun rawComputeSeat(rotation: Int): RawComputeSeat = when (((rotation % 3
     // preserved by the same rotationZ as the accepted v0.5.3 badge seat.
     90 -> RawComputeSeat(Offset(91f, 59f), Offset(133f, 155f), -90f)
     180 -> RawComputeSeat(Offset(371f, 21f), Offset(160f, 51.333f), 180f, RAW_PANEL_W_180, RAW_PANEL_H_180)
-    270 -> RawComputeSeat(Offset(339f, 514.333f), Offset(297f, 418.333f), 90f)
+    270 -> RawComputeSeat(Offset(339f, 59f), Offset(304f, 142f), 90f, RAW_PANEL_W_270, RAW_PANEL_H_270)
     else -> RawComputeSeat(Offset(371f, 91f), Offset(275f, 133f), 0f)
 }
 
@@ -323,7 +328,7 @@ fun RawComputeControl(
         }
         if (panelAlpha > .001f) {
             RawComputePanel(
-                state, u, compact = seat.expandedH <= 92f, onDismiss, onMode, onStop,
+                state, u, compact = seat.expandedH <= 102f, onDismiss, onMode, onStop,
                 modifier = Modifier.align(Alignment.Center)
                     .requiredSize((seat.expandedW * u).dp, (seat.expandedH * u).dp)
                     .graphicsLayer {
