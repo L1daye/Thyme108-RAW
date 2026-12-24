@@ -147,12 +147,12 @@ fun SettingLinkRow(title: String, value: String, icon: ImageVector, onClick: () 
 @Composable
 fun SettingSwitchRow(
     title: String, desc: String? = null, icon: ImageVector, checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit,
 ) {
     SettingCard {
         SettingIcon(icon)
         SettingCopy(title = title, desc = desc)
-        ThymeSwitch(checked, onCheckedChange)
+        ThymeSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -161,19 +161,19 @@ fun SettingSwitchRow(
  * the track/border/thumb colors animate on ThymeSlowEffectsSpring (no hard cut).
  */
 @Composable
-fun ThymeSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun ThymeSwitch(checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
     val slide by animateFloatAsState(if (checked) 1f else 0f, animationSpec = ThymeSlowSpatialSpring, label = "thymeSwitchSlide")
-    val track by animateColorAsState(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchTrack")
-    val border by animateColorAsState(if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchBorder")
-    val thumb by animateColorAsState(if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.outline, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchThumb")
+    val track by animateColorAsState(if (!enabled) MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .45f) else if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchTrack")
+    val border by animateColorAsState(if (!enabled) MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f) else if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchBorder")
+    val thumb by animateColorAsState(if (!enabled) MaterialTheme.colorScheme.onSurface.copy(alpha = .35f) else if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.outline, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "thymeSwitchThumb")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(if (pressed) .94f else 1f, animationSpec = ThymeSlowSpatialSpring, label = "thymeSwitchPress")
     val shape = RoundedCornerShape(50)
     Box(
-        Modifier.width(52.dp).height(32.dp).graphicsLayer { scaleX = press; scaleY = press }
+        Modifier.width(52.dp).height(32.dp).graphicsLayer { scaleX = if (enabled) press else 1f; scaleY = if (enabled) press else 1f }
             .clip(shape).background(track).border(1.dp, border, shape)
-            .clickable(interactionSource = interaction, indication = null) { onCheckedChange(!checked) },
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null) { onCheckedChange(!checked) },
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
@@ -196,6 +196,7 @@ data class SegmentOption(val value: String, val label: String)
 fun ThymeSegment(
     options: List<SegmentOption>, selected: String,
     modifier: Modifier = Modifier, height: Dp = 44.dp,
+    enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
     val shape = RoundedCornerShape(50)
@@ -219,7 +220,7 @@ fun ThymeSegment(
                 Modifier.weight(1f).fillMaxWidth().height(height - 10.dp).graphicsLayer { scaleX = press; scaleY = press }
                     .clip(RoundedCornerShape(50))
                     .background(bg)
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(o.value) },
+                    .clickable(enabled = enabled, interactionSource = interaction, indication = null) { onSelect(o.value) },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -232,7 +233,7 @@ fun ThymeSegment(
                     }
                     Text(
                         o.label,
-                        color = fg,
+                        color = if (enabled) fg else MaterialTheme.colorScheme.onSurface.copy(alpha = .38f),
                         fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center,
                     )
                 }

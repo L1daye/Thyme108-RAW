@@ -436,6 +436,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private volatile int rawStatsSeq = 0;
     private volatile String lastRawStatsJson = "{}";
     private volatile File lastPairedJpegFile = null;
+    // v0.5.9: actual still CaptureResult telemetry used by the independent JPEG-only review card.
+    private volatile int lastStillIso = 0, lastStillBoost = -1;
+    private volatile long lastStillExpNs = 0L;
     // v0.9.10: same-frame YUV 8x preview stage. Extraction runs on the camera worker;
     // JPEG encoding is done later by the b2dng save thread from this small NV21 buffer.
     private static final int DNG_PREVIEW_W = 1504, DNG_PREVIEW_H = 1128, DNG_PREVIEW_DOWNSCALE = 8;
@@ -460,7 +463,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     /** In-memory only record for the latest three captures; no sidecar is ever written to shared storage. */
     protected static final class CaptureRecord {
         long id = 0L, createdAt = 0L;
-        boolean sessionRecord = true, hasStats = false;
+        boolean sessionRecord = true, hasStats = false, jpegOnly = false;
+        String outputMode = ThymeSettings.OUTPUT_DNG_JPEG;
+        int jpegOrientation = 0;
         String dngName = "", dngUri = "", jpegUri = "", jpegPath = "";
         int[] histLuma = null;
         double clippedPct = 0.0, belowBlackPct = 0.0, mean = 0.0;
@@ -481,6 +486,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             JSONObject o = new JSONObject();
             try {
                 o.put("id", id); o.put("createdAt", createdAt); o.put("sessionRecord", sessionRecord); o.put("hasStats", hasStats);
+                o.put("jpegOnly", jpegOnly); o.put("outputMode", outputMode); o.put("jpegOrientation", jpegOrientation);
                 o.put("dngName", dngName); o.put("dngUri", dngUri); o.put("jpegUri", jpegUri); o.put("jpegPath", jpegPath);
                 o.put("iso", iso); o.put("exposureNs", exposureNs); o.put("ev", ev);
                 o.put("wbMode", wbMode); o.put("wbKelvin", wbKelvin); o.put("wbTint", wbTint);
@@ -553,6 +559,78 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private static final int PREVIEW_AN_SW = 288, PREVIEW_AN_SH = 384;
     private float[][] sharedLuma = new float[2][PREVIEW_AN_SW * PREVIEW_AN_SH];
     private volatile int publishedLuma = 0;
+    // v0.5.9 stability: all TextureView readbacks execute on the UI thread. A background
+    // getBitmap() can run TextureLayer.prepare/updateSurfaceTexture/setTransform while the
+    // UI draw traversal and RenderThread are applying the same DeferredLayerUpdater.
+    private final Object previewReadbackGate = new Object();
+    protected volatile int previewReadbackMainCount = 0, previewReadbackSkipCount = 0, previewReadbackTimeoutCount = 0;
+    protected volatile float previewReadbackWaitMsLast = 0f, previewReadbackWaitMsMax = 0f;
+
+    /**
+     * The only bridge from a worker to TextureView.getBitmap(). Synchronous for the caller (the
+     * existing analysis cadence is unchanged) but the native TextureLayer access is UI-thread only.
+     * A timed-out request is abandoned under the gate so a late Runnable can never touch the
+     * caller's reusable Bitmap after its lease was released.
+     */
+    private Bitmap readPreviewBitmapOnMain(final Bitmap target, final String purpose) {
+        if (previewView == null) return null;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try { return previewView.isAvailable() ? previewView.getBitmap(target) : null; }
+            catch (Throwable t) { ThymeLogger.w(TAG, "PREVIEW_READBACK_MAIN_FAIL purpose=" + purpose + " " + t); return null; }
+        }
+        Handler main = uiHandler != null ? uiHandler : new Handler(Looper.getMainLooper());
+        final Object gate = new Object();
+        final boolean[] abandoned = {false};
+        final boolean[] completed = {false};
+        final Bitmap[] result = {null};
+        final long t0 = SystemClock.elapsedRealtime();
+        final String tag = purpose == null ? "worker" : purpose;
+        boolean posted = main.post(new Runnable() {
+            @Override public void run() {
+                synchronized (gate) { if (abandoned[0]) return; }
+                Bitmap got = null;
+                try {
+                    if (previewView != null && previewView.isAvailable()) got = previewView.getBitmap(target);
+                } catch (Throwable t) {
+                    ThymeLogger.w(TAG, "PREVIEW_READBACK_MAIN_FAIL purpose=" + tag + " " + t);
+                }
+                synchronized (gate) {
+                    if (!abandoned[0]) { result[0] = got; completed[0] = true; }
+                    gate.notifyAll();
+                }
+            }
+        });
+        if (!posted) {
+            previewReadbackSkipCount++;
+            ThymeLogger.w(TAG, "PREVIEW_READBACK_MAIN_SKIP purpose=" + tag + " reason=post_false");
+            return null;
+        }
+        try {
+            long end = SystemClock.elapsedRealtime() + 2000L;
+            synchronized (gate) {
+                while (!completed[0]) {
+                    long left = end - SystemClock.elapsedRealtime();
+                    if (left <= 0L) break;
+                    gate.wait(left);
+                }
+                if (!completed[0]) {
+                    abandoned[0] = true;
+                    previewReadbackTimeoutCount++;
+                    ThymeLogger.w(TAG, "PREVIEW_READBACK_MAIN_TIMEOUT purpose=" + tag + " timeoutMs=2000");
+                    return null;
+                }
+            }
+        } catch (InterruptedException ie) {
+            synchronized (gate) { if (!completed[0]) { abandoned[0] = true; previewReadbackSkipCount++; } }
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        float spent = SystemClock.elapsedRealtime() - t0;
+        previewReadbackWaitMsLast = spent;
+        if (spent > previewReadbackWaitMsMax) previewReadbackWaitMsMax = spent;
+        previewReadbackMainCount++;
+        return result[0];
+    }
     private static final float METER_TARGET_Y = 142.0f; // measured AE AUTO, EV index 0, converged preview meanY≈142.25
     private float meterSmooth = 0f;
     private volatile String meterDisplay = "0.0";
@@ -656,6 +734,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             int cur = backlightReadNode(BACKLIGHT_BRIGHTNESS_NODE);
             if (cur < 0 || max <= 0) {
                 ThymeLogger.w(TAG, "BACKLIGHT_OFF_WARN reason=read_failed cur=" + cur + " max=" + max + " where=" + where);
+                rollbackRootFeatureAtRuntime("backlightOffCapture", ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE,
+                        "曝光期背光节点读取失败 cur=" + cur + " max=" + max);
                 return;
             }
             boolean fallback = cur < BACKLIGHT_MIN_VALID_ORIGINAL;
@@ -675,6 +755,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             } else {
                 ThymeLogger.w(TAG, "BACKLIGHT_OFF_WARN reason=su_write_failed readOrig=" + cur + " readback=" + after
                         + " max=" + max + " where=" + where + " out=" + out);
+                rollbackRootFeatureAtRuntime("backlightOffCapture", ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE,
+                        "曝光期背光写入/回读失败 orig=" + cur + " readback=" + after);
             }
         }
     }
@@ -811,6 +893,133 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         }
     }
 
+    // ---- v0.5.9: explicit consent + bounded background probe + rollback for both Root features ----
+    private static final class RootAuthResult {
+        final boolean ok; final String reason;
+        RootAuthResult(boolean ok, String reason) { this.ok = ok; this.reason = reason; }
+        static RootAuthResult ok(String why) { return new RootAuthResult(true, why); }
+        static RootAuthResult fail(String why) { return new RootAuthResult(false, why); }
+    }
+
+    private RootAuthResult probeRootIdentityForFeature() {
+        String injected = hapticProp("debug.thyme.root_test_mode").trim().toLowerCase(Locale.US);
+        if ("deny".equals(injected) || "denied".equals(injected)) return RootAuthResult.fail("Root 授权被拒绝（测试注入：deny；未改动系统 allowlist）");
+        if ("timeout".equals(injected)) return RootAuthResult.fail("等待 Root 授权超时（测试注入：timeout）");
+        Process p = null;
+        try {
+            p = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
+            boolean done = p.waitFor(4000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!done) { p.destroyForcibly(); return RootAuthResult.fail("等待 Root 授权超时（su -c id 超过 4000 ms）"); }
+            String out = "";
+            try (java.io.InputStream is = p.getInputStream(); java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+                byte[] b = new byte[256]; int n; while ((n = is.read(b)) > 0 && bos.size() < 1024) bos.write(b, 0, n);
+                out = new String(bos.toByteArray(), StandardCharsets.UTF_8).trim();
+            }
+            int exit = p.exitValue();
+            if (exit == 0 && out.contains("uid=0")) return RootAuthResult.ok("uid=0");
+            return RootAuthResult.fail("Root 权限被拒绝或不可用（su -c id exit=" + exit + " output=" + out + "）");
+        } catch (Throwable t) {
+            if (p != null) { try { p.destroyForcibly(); } catch (Throwable ignored) {} }
+            return RootAuthResult.fail("无法执行 Root 探测（su unavailable: " + t + "）");
+        }
+    }
+
+    private RootAuthResult performRootFeatureActivation(String feature) {
+        String injected = hapticProp("debug.thyme.root_test_mode").trim().toLowerCase(Locale.US);
+        RootAuthResult id = probeRootIdentityForFeature();
+        if (!id.ok) return id;
+        if (ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE.equals(feature)) {
+            if ("node_read_fail".equals(injected)) return RootAuthResult.fail("背光节点读取失败（测试注入：node_read_fail）");
+            int max = backlightReadNode(BACKLIGHT_MAX_NODE);
+            int cur = backlightReadNode(BACKLIGHT_BRIGHTNESS_NODE);
+            if (max <= 0 || cur < 0) return RootAuthResult.fail("背光节点不可读：brightness=" + cur + " max=" + max);
+            if ("node_write_fail".equals(injected) || "write_fail".equals(injected)) return RootAuthResult.fail("背光节点不可写（测试注入：node_write_fail）");
+            String writable = backlightSu("test -w " + BACKLIGHT_BRIGHTNESS_NODE + " && echo WRITABLE");
+            if (writable == null || !writable.contains("WRITABLE")) return RootAuthResult.fail("背光节点缺少写权限：" + BACKLIGHT_BRIGHTNESS_NODE);
+            return RootAuthResult.ok("Root 已授权 · uid=0 · brightness/max 可读写 · 当前 " + cur + "/" + max + " · 仅在拍摄窗口写入 0");
+        }
+        if (ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT.equals(feature)) {
+            if ("node_read_fail".equals(injected)) return RootAuthResult.fail("限流充电节点读取失败（测试注入：node_read_fail）");
+            synchronized (chargeLimitLock) {
+                if (lowTempChargeLimitActive) return RootAuthResult.ok("Root 已授权 · 限流节点已处于本应用接管状态");
+                String origOut = chargeLimitSu("v=$(cat " + CHARGE_LIMIT_NODE + " 2>/dev/null); echo CHARGE_ORIG=$v");
+                int orig = chargeLimitParse(origOut, "CHARGE_ORIG");
+                if (orig < 0) return RootAuthResult.fail("限流节点不可读：" + CHARGE_LIMIT_NODE + "（" + origOut + "）");
+                if (orig == 1) return RootAuthResult.fail("限流节点已是 1（系统或其他程序已设置），本应用不接管且开关保持关闭");
+                if (orig != 0) return RootAuthResult.fail("限流节点值异常：" + orig + "（期望 0）");
+                if ("node_write_fail".equals(injected) || "write_fail".equals(injected)) return RootAuthResult.fail("限流节点写入/回读失败（测试注入：node_write_fail）；节点保持原值 0，开关回滚 OFF");
+                String out = chargeLimitSu("echo 1 > " + CHARGE_LIMIT_NODE + " 2>/dev/null; echo CHARGE_READBACK=$(cat " + CHARGE_LIMIT_NODE + " 2>/dev/null)");
+                int rb = chargeLimitParse(out, "CHARGE_READBACK");
+                if (rb == 1) {
+                    lowTempChargeLimitOrig = 0;
+                    lowTempChargeLimitReadback = 1;
+                    lowTempChargeLimitActive = true;
+                    ThymeLogger.i(TAG, "CHARGE_LIMIT_ON orig=0 readback=1 where=root_auth");
+                    if (uiHandler != null) { uiHandler.removeCallbacks(chargeLimitWatchdog); uiHandler.postDelayed(chargeLimitWatchdog, 1000L); }
+                    return RootAuthResult.ok("Root 已授权 · uid=0 · restrict_chg 0→1 已回读，原值已保存");
+                }
+                String undo = chargeLimitSu("echo 0 > " + CHARGE_LIMIT_NODE + " 2>/dev/null; echo CHARGE_READBACK=$(cat " + CHARGE_LIMIT_NODE + " 2>/dev/null)");
+                int undoRb = chargeLimitParse(undo, "CHARGE_READBACK");
+                lowTempChargeLimitReadback = undoRb;
+                lowTempChargeLimitActive = false; lowTempChargeLimitOrig = -1;
+                return RootAuthResult.fail("限流节点写入/回读失败（orig=0 readback=" + rb + "），已回滚为 " + undoRb + "，开关保持 OFF");
+            }
+        }
+        return RootAuthResult.fail("未知 Root 功能：" + feature);
+    }
+
+    /** Called on UI thread after the confirmation dialog. All su/id/sysfs work runs on root-auth. */
+    protected void requestEnableRootFeature(final String feature, final String where) {
+        final boolean backlight = ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE.equals(feature);
+        final boolean charge = ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT.equals(feature);
+        if (!backlight && !charge) return;
+        final int seq; final long started;
+        synchronized (rootAuthLock) {
+            if ("pending".equals(rootAuthStatus)) {
+                ThymeLogger.w(TAG, "ROOT_AUTH_BUSY feature=" + feature);
+                return;
+            }
+            seq = ++rootAuthSeq; started = SystemClock.elapsedRealtime();
+            rootAuthFeature = backlight ? "backlightOffCapture" : "lowTempChargeLimit";
+            rootAuthStatus = "pending"; rootAuthReason = ""; rootAuthElapsedMs = 0L;
+        }
+        ThymeLogger.i(TAG, "ROOT_AUTH_REQUEST seq=" + seq + " feature=" + rootAuthFeature + " where=" + where + " thread=" + Thread.currentThread().getName());
+        new Thread(new Runnable() { public void run() {
+            RootAuthResult r = performRootFeatureActivation(feature);
+            if (r.ok) {
+                boolean saved = prefs != null && prefs.edit().putBoolean(feature, true).commit();
+                if (!saved) {
+                    if (charge) restoreLowTempChargeLimit("root_auth_persist_fail");
+                    r = RootAuthResult.fail("Root 节点已检查成功，但偏好持久化失败，已回滚 OFF");
+                }
+            } else if (prefs != null) {
+                prefs.edit().putBoolean(feature, false).commit();
+            }
+            long elapsed = SystemClock.elapsedRealtime() - started;
+            synchronized (rootAuthLock) {
+                rootAuthStatus = r.ok ? "success" : "failed";
+                rootAuthReason = r.reason;
+                rootAuthElapsedMs = elapsed;
+            }
+            String msg = "ROOT_AUTH seq=" + seq + " feature=" + (backlight ? "backlightOffCapture" : "lowTempChargeLimit")
+                    + " status=" + (r.ok ? "success" : "failed") + " elapsedMs=" + elapsed + " reason=\"" + r.reason + "\"";
+            if (r.ok) ThymeLogger.i(TAG, msg); else ThymeLogger.w(TAG, msg);
+        } }, "root-auth").start();
+    }
+
+    /** A previously authorized node may still fail at the actual transactional write; never leave a lying ON switch. */
+    private void rollbackRootFeatureAtRuntime(String feature, String prefKey, String reason) {
+        if (prefs != null) prefs.edit().putBoolean(prefKey, false).commit();
+        synchronized (rootAuthLock) {
+            rootAuthSeq++;
+            rootAuthFeature = feature;
+            rootAuthStatus = "failed";
+            rootAuthReason = reason + "；已自动回滚开关为 OFF";
+            rootAuthElapsedMs = 0L;
+        }
+        ThymeLogger.w(TAG, "ROOT_FEATURE_ROLLBACK feature=" + feature + " persistedOff=true reason=\"" + reason + "\"");
+    }
+
     private void restoreBacklightIfCaptureWindowEnded(String reason) {
         if (backlightOffActive && !busy && !b2Active && !captureCallActive && !rawStackActive
                 && !aebActive && !focusBracketActive && !burstActive) restoreBacklight(reason);
@@ -842,6 +1051,14 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private int gridType = ThymeSettings.GRID_THIRDS;
     private int meteringMode = ThymeSettings.METER_AVERAGE;
     private volatile boolean skipJpegOnDng = false;
+    protected volatile String outputMode = ThymeSettings.OUTPUT_DNG_JPEG;
+    // v0.5.9 Root feature activation is asynchronous on purpose: no su/node I/O on the UI thread.
+    private final Object rootAuthLock = new Object();
+    protected volatile int rootAuthSeq = 0;
+    protected volatile String rootAuthStatus = "idle"; // idle | pending | success | failed
+    protected volatile String rootAuthFeature = "";
+    protected volatile String rootAuthReason = "";
+    protected volatile long rootAuthElapsedMs = 0L;
     private int activeArrayW = 6016, activeArrayH = 4512, sensorOrientation = 90;
     private MeteringRectangle activeAfRegion = null;
     private volatile boolean afTriggerPending = false;
@@ -1108,7 +1325,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         meteringMode = ThymeSettings.getMeteringMode(prefs);
         boolean keepState = ThymeSettings.keepState(prefs);
         int savedRawMode = prefs.getInt(PREF_RAW_MODE, 0);         rawMode = 0;         if (savedRawMode != 0) {             prefs.edit().putInt(PREF_RAW_MODE, 0).apply();             ThymeLogger.i(TAG, "RAW_MODE_COLLAPSED saved=" + savedRawMode + " -> 0 DNG (RAW10/BOTH uncalibrated retired)");         }
-        skipJpegOnDng = ThymeSettings.skipJpegOnDng(prefs);
+        outputMode = ThymeSettings.getOutputMode(prefs);
+        skipJpegOnDng = ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode);
         if (keepState) {
             ev = Math.max(-4, Math.min(4, prefs.getInt(ThymeSettings.STATE_EV, 0)));
             if (prefs.contains(ThymeSettings.PREF_EV_INDEX)) {
@@ -1729,7 +1947,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         try {
             final int sw = 96, sh = 208;
             if (previewProbeBitmap == null) previewProbeBitmap = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
-            previewProbeBitmap = previewView.getBitmap(previewProbeBitmap);
+            previewProbeBitmap = readPreviewBitmapOnMain(previewProbeBitmap, "camera_callback_meanY");
             if (previewProbeBitmap == null) return previewMeanYLast;
             int[] px = new int[sw * sh];
             previewProbeBitmap.getPixels(px, 0, sw, 0, 0, sw, sh);
@@ -2644,7 +2862,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         itemSettings.setActive(false);
         itemGrid.setActive(gridType!=0);
         itemBurst.setActive(burstActive||burstPanel.getVisibility()==View.VISIBLE);
-        itemStore.setActive(!skipJpegOnDng); itemStore.setLabel(skipJpegOnDng?"仅DNG":"双存");
+        itemStore.setActive(!ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode)); itemStore.setLabel(outputModeLabel());
         itemPeak.setActive(peakingEnabled); itemZebra.setActive(zebraEnabled);
         styleSegment(burstCountCells,new int[]{3,5,10,-1},burstCount);
         styleSegment(burstIntervalCells,new int[]{0,3,5,10,30},burstIntervalSec);
@@ -2771,11 +2989,56 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         drawerAnimator.start();
     }
 
-    private void syncSettingsFromPrefs(){if(prefs==null)return;gridType=ThymeSettings.getGridType(prefs);meteringMode=ThymeSettings.getMeteringMode(prefs);skipJpegOnDng=ThymeSettings.skipJpegOnDng(prefs);updateToolButtons();}
+    private void syncSettingsFromPrefs(){if(prefs==null)return;gridType=ThymeSettings.getGridType(prefs);meteringMode=ThymeSettings.getMeteringMode(prefs);outputMode=ThymeSettings.getOutputMode(prefs);skipJpegOnDng=ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode);updateToolButtons();}
 
     private void setCountdownSeconds(int sec){if(!(sec==0||sec==2||sec==5||sec==10)){toast("延迟快门仅支持 关 / 2s / 5s / 10s");return;}countdownSec=sec;prefs.edit().putInt(ThymeSettings.PREF_COUNTDOWN_SEC,countdownSec).apply();refreshDrawerState();ThymeLogger.event("TIMER","configured selfTimerSec="+countdownSec);}
 
-    private void toggleStoreMode(){skipJpegOnDng=!skipJpegOnDng;prefs.edit().putBoolean(ThymeSettings.PREF_SKIP_JPEG_ON_DNG,skipJpegOnDng).apply();refreshDrawerState();ThymeLogger.event("DRAWER","skip_jpeg_on_dng="+(skipJpegOnDng?1:0)+(skipJpegOnDng?" 仅DNG":" 双存"));}
+    private String outputModeLabel(){return ThymeSettings.outputModeLabel(outputMode);}
+    protected boolean isJpegOnlyOutput(){return ThymeSettings.OUTPUT_JPEG_ONLY.equals(outputMode);}
+
+    /**
+     * Synchronous UI-thread commit shared by drawer cycling and settings segment. Returns the new
+     * mode so callers can paint the label + PreviewHint in the same frame as the click.
+     */
+    protected synchronized String commitOutputMode(String requested, String why) {
+        String next = ThymeSettings.normalizeOutputMode(requested);
+        if (prefs == null) return outputMode;
+        if (busy || b2Active || captureCallActive || countdownRunning || aebActive || focusBracketActive || rawStackActive) {
+            ThymeLogger.w(TAG, "OUTPUT_MODE_REJECT requested=" + next + " reason=capture_or_sequence_active current=" + outputMode);
+            toast("拍摄或序列进行中，暂不能切换输出模式");
+            return outputMode;
+        }
+        SharedPreferences.Editor ed = ThymeSettings.putOutputMode(prefs.edit(), next);
+        if (ThymeSettings.OUTPUT_JPEG_ONLY.equals(next)) {
+            // Not merely hidden: clear/reset DNG-only facilities so a shutter can never enter B2 or raw-compute.
+            ed.putBoolean(ThymeSettings.PREF_DNG_LOSSLESS_ENABLED, false)
+              .putBoolean(ThymeSettings.PREF_LSC_ENABLED, false)
+              .putString(ThymeSettings.PREF_RAW_COMPUTE_MODE, ThymeSettings.RAW_COMPUTE_OFF);
+            rawComputeMode = ThymeSettings.RAW_COMPUTE_OFF;
+            rawStackFactor = 0; rawStackTargetFrames = 0; rawStackLastOutW = 0; rawStackLastOutH = 0;
+            rawStackPeakAccumulatorBytes = 0L; rawStackPhase = "idle"; rawStackLastError = "";
+            lastRawStatsJson = "{}"; lastRawStatsResult = null; rawStatsSeq = 0;
+        }
+        if (!ed.commit()) {
+            ThymeLogger.w(TAG, "OUTPUT_MODE_COMMIT_FAIL requested=" + next + " current=" + outputMode);
+            toast("输出模式保存失败");
+            return outputMode;
+        }
+        outputMode = next;
+        skipJpegOnDng = ThymeSettings.OUTPUT_DNG_ONLY.equals(next);
+        refreshDrawerState();
+        String extra = isJpegOnlyOutput() ? " bypass=SOF3,LSC,rawCompute,rawStats" : "";
+        ThymeLogger.event("OUTPUT_MODE", "mode=" + next + " label=" + outputModeLabel()
+                + " legacySkipJpegOnDng=" + skipJpegOnDng + " source=" + why + extra);
+        if (!ThymeSettings.OUTPUT_JPEG_ONLY.equals(next)) toast("输出 · " + outputModeLabel());
+        return next;
+    }
+
+    /** Legacy Java drawer adapter; Compose uses the synchronous return directly. */
+    private void toggleStoreMode() {
+        String next = commitOutputMode(ThymeSettings.nextOutputMode(outputMode), "legacy_drawer");
+        if (inAppToast != null) toast("输出 · " + ThymeSettings.outputModeLabel(next));
+    }
 
     private void toggleGridFromDrawer(){
         int last=prefs.getInt(ThymeSettings.PREF_GRID_LAST_ON,2);if(last<1||last>ThymeSettings.GRID_NINE_CROSS)last=2;
@@ -3903,6 +4166,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         p.put("previewLook", previewLook); p.put("dngLookMetadataEnabled", dngLookMetadataEnabled); p.put("autoQuickReview", autoQuickReview);
         p.put("focusBracketShots", focusBracketShots); p.put("focusBracketStep", (double) focusBracketStep); p.put("focusBracketDirection", focusBracketDirection);
         p.put("rawComputeMode", rawComputeMode); p.put("rawStackFrames", rawStackFrames);
+        p.put("outputMode", outputMode);
         return p;
     }
 
@@ -3971,7 +4235,12 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             String presetFocusBracketDirection = ThymeSettings.normalizeFocusBracketDirection(p.optString("focusBracketDirection", ThymeSettings.FOCUS_BRACKET_NEAR));
             String presetRawComputeMode = ThymeSettings.normalizeRawComputeMode(p.optString("rawComputeMode", ThymeSettings.RAW_COMPUTE_OFF));
             int presetRawStackFrames = ThymeSettings.normalizeRawStackFrames(p.optInt("rawStackFrames", ThymeSettings.DEFAULT_RAW_STACK_FRAMES));
-            prefs.edit().putBoolean(ThymeSettings.PREF_LSC_ENABLED, lsc).putBoolean(ThymeSettings.PREF_DNG_LOSSLESS_ENABLED, sof3)
+            String presetOutputMode = ThymeSettings.normalizeOutputMode(p.optString("outputMode", ThymeSettings.OUTPUT_DNG_JPEG));
+            boolean presetJpegOnly = ThymeSettings.OUTPUT_JPEG_ONLY.equals(presetOutputMode);
+            if (presetJpegOnly) { presetRawComputeMode = ThymeSettings.RAW_COMPUTE_OFF; lsc = false; sof3 = false; }
+            prefs.edit().putString(ThymeSettings.PREF_OUTPUT_MODE, presetOutputMode)
+                    .putBoolean(ThymeSettings.PREF_SKIP_JPEG_ON_DNG, ThymeSettings.OUTPUT_DNG_ONLY.equals(presetOutputMode))
+                    .putBoolean(ThymeSettings.PREF_LSC_ENABLED, lsc).putBoolean(ThymeSettings.PREF_DNG_LOSSLESS_ENABLED, sof3)
                     .putBoolean(ThymeSettings.PREF_LEVEL_ENABLED, level).putString(ThymeSettings.PREF_FOCUS_PEAKING, focusPeakingMode)
                     .putString(ThymeSettings.PREF_PEAKING_COLOR, peakingColor).putString(ThymeSettings.PREF_PEAKING_SENSITIVITY, peakingSensitivity)
                     .putBoolean(ThymeSettings.PREF_ZEBRA, zebra).putInt(ThymeSettings.PREF_ZEBRA_THRESHOLD, zebraThreshold)
@@ -3997,6 +4266,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             previewLook = presetLook; dngLookMetadataEnabled = presetDngMeta; autoQuickReview = presetAutoQuickReview;
             focusBracketShots = presetFocusBracketShots; focusBracketStep = (float) presetFocusBracketStep; focusBracketDirection = presetFocusBracketDirection;
             focusBracketArmed = false;
+            outputMode = presetOutputMode;
+            skipJpegOnDng = ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode);
+            if (presetJpegOnly) { lastRawStatsJson = "{}"; lastRawStatsResult = null; rawStatsSeq = 0; }
             rawComputeMode = presetRawComputeMode; rawStackFrames = presetRawStackFrames;
             rawStackFactor = ThymeLinearRaw.factorForMode(rawComputeMode);
             rawStackTargetFrames = ThymeLinearRaw.framesForMode(rawComputeMode, rawStackFrames);
@@ -4013,6 +4285,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             if (isoText != null) isoText.setText(manualIso > 0 ? String.valueOf(manualIso) : "AUTO");
             closePicker(); saveCameraState(); updateMasterButton(); updateEvDisplay(); refreshAssistState("preset_apply");
             logParameterChange(true); applyPreviewEvNow();
+            refreshDrawerState();
             ThymeLogger.event("PRESET", "APPLY slot=" + slot + " name=" + obj.getString("name") + " applied=" + currentPresetParams().toString() + " privacyEXIF=untouched locks=off");
             return presetResult(true, slot, "已应用 " + slot + (obj.getString("name").isEmpty() ? "" : " · " + obj.getString("name")));
         } catch (Throwable t) { return presetResult(false, slot, "应用失败：" + t.getMessage()); }
@@ -4132,7 +4405,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     }
                     Bitmap got = null;
                     if (tryAcquirePreviewBitmapLease()) {
-                        try { got = previewView.getBitmap(sharedPreviewBitmap); }
+                        try { got = readPreviewBitmapOnMain(sharedPreviewBitmap, "sampler_analysis"); }
                         finally { releasePreviewBitmapLease(); }
                     }
                     if (got != null) {
@@ -4259,7 +4532,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                 Bitmap lb = loupeBack == 0 ? loupeA : loupeB;
                                 if (tryAcquirePreviewBitmapLease()) {
                                     try {
-                                        if (previewView.getBitmap(lb) != null) {
+                                        if (readPreviewBitmapOnMain(lb, "sampler_mf_loupe") != null) {
                                             loupeFront = lb;
                                             loupeBack ^= 1;
                                             loupeFrames++;
@@ -4820,9 +5093,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 ThymeLogger.i(TAG, "METER mode=" + m);
                 applyPreviewEvNow();
             }
-            boolean skip = ThymeSettings.skipJpegOnDng(prefs);
-            if (skip != skipJpegOnDng) ThymeLogger.i(TAG, "SETTINGS skip_jpeg_on_dng=" + (skip ? 1 : 0));
-            skipJpegOnDng = skip;
+            String latestOutputMode = ThymeSettings.getOutputMode(prefs);
+            if (!latestOutputMode.equals(outputMode)) ThymeLogger.i(TAG, "SETTINGS output_mode=" + latestOutputMode);
+            outputMode = latestOutputMode;
+            skipJpegOnDng = ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode);
         }
         refreshDrawerState();
         refreshAssistState("onResume");
@@ -6249,6 +6523,12 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             toast("堆栈帧数只支持 3 或 5");
             return;
         }
+        if (isJpegOnlyOutput() && !ThymeSettings.RAW_COMPUTE_OFF.equals(mode)) {
+            rawComputeMode = ThymeSettings.RAW_COMPUTE_OFF;
+            ThymeLogger.event("RAW_COMPUTE", "BYPASS reason=jpeg_only requested=" + mode + " effective=off applied=false");
+            toast("仅JPEG输出：计算 RAW 已旁路，仅 DNG 模式可用");
+            return;
+        }
         if (rawStackActive) {
             toast("静态堆栈运行中，请先停止");
             ThymeLogger.event("RAW_COMPUTE", "REJECT reason=stack_active requestedMode=" + mode);
@@ -6392,6 +6672,13 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
 
     private void startRawStackSequence() {
         if (rawStackActive) return;
+        if (isJpegOnlyOutput()) {
+            rawComputeMode = ThymeSettings.RAW_COMPUTE_OFF; rawStackFactor = 0; rawStackTargetFrames = 0; rawStackPhase = "idle";
+            ThymeLogger.event("RAW_COMPUTE", "BYPASS reason=jpeg_only stage=start_sequence effective=off");
+            toast("仅JPEG输出：已旁路计算 RAW，本次按普通 JPEG 抓拍");
+            startCapture();
+            return;
+        }
         final String mode = rawComputeMode;
         if (!ThymeLinearRaw.isSequentialMode(mode)) return;
         if (aebActive || aebArmed || focusBracketActive || focusBracketArmed) {
@@ -6838,6 +7125,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             return;
         }
         lastCaptureFailed = false;
+        lastStillIso = 0; lastStillExpNs = 0L; lastStillBoost = -1;
+        captureCropAspect = cropAspect;
+        captureLook = previewLook;
+        captureDngLookMetadata = dngLookMetadataEnabled;
+        captureFocusNx = focusTapNx; captureFocusNy = focusTapNy;
         if (!burstActive && countdownRunning) return;
         beginBacklightOffForCapture("startCapture");
         ThymeLogger.i(TAG, "MODE=" + RAW_MODES[rawMode]);
@@ -6845,7 +7137,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         beginPreviewStageForCapture();
         busy = true;
         captureCallActive = true;
-        final boolean b2Dng = rawMode == 0;
+        final boolean b2Dng = rawMode == 0 && !isJpegOnlyOutput();
+        ThymeLogger.i(TAG, "OUTPUT_PIPELINE mode=" + outputMode + " rawMode=" + rawMode + " b2Dng=" + b2Dng
+                + " rawComputeBypassed=" + isJpegOnlyOutput() + " rawStatsExpected=" + b2Dng);
         shutter.animate().scaleX(0.88f).scaleY(0.88f).setDuration(90).withEndAction(new Runnable() {
             public void run() { shutter.animate().scaleX(1f).scaleY(1f).setDuration(120).start(); }
         }).start();
@@ -7357,8 +7651,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 long totalSaveMs = SystemClock.elapsedRealtime() - saveT0;
                 rawStackDngBytes = dngTmp.length(); rawStackTotalSaveMs = totalSaveMs; rawStackLastDngName = dngTmp.getName();
                 CaptureRecord rec = new CaptureRecord();
-                rec.id = s.armRealtimeNs; rec.createdAt = System.currentTimeMillis();
-                rec.dngName = dngTmp.getName(); rec.dngUri = uri.toString();
+            rec.id = s.armRealtimeNs; rec.createdAt = System.currentTimeMillis();
+            rec.outputMode = ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode) ? ThymeSettings.OUTPUT_DNG_ONLY : ThymeSettings.OUTPUT_DNG_JPEG;
+            rec.dngName = dngTmp.getName(); rec.dngUri = uri.toString();
                 rec.jpegUri = lastPairedJpegUri == null ? "" : lastPairedJpegUri.toString();
                 rec.jpegPath = lastPairedJpegPath == null ? "" : lastPairedJpegPath;
                 rec.iso = meta.iso; rec.exposureNs = meta.exposureNs; rec.ev = evCompIndex * aeCompStep;
@@ -7657,6 +7952,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             }
             CaptureRecord rec = new CaptureRecord();
             rec.id = s.armRealtimeNs; rec.createdAt = System.currentTimeMillis();
+            rec.outputMode = ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode) ? ThymeSettings.OUTPUT_DNG_ONLY : ThymeSettings.OUTPUT_DNG_JPEG;
             rec.dngName = publishedDng.getName(); rec.dngUri = uri.toString();
             rec.jpegUri = lastPairedJpegUri == null ? "" : lastPairedJpegUri.toString();
             rec.jpegPath = lastPairedJpegPath == null ? "" : lastPairedJpegPath;
@@ -7853,8 +8149,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                             .compressToJpeg(new Rect(0, 0, W, H), 95, fos);
                     fos.close();
                     lastPairedJpegFile = jpg;
+                    int jpgOri = ThymeDngWriter.orientationForDeviceRotation(deviceRotation);
                     try {
-                        int jpgOri = ThymeDngWriter.orientationForDeviceRotation(deviceRotation);
                         ExifInterface exif = new ExifInterface(jpg.getAbsolutePath());
                         exif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(jpgOri));
                         exif.saveAttributes();
@@ -7862,9 +8158,37 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     } catch (Throwable te) { ThymeLogger.w(TAG, "JPEG_EXIF fail " + te); }
                     lastPairedJpegPath = jpg.getAbsolutePath();
                     lastPairedJpegUri = publishToGallery(jpg, "image/jpeg");
+                    if (isJpegOnlyOutput()) {
+                        if (lastPairedJpegUri == null) throw new java.io.IOException("MediaStore 发布 JPEG 失败");
+                        CaptureRecord jr = new CaptureRecord();
+                        try { jr.id = ContentUris.parseId(lastPairedJpegUri); } catch (Throwable ignored) { jr.id = jpg.lastModified(); }
+                        jr.createdAt = System.currentTimeMillis();
+                        jr.sessionRecord = true; jr.hasStats = false; jr.jpegOnly = true;
+                        jr.outputMode = ThymeSettings.OUTPUT_JPEG_ONLY;
+                        jr.jpegUri = lastPairedJpegUri.toString();
+                        jr.jpegPath = lastPairedJpegPath;
+                        jr.jpegOrientation = jpgOri;
+                        jr.iso = lastStillIso > 0 ? lastStillIso : lastPreviewActualIso;
+                        jr.exposureNs = lastStillExpNs > 0L ? lastStillExpNs : lastPreviewActualExpNs;
+                        jr.ev = evCompIndex * aeCompStep;
+                        jr.wbMode = wbMode; jr.wbKelvin = wbTempK; jr.wbTint = wbTint;
+                        jr.cropAspect = captureCropAspect; jr.look = captureLook;
+                        jr.compression = 0; jr.fileBytes = jpg.length(); jr.totalSaveMs = SystemClock.elapsedRealtime() - captureT0;
+                        jr.rawComputeMode = ThymeSettings.RAW_COMPUTE_OFF; jr.rawComputeLabel = "";
+                        jr.focusNx = captureFocusNx; jr.focusNy = captureFocusNy;
+                        addCaptureRecord(jr);
+                        final CaptureRecord savedJpegRec = jr;
+                        ThymeLogger.i(TAG, "JPEG_ONLY_SAVED uri=" + lastPairedJpegUri + " path=" + jpg.getName() + " bytes=" + jpg.length()
+                                + " dimensions=" + W + "x" + H + " orientation=" + jpgOri + " quality=95 iso=" + jr.iso
+                                + " exposureNs=" + jr.exposureNs + " totalSaveMs=" + jr.totalSaveMs
+                                + " b2Armed=false dngWritten=false rawStats=false rawStatsSeq=" + rawStatsSeq
+                                + " sof3=false lsc=false rawCompute=off recordId=" + jr.id);
+                        runOnUiThread(new Runnable() { public void run() { onCaptureSaved(savedJpegRec); } });
+                        hapticSaveDone();
+                    }
                     refreshLatestThumbnail();
                     final long secs = (System.currentTimeMillis() - t0) / 1000;
-                    setStatus("已保存 · " + (jpg.length() / 1024 / 1024) + " MB");
+                    setStatus((isJpegOnlyOutput() ? "已保存仅 JPEG · " : "已保存 · ") + (jpg.length() / 1024 / 1024) + " MB");
                     runOnUiThread(new Runnable() { public void run() { loadThumb(jpg); } });
                 } catch (Throwable t) {
                     setStatus("拍摄失败: " + t.getMessage());
@@ -7950,6 +8274,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                                             }
                                                         }
                                                         Integer stillBoost = tr.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
+                                                        if (iso != null && iso > 0) lastStillIso = iso;
+                                                        if (expt != null && expt > 0) lastStillExpNs = expt;
+                                                        if (stillBoost != null) lastStillBoost = stillBoost;
                                                         ThymeLogger.i(TAG, "TCR iso=" + iso + " reqIso=" + manualIso + " servoReqIso=" + previewReqIso + " servoReqExpNs=" + previewReqExpNs
                                                                 + " servoEngaged=" + exposureControl.isEngaged() + " ceiling_fallback=" + exposureControl.isCeilingFallback()
                                                                 + " boost=" + stillBoost + " exp_ns=" + expt + " ts=" + ts + " gains=" + gs + " focusD=" + stillFocus + " ccm=" + cts);

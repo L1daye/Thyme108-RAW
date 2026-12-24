@@ -171,6 +171,19 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val lscEnabled: Boolean get() = json.optBoolean("lscEnabled", false)
     val dngLosslessEnabled: Boolean get() = json.optBoolean("dngLosslessEnabled", false)
     val skipJpeg: Boolean get() = json.optBoolean("skipJpeg", false)
+    /** v0.5.9: dng_only | dng_jpeg | jpeg_only. Typed getter mirrors the persisted three-state output contract. */
+    val outputMode: String get() = json.optString("outputMode", "dng_jpeg").let { if (it == "dng_only" || it == "dng_jpeg" || it == "jpeg_only") it else "dng_jpeg" }
+    val outputModeLabel: String get() = json.optString("outputModeLabel", if (outputMode == "jpeg_only") "仅JPEG" else if (outputMode == "dng_only") "仅DNG" else "双存")
+    val dngFeaturesAvailable: Boolean get() = json.optBoolean("dngFeaturesAvailable", outputMode != "jpeg_only")
+    val rootAuthSeq: Int get() = json.optInt("rootAuthSeq", 0)
+    val rootAuthStatus: String get() = json.optString("rootAuthStatus", "idle")
+    val rootAuthFeature: String get() = json.optString("rootAuthFeature", "")
+    val rootAuthReason: String get() = json.optString("rootAuthReason", "")
+    val rootAuthElapsedMs: Long get() = json.optLong("rootAuthElapsedMs", 0L)
+    val previewReadbackMainCount: Int get() = json.optInt("previewReadbackMainCount", 0)
+    val previewReadbackSkipCount: Int get() = json.optInt("previewReadbackSkipCount", 0)
+    val previewReadbackTimeoutCount: Int get() = json.optInt("previewReadbackTimeoutCount", 0)
+    val previewReadbackWaitMsMax: Float get() = json.optDouble("previewReadbackWaitMsMax", 0.0).toFloat()
     val peaking: Boolean get() = json.optBoolean("peaking", false)
     val zebra: Boolean get() = json.optBoolean("zebra", false)
     val countdown: Int get() = json.optInt("countdown", 0)
@@ -258,7 +271,9 @@ class CameraState(val json: JSONObject = JSONObject()) {
         motionSpeed, motionStyle, peaking, peakingColor, peakingSensitivity, presetC1Name,
         presetC1Saved, presetC2Name, presetC2Saved, presetC3Name, presetC3Saved, previewLook,
         rawComputeActive, rawComputeLabel, rawComputeMode, rawComputePhase, rawComputeStackFrames,
-        rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, splashSpeedTier, status,
+        rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, outputMode, outputModeLabel, dngFeaturesAvailable,
+        rootAuthSeq, rootAuthStatus, rootAuthFeature, rootAuthReason, rootAuthElapsedMs,
+        splashSpeedTier, status,
         tripodStabilityTrigger, tripodWaitElapsedMs, tripodWaitTimeoutMs, tripodWaitingStable,
         volumeShutter, waveformMode, wbAuto, wbIndex, wbMode, wbTempK, wbTint, zebra,
         zebraThreshold,

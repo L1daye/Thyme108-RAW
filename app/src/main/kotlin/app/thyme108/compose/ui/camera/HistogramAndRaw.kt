@@ -264,6 +264,7 @@ fun RawComputeControl(
     modifier: Modifier = Modifier,
 ) {
     val u = unit.value
+    val available = state.dngFeaturesAvailable
     val seat = rawComputeSeat(rotation)
     val t by animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
@@ -301,6 +302,7 @@ fun RawComputeControl(
                 rotationZ = seat.angle
                 scaleX = press
                 scaleY = press
+                alpha = if (available) 1f else .58f
             }
             // Never let mid-flight content spill outside the growing rounded container.
             .clip(shape)
@@ -309,14 +311,14 @@ fun RawComputeControl(
             .then(
                 if (!expanded) Modifier
                     .clickable(interactionSource = interaction, indication = null, onClick = onToggle)
-                    .semantics { contentDescription = "RAW: DNG，展开计算 RAW 面板" }
+                    .semantics { contentDescription = if (available) "RAW: DNG，展开计算 RAW 面板" else "RAW: 仅JPEG 已旁路，点按查看说明" }
                 else Modifier.semantics { contentDescription = "计算 RAW 面板" },
             ),
     ) {
         if (pillAlpha > .001f) {
             Text(
                 "RAW: DNG",
-                color = MaterialTheme.colorScheme.primary,
+                color = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = (14f * u).sp,
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Normal,
@@ -351,6 +353,7 @@ private fun RawComputePanel(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val available = state.dngFeaturesAvailable
     val mode = state.rawComputeMode
     val cls = when {
         mode.startsWith("bin") -> "bin"
@@ -392,8 +395,8 @@ private fun RawComputePanel(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                "仅 DNG · 已收口",
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                if (available) "仅 DNG · 已收口" else "仅JPEG · 已旁路",
+                color = if (available) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = ((if (compact) 8.4f else 9.4f) * u).sp,
                 lineHeight = ((if (compact) 10f else 12f) * u).sp,
                 fontFamily = FontFamily.Serif,
@@ -423,6 +426,31 @@ private fun RawComputePanel(
                     maxLines = 1,
                 )
             }
+        }
+        if (!available) {
+            Spacer(Modifier.height((8f * u).dp))
+            Text(
+                "仅 JPEG 输出 · 计算 RAW 已安全旁路",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = ((if (compact) 11f else 12.5f) * u).sp,
+                lineHeight = ((if (compact) 13f else 15f) * u).sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height((3f * u).dp))
+            Text(
+                "不生成 DNG / 不抓取 RAW16；切回仅DNG或双存后可选择。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = ((if (compact) 8.6f else 9.4f) * u).sp,
+                lineHeight = ((if (compact) 10.5f else 12f) * u).sp,
+                fontFamily = FontFamily.Serif,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            return@Column
         }
         Spacer(Modifier.height((gap * u).dp))
         Row(

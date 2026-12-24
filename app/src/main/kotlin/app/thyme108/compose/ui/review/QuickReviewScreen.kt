@@ -207,6 +207,9 @@ private data class QuickReviewRecord(
     val createdAt: Long = 0L,
     val sessionRecord: Boolean = false,
     val hasStats: Boolean = false,
+    val jpegOnly: Boolean = false,
+    val outputMode: String = "dng_jpeg",
+    val jpegOrientation: Int = 0,
     val dngName: String = "",
     val dngUri: String = "",
     val jpegUri: String = "",
@@ -253,6 +256,7 @@ private fun parseRecord(json: String): QuickReviewRecord = runCatching {
     QuickReviewRecord(
         id = o.optLong("id", 0L), createdAt = o.optLong("createdAt", 0L),
         sessionRecord = o.optBoolean("sessionRecord", false), hasStats = o.optBoolean("hasStats", false),
+        jpegOnly = o.optBoolean("jpegOnly", false), outputMode = o.optString("outputMode", "dng_jpeg"), jpegOrientation = o.optInt("jpegOrientation", 0),
         dngName = o.optString("dngName", ""), dngUri = o.optString("dngUri", ""),
         jpegUri = o.optString("jpegUri", ""), jpegPath = o.optString("jpegPath", ""),
         iso = o.optInt("iso", 0), exposureNs = o.optLong("exposureNs", 0L), ev = o.optDouble("ev", 0.0),
@@ -381,6 +385,56 @@ private fun loadDngEmbeddedPreview(cr: android.content.ContentResolver, uri: Uri
     }
 }
 
+/** v0.5.9: independent JPEG-only review — decode the full-res JPEG itself, never a DNG fallback. */
+private fun loadIndependentJpegPreview(cr: android.content.ContentResolver, path: String, uri: String): PreviewLoad {
+    val t0 = SystemClock.elapsedRealtime()
+    var input: InputStream? = null
+    try {
+        val local = path.isNotEmpty() && File(path).isFile
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        if (local) {
+            BitmapFactory.decodeFile(path, bounds)
+        } else {
+            if (uri.isEmpty()) return PreviewLoad(status = "no_uri", detail = "独立 JPEG 记录缺少 URI")
+            input = cr.openInputStream(Uri.parse(uri)) ?: return PreviewLoad(status = "no_uri", detail = "无法打开 JPEG URI")
+            BitmapFactory.decodeStream(input, null, bounds)
+            try { input.close() } catch (_: Throwable) {}
+            input = null
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return PreviewLoad(status = "error", detail = "独立 JPEG 边界解码失败", ms = SystemClock.elapsedRealtime() - t0)
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > 1600 && sample < 32) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        var bm: Bitmap? = if (local) BitmapFactory.decodeFile(path, opts) else {
+            input = cr.openInputStream(Uri.parse(uri))
+            BitmapFactory.decodeStream(input, null, opts)
+        }
+        if (bm == null) return PreviewLoad(status = "error", detail = "独立 JPEG 解码失败", ms = SystemClock.elapsedRealtime() - t0)
+        var ori = 1
+        var exifInput: InputStream? = null
+        try {
+            ori = if (local) ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+            else {
+                exifInput = cr.openInputStream(Uri.parse(uri))
+                if (exifInput != null) ExifInterface(exifInput).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) else 1
+            }
+        } catch (_: Throwable) { ori = 1 } finally { if (exifInput != null) try { exifInput.close() } catch (_: Throwable) {} }
+        if (ori != 1 && ori != 3 && ori != 6 && ori != 8) ori = 1
+        val m = rotateMatrix(ori)
+        if (m != null) {
+            val rot = Bitmap.createBitmap(bm, 0, 0, bm.width, bm.height, m, true)
+            if (rot !== bm) bm.recycle()
+            bm = rot
+        }
+        val ms = SystemClock.elapsedRealtime() - t0
+        return PreviewLoad(bitmap = bm, status = "ok", detail = "independent_jpeg sample=$sample sourceWxH=${bounds.outWidth}x${bounds.outHeight} exifOrientation=$ori", orientation = ori, width = bm.width, height = bm.height, ms = ms)
+    } catch (t: Throwable) {
+        return PreviewLoad(status = "error", detail = t.message ?: t.toString(), ms = SystemClock.elapsedRealtime() - t0)
+    } finally {
+        if (input != null) try { input.close() } catch (_: Throwable) {}
+    }
+}
+
 private fun decodeQuickRegion(path: String, rawRect: IntArray, ori: Int): RegionResult {
     val t0 = SystemClock.elapsedRealtime()
     var dec: BitmapRegionDecoder? = null
@@ -426,11 +480,24 @@ private fun quickShutterText(ns: Long): String {
     return String.format(Locale.US, "1/%.0f s (%.3f ms)", inv, ns / 1_000_000.0)
 }
 
-private const val SINGLE_IFD_DETAIL = "当前已开启「DNG 模式跳过并发 JPEG」；关闭该设置后新拍照片可显示预览与配对 JPEG"
+private const val SINGLE_IFD_DETAIL = "当前输出为「仅DNG」：单 IFD RAW16 不并发 JPEG。切到「双存」后新拍可显示内嵌预览与配对 JPEG；「仅JPEG」为全分辨率独立直出。"
 
 private fun formatQuickStats(rec: QuickReviewRecord): String {
     if (!rec.sessionRecord) {
         return "历史文件无本次统计\n本会话未缓存该照片的 RAW 采样；仅展示可读取的预览与文件信息。"
+    }
+    if (rec.jpegOnly) {
+        return buildString {
+            append("独立 JPEG · 12032×9024 · YUV_420_888 → JPEG quality 95\n")
+            append("DNG / B2 RAW16 / RAW10 统计：均未生成（仅JPEG模式已旁路）\n")
+            append("EXIF Orientation ").append(rec.jpegOrientation).append(" · SOF3/LSC/计算 RAW 不适用\n")
+            append("ISO ").append(if (rec.iso > 0) rec.iso else "--").append("   SHUTTER ").append(quickShutterText(rec.exposureNs))
+            append(String.format(Locale.US, "   EV %+.2f", rec.ev)).append('\n')
+            append("WB ").append(rec.wbMode).append(' ').append(rec.wbKelvin).append("K / tint ")
+            append(String.format(Locale.US, "%+d", rec.wbTint)).append("   CROP ").append(rec.cropAspect)
+            append("   LOOK ").append(quickLookLabel(rec.look)).append('\n')
+            append(String.format(Locale.US, "JPEG ONLY · %.2f MB · 全分辨率单文件 · totalSaveMs=%d", rec.fileBytes / 1_000_000.0, rec.totalSaveMs))
+        }
     }
     if (rec.linearFactor > 0) {
         return buildString {
@@ -464,6 +531,12 @@ private fun formatQuickStats(rec: QuickReviewRecord): String {
 }
 
 private fun formatQuickPaths(rec: QuickReviewRecord): String {
+    if (rec.jpegOnly) {
+        return "DNG：未输出（仅JPEG输出模式）\n" +
+            "全分辨率 JPEG 私有原件：${rec.jpegPath.ifEmpty { "—" }}\n" +
+            "JPEG MediaStore URI：${rec.jpegUri.ifEmpty { "—" }}\n" +
+            "耗时：totalSaveMs=${rec.totalSaveMs} ms · 独立 JPEG 输出（无配对 DNG）"
+    }
     val dng = "DNG 文件名：${rec.dngName.ifEmpty { "—" }}\nDNG URI：${rec.dngUri.ifEmpty { "—" }}"
     val jpg = if (rec.jpegPath.isEmpty()) "配对 JPEG：无（单 IFD / 历史文件未关联）" else "私有 108MP JPEG：${rec.jpegPath}"
     val uri = if (rec.jpegUri.isEmpty()) "JPEG MediaStore URI：无" else "JPEG MediaStore URI：${rec.jpegUri}"
@@ -476,8 +549,8 @@ private fun performQuickDelete(activity: ComposeCameraActivity, rec: QuickReview
     if (!rec.sessionRecord) return DeleteResult(false, 0, 0, false, true, true)
     var deletedMedia = 0
     var deletedPrivate = 0
-    var dngOk = false
-    var jpgOk = true
+    var dngOk = rec.dngUri.isEmpty()
+    var jpgOk = !rec.jpegOnly
     var privOk = true
     try {
         if (rec.dngUri.isNotEmpty()) {
@@ -637,12 +710,13 @@ fun QuickReviewScreen(
     contentAlpha: State<Float>? = null,
 ) {
     val rec = remember(recordJson) { parseRecord(recordJson) }
+    val independentJpeg = rec.jpegOnly || (rec.dngUri.isEmpty() && rec.jpegUri.isNotEmpty())
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var preview by remember { mutableStateOf<PreviewLoad?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var fitReadout by remember { mutableStateOf("正在解析 IFD0… · ${rec.dngName}") }
-    var readout by remember { mutableStateOf("正在解析 IFD0… · ${rec.dngName}") }
+    var fitReadout by remember { mutableStateOf(if (independentJpeg) "正在读取独立全分辨率 JPEG…" else "正在解析 IFD0… · ${rec.dngName}") }
+    var readout by remember { mutableStateOf(fitReadout) }
     var zoomBadge by remember { mutableStateOf("FIT · 快速预览 · 双击 100%") }
     var zoom100 by remember { mutableStateOf(false) }
     var regionBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -665,7 +739,7 @@ fun QuickReviewScreen(
     val statsText = remember(rec) { formatQuickStats(rec) }
     val pathsText = remember(rec) { formatQuickPaths(rec) }
     val placeholderText = when {
-        loading -> "正在读取 DNG IFD0 内嵌预览…"
+        loading -> if (independentJpeg) "正在读取独立全分辨率 JPEG…" else "正在读取 DNG IFD0 内嵌预览…"
         preview?.bitmap != null -> ""
         preview?.status == "single_ifd_no_embedded" -> "单 IFD 无内嵌预览"
         else -> "内嵌预览不可用\n${preview?.detail ?: ""}"
@@ -674,15 +748,19 @@ fun QuickReviewScreen(
     LaunchedEffect(recordJson) {
         loading = true
         val pl = withContext(Dispatchers.IO) {
-            if (rec.dngUri.isEmpty()) PreviewLoad(status = "no_uri", detail = "无 DNG URI")
+            if (independentJpeg) loadIndependentJpegPreview(activity.contentResolver, rec.jpegPath, rec.jpegUri)
+            else if (rec.dngUri.isEmpty()) PreviewLoad(status = "no_uri", detail = "无 DNG URI")
             else loadDngEmbeddedPreview(activity.contentResolver, Uri.parse(rec.dngUri))
         }
         preview = pl
         loading = false
-        fitReadout = if (pl.bitmap != null) {
+        if (pl.orientation > 0) previewOrientation = pl.orientation
+        fitReadout = if (pl.bitmap != null && independentJpeg) {
+            "独立 JPEG 全分辨率预览 ${pl.width}×${pl.height} · loadPreviewMs=${pl.ms} · 双击进入 100% 验焦"
+        } else if (pl.bitmap != null) {
             "IFD0 内嵌预览 ${pl.width}×${pl.height} · loadPreviewMs=${pl.ms} · 双击图像进入 100% 验焦"
         } else {
-            "preview=${pl.status} · loadPreviewMs=${pl.ms} · ${if (rec.hasStats) "参数卡来自本会话真 RAW 统计" else "历史文件无本次 10-bit 统计"}"
+            "preview=${pl.status} · loadPreviewMs=${pl.ms} · ${if (independentJpeg) "独立 JPEG 预览不可用：${pl.detail}" else if (rec.hasStats) "参数卡来自本会话真 RAW 统计" else "历史文件无本次 10-bit 统计"}"
         }
         readout = fitReadout
     }
@@ -764,6 +842,8 @@ fun QuickReviewScreen(
     SideEffect {
         val info = JSONObject()
             .put("open", QuickReviewUi.session != null).put("zoom100", zoom100).put("auto", auto)
+            .put("jpegOnly", rec.jpegOnly).put("outputMode", rec.outputMode).put("independentJpeg", independentJpeg)
+            .put("jpegUri", rec.jpegUri).put("jpegPath", rec.jpegPath).put("jpegOrientation", rec.jpegOrientation)
             .put("recordId", rec.id).put("session", rec.sessionRecord).put("hasStats", rec.hasStats)
             .put("dngName", rec.dngName).put("dngUri", rec.dngUri)
             .put("previewStatus", preview?.status ?: if (loading) "loading" else "none")
@@ -900,7 +980,7 @@ fun QuickReviewScreen(
                     } else if (!zoom100 && pv != null) {
                         Image(
                             bitmap = remember(pv) { pv.asImageBitmap() },
-                            contentDescription = "DNG IFD0 内嵌预览",
+                            contentDescription = if (independentJpeg) "独立全分辨率 JPEG 预览" else "DNG IFD0 内嵌预览",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1016,7 +1096,7 @@ fun QuickReviewScreen(
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "真 10-bit RAW · 参数卡",
+                            if (independentJpeg) "全分辨率 JPEG · 信息卡" else "真 10-bit RAW · 参数卡",
                             color = cs.onSurface,
                             fontSize = (16.5f * unit).sp,
                             lineHeight = (19f * unit).sp,
@@ -1026,6 +1106,7 @@ fun QuickReviewScreen(
                         )
                         val badge = when {
                             !rec.sessionRecord -> "历史文件 · 无本次统计"
+                            rec.jpegOnly -> "JPEG ONLY · 独立输出"
                             rec.linearFactor > 0 -> "${rec.rawComputeLabel} · ${if (rec.jpegUri.isEmpty()) "单 IFD" else "双存"}"
                             else -> "${if (rec.compression == 7) "SOF3 ON" else "SOF3 OFF"} · ${if (rec.jpegUri.isEmpty()) "单 IFD" else "双存"}"
                         }
@@ -1040,11 +1121,25 @@ fun QuickReviewScreen(
                                 .padding(horizontal = (8f * unit).dp, vertical = (4f * unit).dp),
                         )
                     }
-                    QuickReviewHistogram(
-                        bins = if (rec.sessionRecord && rec.hasStats) rec.histLuma else null,
-                        unit = unit,
-                        modifier = Modifier.fillMaxWidth().height((58f * unit).dp).padding(top = (6f * unit).dp, bottom = (3f * unit).dp),
-                    )
+                    if (!rec.jpegOnly) {
+                        QuickReviewHistogram(
+                            bins = if (rec.sessionRecord && rec.hasStats) rec.histLuma else null,
+                            unit = unit,
+                            modifier = Modifier.fillMaxWidth().height((58f * unit).dp).padding(top = (6f * unit).dp, bottom = (3f * unit).dp),
+                        )
+                    } else {
+                        Spacer(Modifier.height((5f * unit).dp))
+                        Text(
+                            "JPEG 直出 · 无 DNG / B2 RAW16 / 10-bit RAW 统计 / SOF3 / LSC",
+                            color = cs.tertiary,
+                            fontSize = (10.4f * unit).sp,
+                            lineHeight = (14f * unit).sp,
+                            fontFamily = FontFamily.Serif,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape((10f * unit).dp))
+                                .background(cs.secondaryContainer.copy(alpha = .55f)).padding(horizontal = (8f * unit).dp, vertical = (5f * unit).dp),
+                        )
+                    }
                     Text(
                         statsText,
                         color = cs.onSurface,
@@ -1098,7 +1193,7 @@ fun QuickReviewScreen(
                             .padding(start = (20f * unit).dp, end = (20f * unit).dp, top = (19f * unit).dp, bottom = (17f * unit).dp),
                     ) {
                         Text(
-                            "连带删除这张照片？",
+                            if (rec.jpegOnly) "删除这张独立 JPEG 照片？" else "连带删除这张照片？",
                             color = cs.onSurface,
                             fontSize = (22f * unit).sp,
                             lineHeight = (26f * unit).sp,
@@ -1106,7 +1201,8 @@ fun QuickReviewScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "将同步删除这张照片的 3 个对象：\n\nDNG MediaStore 行 · ${rec.dngName}\n配对 JPEG MediaStore 行${if (rec.jpegUri.isEmpty()) "（无）" else " · 已关联"}\n私有 108MP 配对 JPEG 副本${if (rec.jpegPath.isEmpty()) "（无）" else ""}\n\n其他照片与历史文件不会被触碰。此操作不可撤销。",
+                            if (rec.jpegOnly) "仅JPEG模式无 DNG。将同步删除这张照片的 2 个对象：\n\n独立 JPEG MediaStore 行${if (rec.jpegUri.isEmpty()) "（无）" else " · 已关联"}\n私有全分辨率 JPEG 原件${if (rec.jpegPath.isEmpty()) "（无）" else ""}\n\n其他照片与历史文件不会被触碰。此操作不可撤销。"
+                            else "将同步删除这张照片的 3 个对象：\n\nDNG MediaStore 行 · ${rec.dngName}\n配对 JPEG MediaStore 行${if (rec.jpegUri.isEmpty()) "（无）" else " · 已关联"}\n私有 108MP 配对 JPEG 副本${if (rec.jpegPath.isEmpty()) "（无）" else ""}\n\n其他照片与历史文件不会被触碰。此操作不可撤销。",
                             color = cs.onSurfaceVariant,
                             fontSize = (13.2f * unit).sp,
                             lineHeight = (19f * unit).sp,
@@ -1138,7 +1234,7 @@ fun QuickReviewScreen(
                                     deleting = false
                                     if (res.ok) {
                                         confirmVisible = false
-                                        activity.onQuickReviewDeleted(rec.dngName)
+                                        activity.onQuickReviewDeleted(if (rec.jpegOnly) "jpeg:${rec.id}" else rec.dngName)
                                         onClose("delete")
                                     } else {
                                         confirmVisible = false

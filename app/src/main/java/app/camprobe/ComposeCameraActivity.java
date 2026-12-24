@@ -1960,15 +1960,21 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     /** Called after the linked DNG/JPEG/private-copy delete fully succeeded. */
     public void onQuickReviewDeleted(String dngName) {
+        final boolean jpegOnly = dngName != null && dngName.startsWith("jpeg:");
+        long parsedId = -1L;
+        if (jpegOnly) { try { parsedId = Long.parseLong(dngName.substring(5)); } catch (Throwable ignored) {} }
+        final long jpegId = parsedId;
         try {
             synchronized (captureRecordsLock) {
-                if (dngName != null && !dngName.isEmpty()) captureRecords.removeIf(r -> dngName.equals(r.dngName));
+                if (jpegOnly) captureRecords.removeIf(r -> r.jpegOnly && r.id == jpegId);
+                else if (dngName != null && !dngName.isEmpty()) captureRecords.removeIf(r -> dngName.equals(r.dngName));
             }
         } catch (Throwable ignored) {}
         thumbRefreshSeq++;
         quickRefreshThumbnail();
-        toast("已连带删除 DNG + 配对 JPEG + 私有副本");
-        Log.i(TAG, "QUICK_REVIEW event=delete ok=true dngName=" + dngName + " thumbRefreshSeq=" + thumbRefreshSeq + " remainingRecords=" + captureRecordCount());
+        toast(jpegOnly ? "已删除独立 JPEG + 私有全分辨率副本" : "已连带删除 DNG + 配对 JPEG + 私有副本");
+        Log.i(TAG, "QUICK_REVIEW event=delete ok=true jpegOnly=" + jpegOnly + " dngName=" + dngName + " recordId=" + jpegId
+                + " thumbRefreshSeq=" + thumbRefreshSeq + " remainingRecords=" + captureRecordCount());
     }
 
     public void openQuickReviewGallery(String uri) {
@@ -1992,6 +1998,27 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         } catch (Throwable t) {
             Log.e(TAG, "gridCycleAndGetMode", t);
             return -1;
+        }
+    }
+    /** v0.5.9: sync commit of dng_only -> dng_jpeg -> jpeg_only -> dng_only; returns committed mode for same-frame UI hint. */
+    public String outputCycleAndGetMode() {
+        try {
+            String mode = commitOutputMode(ThymeSettings.nextOutputMode(outputMode), "drawer_tile");
+            Log.i(TAG, "OUTPUT_COMMIT mode=" + mode + " label=" + ThymeSettings.outputModeLabel(mode));
+            return mode;
+        } catch (Throwable t) {
+            Log.e(TAG, "outputCycleAndGetMode", t);
+            return "";
+        }
+    }
+    public String setOutputModeAndGetMode(String requested) {
+        try {
+            String mode = commitOutputMode(requested, "settings_segment");
+            Log.i(TAG, "OUTPUT_COMMIT mode=" + mode + " label=" + ThymeSettings.outputModeLabel(mode));
+            return mode;
+        } catch (Throwable t) {
+            Log.e(TAG, "setOutputModeAndGetMode", t);
+            return "";
         }
     }
     public void focus(float designX, float designPageY) { post(new Runnable() { public void run() { nativeTapFocus(designX, designPageY); } }); }
@@ -2025,7 +2052,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private void applySetting(String key, String value) throws Exception {
         SharedPreferences p = p0();
         if ("keep".equals(key)) p.edit().putBoolean("keep_camera_state", "1".equals(value)).apply();
-        else if ("skipJpeg".equals(key)) { boolean want = "1".equals(value); if (getBool("skipJpegOnDng") != want) call("toggleStoreMode"); }
+        else if ("outputMode".equals(key)) { setOutputModeAndGetMode(value); }
+        else if ("skipJpeg".equals(key)) { String wanted = "1".equals(value) ? ThymeSettings.OUTPUT_DNG_ONLY : ThymeSettings.OUTPUT_DNG_JPEG; if (!wanted.equals(outputMode)) setOutputModeAndGetMode(wanted); }
         else if ("grid".equals(key)) {
             int v;
             if ("off".equals(value)) v = ThymeSettings.GRID_OFF;
@@ -2047,8 +2075,16 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("levelEnabled".equals(key)) { p.edit().putBoolean("level_enabled", "1".equals(value)).apply(); if ("1".equals(value)) startLevelSensorIfEnabled(); else stopLevelSensor(); }
         else if ("levelStyle".equals(key)) p.edit().putString(ThymeSettings.PREF_LEVEL_STYLE, ThymeSettings.normalizeLevelStyle(value)).apply();
         else if ("levelTopdownEnabled".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_LEVEL_TOPDOWN_ENABLED, "1".equals(value)).apply();
-        else if ("lscEnabled".equals(key)) p.edit().putBoolean("lsc_enabled", "1".equals(value)).apply();
-        else if ("dngLosslessEnabled".equals(key)) p.edit().putBoolean("dng_lossless_enabled", "1".equals(value)).apply();
+        else if ("lscEnabled".equals(key)) {
+            boolean want = "1".equals(value);
+            if (want && isJpegOnlyOutput()) { p.edit().putBoolean("lsc_enabled", false).apply(); ThymeLogger.event("DNG_FEATURE_BYPASS", "feature=lsc requested=on output=jpeg_only effective=off"); }
+            else p.edit().putBoolean("lsc_enabled", want).apply();
+        }
+        else if ("dngLosslessEnabled".equals(key)) {
+            boolean want = "1".equals(value);
+            if (want && isJpegOnlyOutput()) { p.edit().putBoolean("dng_lossless_enabled", false).apply(); ThymeLogger.event("DNG_FEATURE_BYPASS", "feature=sof3 requested=on output=jpeg_only effective=off"); }
+            else p.edit().putBoolean("dng_lossless_enabled", want).apply();
+        }
         else if ("peaking".equals(key) || "focusPeakingMode".equals(key)) { String mode = "peaking".equals(key) ? ("1".equals(value) ? "always" : "off") : value; field("focusPeakingMode").set(this, mode); p.edit().putString("focus_peaking", mode).apply(); refreshAssistState("setting_" + key); }
         else if ("peakingColor".equals(key)) { field("peakingColor").set(this, value); p.edit().putString("peaking_color", value).apply(); }
         else if ("peakingSensitivity".equals(key)) { field("peakingSensitivity").set(this, value); p.edit().putString("peaking_sensitivity", value).apply(); }
@@ -2066,8 +2102,24 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             p.edit().putBoolean(ThymeSettings.PREF_HANDSHAKE_WARNING, on).apply();
             syncGyroRegistration(on ? "setting_handshake_on" : "setting_handshake_off");
         }
-        else if ("backlightOffCapture".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE, "1".equals(value)).apply();
-        else if ("lowTempChargeLimit".equals(key)) { p.edit().putBoolean(ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT, "1".equals(value)).apply(); if ("1".equals(value)) engageLowTempChargeLimit("setting_on"); else restoreLowTempChargeLimit("setting_off"); }
+        else if ("backlightOffCapture".equals(key)) {
+            if ("1".equals(value)) {
+                requestEnableRootFeature(ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE, "compose_dialog_confirm");
+            } else {
+                p.edit().putBoolean(ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE, false).commit();
+                restoreBacklight("setting_off");
+                ThymeLogger.i(TAG, "ROOT_FEATURE_OFF feature=backlightOffCapture source=compose_immediate");
+            }
+        }
+        else if ("lowTempChargeLimit".equals(key)) {
+            if ("1".equals(value)) {
+                requestEnableRootFeature(ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT, "compose_dialog_confirm");
+            } else {
+                p.edit().putBoolean(ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT, false).commit();
+                restoreLowTempChargeLimit("setting_off");
+                ThymeLogger.i(TAG, "ROOT_FEATURE_OFF feature=lowTempChargeLimit source=compose_immediate");
+            }
+        }
         else if ("loupeEnabled".equals(key)) {
             boolean on = "1".equals(value);
             p.edit().putBoolean("mf_loupe_enabled", on).apply();
@@ -2277,6 +2329,19 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("lscEnabled", p0().getBoolean("lsc_enabled", false));
             o.put("dngLosslessEnabled", p0().getBoolean("dng_lossless_enabled", false));
             o.put("skipJpeg", getBool("skipJpegOnDng"));
+            o.put("outputMode", outputMode);
+            o.put("outputModeLabel", ThymeSettings.outputModeLabel(outputMode));
+            o.put("dngFeaturesAvailable", !isJpegOnlyOutput());
+            o.put("rootAuthSeq", rootAuthSeq);
+            o.put("rootAuthStatus", rootAuthStatus);
+            o.put("rootAuthFeature", rootAuthFeature);
+            o.put("rootAuthReason", rootAuthReason);
+            o.put("rootAuthElapsedMs", rootAuthElapsedMs);
+            o.put("previewReadbackMainCount", previewReadbackMainCount);
+            o.put("previewReadbackSkipCount", previewReadbackSkipCount);
+            o.put("previewReadbackTimeoutCount", previewReadbackTimeoutCount);
+            o.put("previewReadbackWaitMsLast", (double) previewReadbackWaitMsLast);
+            o.put("previewReadbackWaitMsMax", (double) previewReadbackWaitMsMax);
             o.put("peaking", getBool("peakingEnabled"));
             o.put("zebra", getBool("zebraEnabled"));
             o.put("countdown", getInt("countdownSec"));

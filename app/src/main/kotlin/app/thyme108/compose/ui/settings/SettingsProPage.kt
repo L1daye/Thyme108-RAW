@@ -154,7 +154,7 @@ private fun ProToggleRow(title: String, desc: String, checked: Boolean, onChange
             Text(desc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp, lineHeight = 15.sp)
         }
         Spacer(Modifier.width(8.dp))
-        ThymeSwitch(checked, onChange)
+        ThymeSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 
@@ -328,29 +328,31 @@ private fun FocusBracketCard(activity: ComposeCameraActivity, state: CameraState
 // 7 — 计算 RAW · Pixel Binning / 堆栈 / HDR -----------------------------------------------------
 @Composable
 private fun RawComputeCard(activity: ComposeCameraActivity, state: CameraState) {
+    val available = state.dngFeaturesAvailable
     val mode = state.rawComputeMode.ifEmpty { "off" }
     val cls = rawClassOf(mode)
     val factor = rawFactorOf(mode)
     val frames = state.rawComputeStackFrames
     val sequential = cls == "stack" || cls == "hdr"
-    ProCard("计算 RAW · Pixel Binning / 堆栈 / HDR", state.rawComputeLabel) {
+    ProCard("计算 RAW · Pixel Binning / 堆栈 / HDR", if (available) state.rawComputeLabel else "仅JPEG · 已旁路") {
         ProHint("后台 LinearRaw：2×2 四相位质心对齐 27MP / 3×3 重叠对称加权 12MP（右侧裁 2 列）。单帧分箱、多帧静态平均或三曝光 HDR 融合；输出未压缩 RGB16 Linear DNG，非 SOF3 压缩。默认 OFF，不改变普通 108MP DNG。")
+        if (!available) ProHint("当前输出为「仅JPEG」：不会抓取 B2 RAW16，计算 RAW 已安全旁路并整卡置灰；切回仅DNG或双存后可选择。")
         if (sequential) Text("此模式请使用静止机位拍摄", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        ProFieldHead("模式 · raw_compute_mode", state.rawComputeLabel)
-        ThymeSegment(listOf(SegmentOption("off", "OFF"), SegmentOption("bin", "BIN"), SegmentOption("stack", "STACK"), SegmentOption("hdr", "HDR")), cls, height = 38.dp) { c ->
+        ProFieldHead("模式 · raw_compute_mode", if (available) state.rawComputeLabel else "仅JPEG · 已旁路")
+        ThymeSegment(listOf(SegmentOption("off", "OFF"), SegmentOption("bin", "BIN"), SegmentOption("stack", "STACK"), SegmentOption("hdr", "HDR")), cls, height = 38.dp, enabled = available) { c ->
             activity.rawComputeConfig(rawModeFor(c, factor), frames)
         }
-        ThymeSegment(listOf(SegmentOption("2", "2×2 · 27MP"), SegmentOption("3", "3×3 · 12MP")), factor, height = 38.dp) { f ->
+        ThymeSegment(listOf(SegmentOption("2", "2×2 · 27MP"), SegmentOption("3", "3×3 · 12MP")), factor, height = 38.dp, enabled = available) { f ->
             if (cls != "off") activity.rawComputeConfig(rawModeFor(cls, f), frames)
         }
         if (sequential) {
             ProFieldHead("静态堆栈帧数 · raw_stack_frames", "$frames 帧")
-            ThymeSegment(listOf("3" to "3 帧", "5" to "5 帧").map { SegmentOption(it.first, it.second) }, frames.toString(), height = 38.dp) { f ->
+            ThymeSegment(listOf("3" to "3 帧", "5" to "5 帧").map { SegmentOption(it.first, it.second) }, frames.toString(), height = 38.dp, enabled = available) { f ->
                 activity.rawComputeConfig(mode, f.toInt())
             }
             ProButton(if (state.rawComputeActive) "停止静态堆栈" else "停止静态堆栈", modifier = Modifier.fillMaxWidth(), enabled = state.rawComputeActive) { activity.rawComputeCancel() }
         }
-        ProReadout(if (cls == "off") "OFF · 保留原 108MP CFA / SOF3 路径" else "${state.rawComputeLabel} · ${if (state.rawComputeActive) "运行中 ${state.rawComputePhase}" else "待命"}")
+        ProReadout(if (!available) "仅JPEG · 计算 RAW 不适用（无 DNG/B2/RAW 统计）" else if (cls == "off") "OFF · 保留原 108MP CFA / SOF3 路径" else "${state.rawComputeLabel} · ${if (state.rawComputeActive) "运行中 ${state.rawComputePhase}" else "待命"}")
     }
 }
 

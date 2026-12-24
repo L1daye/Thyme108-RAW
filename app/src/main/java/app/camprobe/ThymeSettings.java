@@ -12,6 +12,13 @@ final class ThymeSettings {
     static final String PREF_METERING_MODE = "metering_mode";
     static final String PREF_KEEP_STATE = "keep_camera_state";
     static final String PREF_SKIP_JPEG_ON_DNG = "skip_jpeg_on_dng";
+    /** v0.5.9: dng_only | dng_jpeg | jpeg_only. Legacy skip_jpeg_on_dng remains a mirrored compatibility key. */
+    static final String PREF_OUTPUT_MODE = "output_mode";
+    static final String OUTPUT_DNG_ONLY = "dng_only";
+    static final String OUTPUT_DNG_JPEG = "dng_jpeg";
+    static final String OUTPUT_JPEG_ONLY = "jpeg_only";
+    static final String[] OUTPUT_MODES = {OUTPUT_DNG_ONLY, OUTPUT_DNG_JPEG, OUTPUT_JPEG_ONLY};
+    static final String[] OUTPUT_MODE_LABELS = {"仅DNG", "双存", "仅JPEG"};
     static final String PREF_PEAKING = "peaking_enabled";
     /** v0.9.8: off (default) | mf | always. Replaces the legacy boolean for active behaviour. */
     static final String PREF_FOCUS_PEAKING = "focus_peaking";
@@ -119,9 +126,41 @@ final class ThymeSettings {
         return p.getBoolean(PREF_KEEP_STATE, true);
     }
 
-    /** Optional memory/storage saving; conservative default is OFF. */
+    static boolean isValidOutputMode(String mode) {
+        return OUTPUT_DNG_ONLY.equals(mode) || OUTPUT_DNG_JPEG.equals(mode) || OUTPUT_JPEG_ONLY.equals(mode);
+    }
+
+    /** New key wins; an old install with no new key migrates from skip_jpeg_on_dng without losing its choice. */
+    static String getOutputMode(SharedPreferences p) {
+        String mode = p.getString(PREF_OUTPUT_MODE, null);
+        if (isValidOutputMode(mode)) return mode;
+        return p.getBoolean(PREF_SKIP_JPEG_ON_DNG, false) ? OUTPUT_DNG_ONLY : OUTPUT_DNG_JPEG;
+    }
+
+    static String normalizeOutputMode(String mode) {
+        return isValidOutputMode(mode) ? mode : OUTPUT_DNG_JPEG;
+    }
+
+    static String outputModeLabel(String mode) {
+        if (OUTPUT_DNG_ONLY.equals(mode)) return OUTPUT_MODE_LABELS[0];
+        if (OUTPUT_JPEG_ONLY.equals(mode)) return OUTPUT_MODE_LABELS[2];
+        return OUTPUT_MODE_LABELS[1];
+    }
+
+    static String nextOutputMode(String mode) {
+        if (OUTPUT_DNG_ONLY.equals(mode)) return OUTPUT_DNG_JPEG;
+        if (OUTPUT_DNG_JPEG.equals(mode)) return OUTPUT_JPEG_ONLY;
+        return OUTPUT_DNG_ONLY;
+    }
+
+    static SharedPreferences.Editor putOutputMode(SharedPreferences.Editor e, String mode) {
+        String clean = normalizeOutputMode(mode);
+        return e.putString(PREF_OUTPUT_MODE, clean).putBoolean(PREF_SKIP_JPEG_ON_DNG, OUTPUT_DNG_ONLY.equals(clean));
+    }
+
+    /** Legacy boolean view: true only in dng_only. New jpeg_only is deliberately false here and routed separately. */
     static boolean skipJpegOnDng(SharedPreferences p) {
-        return p.getBoolean(PREF_SKIP_JPEG_ON_DNG, false);
+        return OUTPUT_DNG_ONLY.equals(getOutputMode(p));
     }
 
     static String normalizeWaveformMode(String value) {

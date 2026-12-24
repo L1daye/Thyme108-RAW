@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.settings.SettingsPage
+import app.thyme108.compose.ui.settings.RootFeatureDialog
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
@@ -107,6 +108,8 @@ fun ToolsDrawer(
     onDismiss: () -> Unit,
     onOpenSettings: (SettingsPage) -> Unit,
     onGridHint: (Int) -> Unit = {},
+    onOutputHint: (String) -> Unit = {},
+    onInfoHint: (String) -> Unit = {},
 ) {
     if (!visible) return
     val u = unit.value
@@ -154,8 +157,8 @@ fun ToolsDrawer(
         ) { p ->
             Column(Modifier.fillMaxWidth().onSizeChanged { Log.i("THYME108_DRAWER", "PAGE_SIZE page=$p w=${it.width} h=${it.height}") }) {
                 when (p) {
-                    0 -> CommonPage(state, activity, burstOpen, { burstOpen = it }, burstAeb, { burstAeb = it }, aebCount, { aebCount = it }, aebStep, { aebStep = it }, onOpenSettings, onGridHint, u)
-                    else -> QuickPage(state, activity, u)
+                    0 -> CommonPage(state, activity, burstOpen, { burstOpen = it }, burstAeb, { burstAeb = it }, aebCount, { aebCount = it }, aebStep, { aebStep = it }, onOpenSettings, onGridHint, onOutputHint, onInfoHint, u)
+                    else -> QuickPage(state, activity, onInfoHint, u)
                 }
             }
         }
@@ -196,10 +199,12 @@ private fun DrawerTabs(page: Int, onPage: (Int) -> Unit, u: Float) {
 }
 
 @Composable
-private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burstOpen: Boolean, onBurstOpen: (Boolean) -> Unit, burstAeb: Boolean, onBurstAeb: (Boolean) -> Unit, aebCount: Int, onAebCount: (Int) -> Unit, aebStep: Int, onAebStep: (Int) -> Unit, onOpenSettings: (SettingsPage) -> Unit, onGridHint: (Int) -> Unit, u: Float) {
+private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burstOpen: Boolean, onBurstOpen: (Boolean) -> Unit, burstAeb: Boolean, onBurstAeb: (Boolean) -> Unit, aebCount: Int, onAebCount: (Int) -> Unit, aebStep: Int, onAebStep: (Int) -> Unit, onOpenSettings: (SettingsPage) -> Unit, onGridHint: (Int) -> Unit, onOutputHint: (String) -> Unit, onInfoHint: (String) -> Unit, u: Float) {
     // Optimistically show the synchronously committed mode; normal snapshot polling catches up.
     var shownGrid by remember { mutableIntStateOf(state.grid) }
     LaunchedEffect(state.grid) { shownGrid = state.grid }
+    var shownOutput by remember { mutableStateOf(state.outputMode) }
+    LaunchedEffect(state.outputMode) { shownOutput = state.outputMode }
     Row(Modifier.fillMaxWidth().height((42f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(50)).padding((3f * u).dp), horizontalArrangement = Arrangement.spacedBy((2f * u).dp)) {
         listOf(0 to "关", 2 to "2S", 5 to "5S", 10 to "10S").forEach { (sec, label) ->
             val on = state.countdown == sec
@@ -231,7 +236,13 @@ private fun CommonPage(state: CameraState, activity: ComposeCameraActivity, burs
             DrawerTile("定时连拍", Icons.Filled.Timer, burstOpen, Modifier.weight(1f), u) { onBurstOpen(!burstOpen) }
         }
         Row(Modifier.fillMaxWidth()) {
-            DrawerTile(if (state.skipJpeg) "仅DNG" else "双存", Icons.Filled.PhotoLibrary, state.skipJpeg, Modifier.weight(1f), u) { activity.setting("skipJpeg", if (state.skipJpeg) "0" else "1") }
+            DrawerTile(shownOutputLabel(shownOutput), Icons.Filled.PhotoLibrary, shownOutput != "dng_jpeg", Modifier.weight(1f), u, subtitle = "点按循环") {
+                val committed = activity.outputCycleAndGetMode()
+                if (committed.isNotEmpty()) {
+                    shownOutput = committed
+                    onOutputHint(committed)
+                }
+            }
             DrawerTile("峰值对焦", Icons.Filled.FilterCenterFocus, state.peaking, Modifier.weight(1f), u) { activity.setting("peaking", if (state.peaking) "0" else "1") }
             DrawerTile("过曝斑马纹", Icons.Filled.Texture, state.zebra, Modifier.weight(1f), u) { activity.setting("zebra", if (state.zebra) "0" else "1") }
         }
@@ -380,39 +391,59 @@ private fun BurstPrimaryButton(text: String, emphasized: Boolean, u: Float, onCl
     }
 }
 
-private data class QuickEntry(val label: String, val icon: ImageVector, val on: Boolean, val click: () -> Unit)
+private data class QuickEntry(val label: String, val icon: ImageVector, val on: Boolean, val click: () -> Unit, val enabled: Boolean = true)
+
+private fun shownOutputLabel(mode: String): String = when (mode) {
+    "dng_only" -> "仅DNG"
+    "jpeg_only" -> "仅JPEG"
+    else -> "双存"
+}
 
 @Composable
-private fun QuickPage(state: CameraState, activity: ComposeCameraActivity, u: Float) {
+private fun QuickPage(state: CameraState, activity: ComposeCameraActivity, onInfoHint: (String) -> Unit, u: Float) {
+    var rootPrompt by remember { mutableStateOf<String?>(null) }
+    val dngAllowed = state.dngFeaturesAvailable
     val entries = listOf(
-        QuickEntry("电子水平仪", Icons.Filled.Balance, state.levelEnabled) { activity.setting("levelEnabled", if (state.levelEnabled) "0" else "1") },
-        QuickEntry("MF放大镜", Icons.Filled.ZoomIn, state.loupeEnabled) { activity.setting("loupeEnabled", if (state.loupeEnabled) "0" else "1") },
-        QuickEntry("假色曝光", Icons.Filled.Palette, state.falseColorEnabled) { activity.setting("falseColorEnabled", if (state.falseColorEnabled) "0" else "1") },
-        QuickEntry("波形图", Icons.Filled.ShowChart, state.waveformMode == "on") { activity.setting("waveformMode", if (state.waveformMode == "on") "off" else "on") },
-        QuickEntry("SOF3无损", Icons.Filled.Archive, state.dngLosslessEnabled) { activity.setting("dngLosslessEnabled", if (state.dngLosslessEnabled) "0" else "1") },
-        QuickEntry("LSC校正", Icons.Filled.Tune, state.lscEnabled) { activity.setting("lscEnabled", if (state.lscEnabled) "0" else "1") },
-        QuickEntry("防抖提醒", Icons.Filled.Vibration, state.handshakeWarningEnabled) { activity.setting("handshakeWarningEnabled", if (state.handshakeWarningEnabled) "0" else "1") },
-        QuickEntry("关背光·Root", Icons.Filled.LightMode, state.backlightOffCapture) { activity.setting("backlightOffCapture", if (state.backlightOffCapture) "0" else "1") },
-        QuickEntry("限流充·Root", Icons.Filled.BatteryChargingFull, state.lowTempChargeLimit) { activity.setting("lowTempChargeLimit", if (state.lowTempChargeLimit) "0" else "1") },
+        QuickEntry("电子水平仪", Icons.Filled.Balance, state.levelEnabled, click = { activity.setting("levelEnabled", if (state.levelEnabled) "0" else "1") }),
+        QuickEntry("MF放大镜", Icons.Filled.ZoomIn, state.loupeEnabled, click = { activity.setting("loupeEnabled", if (state.loupeEnabled) "0" else "1") }),
+        QuickEntry("假色曝光", Icons.Filled.Palette, state.falseColorEnabled, click = { activity.setting("falseColorEnabled", if (state.falseColorEnabled) "0" else "1") }),
+        QuickEntry("波形图", Icons.Filled.ShowChart, state.waveformMode == "on", click = { activity.setting("waveformMode", if (state.waveformMode == "on") "off" else "on") }),
+        QuickEntry("SOF3无损", Icons.Filled.Archive, dngAllowed && state.dngLosslessEnabled, {
+            if (dngAllowed) activity.setting("dngLosslessEnabled", if (state.dngLosslessEnabled) "0" else "1")
+            else onInfoHint("仅JPEG输出 · SOF3 无损已旁路（仅 DNG 可用）")
+        }, enabled = dngAllowed),
+        QuickEntry("LSC校正", Icons.Filled.Tune, dngAllowed && state.lscEnabled, {
+            if (dngAllowed) activity.setting("lscEnabled", if (state.lscEnabled) "0" else "1")
+            else onInfoHint("仅JPEG输出 · LSC 校正已旁路（仅 DNG 可用）")
+        }, enabled = dngAllowed),
+        QuickEntry("防抖提醒", Icons.Filled.Vibration, state.handshakeWarningEnabled, click = { activity.setting("handshakeWarningEnabled", if (state.handshakeWarningEnabled) "0" else "1") }),
+        QuickEntry("关背光·Root", Icons.Filled.LightMode, state.backlightOffCapture, click = {
+            if (state.backlightOffCapture) activity.setting("backlightOffCapture", "0") else rootPrompt = "backlightOffCapture"
+        }),
+        QuickEntry("限流充·Root", Icons.Filled.BatteryChargingFull, state.lowTempChargeLimit, click = {
+            if (state.lowTempChargeLimit) activity.setting("lowTempChargeLimit", "0") else rootPrompt = "lowTempChargeLimit"
+        }),
     )
     Column(verticalArrangement = Arrangement.spacedBy((8f * u).dp)) {
         entries.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth()) {
-                row.forEach { e -> DrawerTile(e.label, e.icon, e.on, Modifier.weight(1f), u) { e.click() } }
+                row.forEach { e -> DrawerTile(e.label, e.icon, e.on, Modifier.weight(1f), u, enabled = e.enabled) { e.click() } }
             }
         }
     }
+    RootFeatureDialog(activity, state, rootPrompt) { rootPrompt = null }
 }
 
 @Composable
-private fun DrawerTile(label: String, icon: ImageVector, active: Boolean, modifier: Modifier, u: Float, subtitle: String? = null, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileBg")
-    val tint by animateColorAsState(if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileTint")
-    val labelColor by animateColorAsState(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileLabel")
+private fun DrawerTile(label: String, icon: ImageVector, active: Boolean, modifier: Modifier, u: Float, enabled: Boolean = true, subtitle: String? = null, onClick: () -> Unit) {
+    val shownActive = enabled && active
+    val bg by animateColorAsState(if (shownActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileBg")
+    val tint by animateColorAsState(if (shownActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileTint")
+    val labelColor by animateColorAsState(if (shownActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "drawerTileLabel")
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val sc by animateFloatAsState(if (pressed) .93f else 1f, ThymeSlowSpatialSpring, label = "drawerTilePress")
-    Column(modifier.graphicsLayer { scaleX = sc; scaleY = sc }.clickable(interactionSource = interaction, indication = null) { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.graphicsLayer { scaleX = sc; scaleY = sc; alpha = if (enabled) 1f else .38f }.clickable(interactionSource = interaction, indication = null) { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.size((58f * u).dp).background(bg, CircleShape),
             contentAlignment = Alignment.Center,
@@ -424,11 +455,11 @@ private fun DrawerTile(label: String, icon: ImageVector, active: Boolean, modifi
         if (subtitle != null) {
             Text(
                 subtitle,
-                color = if (active) labelColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (shownActive) labelColor else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = (10f * u).sp,
                 lineHeight = (13f * u).sp,
                 fontFamily = FontFamily.Serif,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                fontWeight = if (shownActive) FontWeight.Bold else FontWeight.Normal,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 softWrap = false,

@@ -13,13 +13,13 @@ final class ThymePresets {
             "iso", "shutterNs", "evIndex", "focusAuto", "focusDiopter", "wbMode", "wbKelvin", "wbTint", "wbLockedR", "wbLockedB",
             "timerSec", "aebCount", "aebStepTenths", "lsc", "sof3", "focusPeakingMode", "peakingColor", "peakingSensitivity",
             "zebra", "zebraThreshold", "level", "histMode", "hapticGear"));
-    /** Additive fields: batch-1 monitor/crop, batch-2 exposure/WB, batch-3 Look/quick-review, batch-4 focus bracket. Old v1 JSON stays valid. */
+    /** Additive fields: monitors/exposure/Look/focus/raw-compute plus v0.5.9 output mode. Old v1 JSON stays valid. */
     static final Set<String> OPTIONAL_PARAMS = new LinkedHashSet<>(Arrays.asList(
             "falseColorEnabled", "waveformMode", "cropAspect",
             "minShutter", "ettrEnabled", "handshakeWarningEnabled", "grayFrames", "grayZonePct",
             "previewLook", "dngLookMetadataEnabled", "autoQuickReview",
             "focusBracketShots", "focusBracketStep", "focusBracketDirection",
-            "rawComputeMode", "rawStackFrames"));
+            "rawComputeMode", "rawStackFrames", "outputMode"));
     static final Set<String> PARAMS = new LinkedHashSet<>();
     static { PARAMS.addAll(REQUIRED_PARAMS); PARAMS.addAll(OPTIONAL_PARAMS); }
     private static final Set<String> TOP = new LinkedHashSet<>(Arrays.asList("schemaVersion", "kind", "app", "exportedAt", "slots"));
@@ -177,6 +177,12 @@ final class ThymePresets {
             if (!ThymeSettings.isValidRawStackFrames((int) frames)) throw new JSONException("rawStackFrames 只能为 3/5");
             clean.put("rawStackFrames", (int) frames);
         } else clean.put("rawStackFrames", ThymeSettings.DEFAULT_RAW_STACK_FRAMES);
+        if (p.has("outputMode")) {
+            if (!(p.opt("outputMode") instanceof String)) throw new JSONException("outputMode 必须为字符串");
+            String outMode = p.getString("outputMode");
+            if (!ThymeSettings.isValidOutputMode(outMode)) throw new JSONException("outputMode 只能为 dng_only/dng_jpeg/jpeg_only");
+            clean.put("outputMode", outMode);
+        } else clean.put("outputMode", ThymeSettings.OUTPUT_DNG_JPEG);
         return clean;
     }
 

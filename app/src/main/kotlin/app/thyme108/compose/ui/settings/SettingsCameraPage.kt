@@ -44,12 +44,16 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -88,6 +93,8 @@ fun CameraSettingsPage(
     onPalette: (ThymePalette) -> Unit,
     onChoice: (String) -> Unit,
 ) {
+    var rootPrompt by remember { mutableStateOf<String?>(null) }
+    val dngEnabled = state.dngFeaturesAvailable
     Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
         SettingsGroup("APPEARANCE", "外观与启动") {
             ThemeSection(palette, onPalette)
@@ -110,15 +117,18 @@ fun CameraSettingsPage(
         }
         Spacer(Modifier.height(20.dp))
         SettingsGroup("CAPTURE & STORAGE", "拍摄与存储") {
+            OutputModeCard(activity, state)
             SettingSwitchRow("保留相机状态", "启动相机时沿用上次的拍摄参数（ISO、快门、EV、白平衡与 RAW 模式），不再每次重置为默认",
                 Icons.Filled.Bookmark, state.keepState) { activity.setting("keep", if (it) "1" else "0") }
-            SettingSwitchRow("DNG 模式跳过并发 JPEG", "省内存/闪存（约 58–61 MB/拍）；B2 抓拍后失败时无 JPEG 兜底",
-                Icons.Filled.PhotoSizeSelectLarge, state.skipJpeg) { activity.setting("skipJpeg", if (it) "1" else "0") }
-            SettingSwitchRow("DNG 无损压缩（SOF3）", "试验性：无损可逆（ISO 100 约省 50%–72%，高 ISO 视噪点而定）；编码需数秒，失败自动回退未压缩",
-                Icons.Filled.Bookmark, state.dngLosslessEnabled) { activity.setting("dngLosslessEnabled", if (it) "1" else "0") }
-            SettingSwitchRow("LSC 暗角校正", "试验性：应用 HAL 暗角校正（高 ISO 四角噪点会放大约 2.4 EV）",
-                Icons.Filled.Tune, state.lscEnabled) { activity.setting("lscEnabled", if (it) "1" else "0") }
-            SettingSwitchRow("拍后自动快检", "默认关 · DNG 保存成功后自动弹出应用内快检浮层；关闭时仍可点右下缩略图随时打开",
+            SettingSwitchRow("DNG 无损压缩（SOF3）",
+                if (dngEnabled) "试验性：无损可逆（ISO 100 约省 50%–72%，高 ISO 视噪点而定）；编码需数秒，失败自动回退未压缩"
+                else "仅 JPEG 输出：不生成 DNG，SOF3 已安全旁路并置灰；切回仅DNG或双存后可启用",
+                Icons.Filled.Bookmark, dngEnabled && state.dngLosslessEnabled, enabled = dngEnabled) { activity.setting("dngLosslessEnabled", if (it) "1" else "0") }
+            SettingSwitchRow("LSC 暗角校正",
+                if (dngEnabled) "试验性：应用 HAL 暗角校正（高 ISO 四角噪点会放大约 2.4 EV）"
+                else "仅 JPEG 输出：B2 RAW16 路径不运行，LSC 已安全旁路并置灰；切回 DNG 输出后可启用",
+                Icons.Filled.Tune, dngEnabled && state.lscEnabled, enabled = dngEnabled) { activity.setting("lscEnabled", if (it) "1" else "0") }
+            SettingSwitchRow("拍后自动快检", "默认关 · DNG 或独立 JPEG 保存成功后自动弹出应用内快检浮层；关闭时仍可点右下缩略图随时打开",
                 Icons.Filled.Bookmark, state.autoQuickReview) { activity.setting("autoQuickReview", if (it) "1" else "0") }
             ExifCard(activity, state)
         }
@@ -131,9 +141,13 @@ fun CameraSettingsPage(
         Spacer(Modifier.height(20.dp))
         SettingsGroup("ROOT LAB", "Root 实验室") {
             SettingSwitchRow("曝光期关背光（Root）", "仅在拍摄/堆栈/HDR 窗口将屏幕背光临时归零以减少暗场漏光与发热；触屏、音量键、拍完、取消或切后台立即恢复原亮度；默认关。",
-                Icons.Filled.LightMode, state.backlightOffCapture) { activity.setting("backlightOffCapture", if (it) "1" else "0") }
+                Icons.Filled.LightMode, state.backlightOffCapture) { on ->
+                if (on) rootPrompt = "backlightOffCapture" else activity.setting("backlightOffCapture", "0")
+            }
             SettingSwitchRow("低温限流充电（Root）", "仅在前台打开本应用期间将 /sys/class/qcom-battery/restrict_chg 设为 1，降低快充电流与发热（实测约 4.65A→1.47A / 19W→5.8W，仍会充电，不是 0mA 旁路）；切后台、息屏、退出或关闭开关时自动恢复；默认关。",
-                Icons.Filled.BatteryChargingFull, state.lowTempChargeLimit) { activity.setting("lowTempChargeLimit", if (it) "1" else "0") }
+                Icons.Filled.BatteryChargingFull, state.lowTempChargeLimit) { on ->
+                if (on) rootPrompt = "lowTempChargeLimit" else activity.setting("lowTempChargeLimit", "0")
+            }
         }
         Spacer(Modifier.height(20.dp))
         SettingsGroup("DIAGNOSTICS", "诊断日志") {
@@ -150,6 +164,7 @@ fun CameraSettingsPage(
         }
         SettingsFooter(state.versionName)
     }
+    RootFeatureDialog(activity, state, rootPrompt) { rootPrompt = null }
 }
 
 @Composable
@@ -172,6 +187,129 @@ private fun ThemeSection(palette: ThymePalette, onPalette: (ThymePalette) -> Uni
             }
         }
     }
+}
+
+@Composable
+private fun OutputModeCard(activity: ComposeCameraActivity, state: CameraState) {
+    var shown by remember { mutableStateOf(state.outputMode) }
+    LaunchedEffect(state.outputMode) { shown = state.outputMode }
+    val desc = when (shown) {
+        "dng_only" -> "仅 DNG · B2 RAW16 单 IFD 路径；不并发 JPEG，省空间但无 JPEG 兜底"
+        "jpeg_only" -> "仅 JPEG · 只输出 12032×9024 全分辨率 JPEG；跳过 DNG/B2/RAW 统计，SOF3、计算 RAW、LSC 自动旁路"
+        else -> "双存 · 保留现有 DNG + 并发全分辨率 JPEG，同一帧同时生成预览与配对文件"
+    }
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .25f), shape).padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SettingIcon(Icons.Filled.PhotoSizeSelectLarge)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("输出模式", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(shownOutputDescription(shown), color = MaterialTheme.colorScheme.primary, fontSize = 12.5.sp, lineHeight = 17.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        ThymeSegment(
+            listOf(SegmentOption("dng_only", "仅DNG"), SegmentOption("dng_jpeg", "双存"), SegmentOption("jpeg_only", "仅JPEG")),
+            shown, height = 42.dp,
+        ) { requested ->
+            val committed = activity.setOutputModeAndGetMode(requested)
+            if (committed.isNotEmpty()) shown = committed
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(desc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.8.sp, lineHeight = 16.sp)
+    }
+}
+
+private fun shownOutputDescription(mode: String): String = when (mode) {
+    "dng_only" -> "仅DNG · RAW16 单 IFD"
+    "jpeg_only" -> "仅JPEG · 全分辨率直出"
+    else -> "双存 · DNG + JPEG"
+}
+
+/** Shared by Camera settings and quick-drawer: explicit consent before any Root probe/node I/O. */
+@Composable
+internal fun RootFeatureDialog(
+    activity: ComposeCameraActivity,
+    state: CameraState,
+    feature: String?,
+    onClose: () -> Unit,
+) {
+    if (feature == null) return
+    val isBacklight = feature == "backlightOffCapture"
+    val label = if (isBacklight) "曝光期关背光" else "低温限流充电"
+    var awaiting by remember(feature) { mutableStateOf(false) }
+    var startSeq by remember(feature) { mutableIntStateOf(0) }
+    var localError by remember(feature) { mutableStateOf<String?>(null) }
+    var cancelledNotice by remember(feature) { mutableStateOf(false) }
+    LaunchedEffect(awaiting, state.rootAuthSeq, state.rootAuthStatus, state.rootAuthFeature) {
+        if (awaiting && state.rootAuthSeq > startSeq && state.rootAuthFeature == feature) {
+            if (state.rootAuthStatus == "success") {
+                awaiting = false
+                onClose()
+            } else if (state.rootAuthStatus == "failed") {
+                awaiting = false
+                localError = state.rootAuthReason.ifEmpty { "Root 验证失败，开关已保持 OFF" }
+            }
+        }
+    }
+    val bg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val titleSmall = FontFamily.Serif
+    if (localError != null) {
+        AlertDialog(
+            onDismissRequest = onClose, containerColor = bg,
+            title = { Text("未能开启「$label」 · 开关保持 OFF", fontFamily = titleSmall, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 25.sp) },
+            text = { Text(localError ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.2.sp, lineHeight = 19.sp) },
+            confirmButton = { Button(onClick = onClose) { Text("知道了", fontFamily = titleSmall) } },
+        )
+        return
+    }
+    if (cancelledNotice) {
+        AlertDialog(
+            onDismissRequest = onClose, containerColor = bg,
+            title = { Text("已取消开启 · 开关保持 OFF", fontFamily = titleSmall, fontWeight = FontWeight.Bold, fontSize = 20.sp) },
+            text = { Text("未发送授权请求，未执行 Root 探测，未写入任何节点；「$label」保持关闭。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.2.sp, lineHeight = 19.sp) },
+            confirmButton = { Button(onClick = onClose) { Text("知道了", fontFamily = titleSmall) } },
+        )
+        return
+    }
+    if (awaiting) {
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = bg,
+            title = { Text("正在请求 Root 权限…", fontFamily = titleSmall, fontWeight = FontWeight.Bold, fontSize = 21.sp) },
+            text = { Text("已获得你的确认。后台线程正在探测 su -c id 并检查目标节点；若系统弹出 KernelSU / Magisk 授权框，请选择允许。\n\n验证成功前开关保持 OFF。", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.4.sp, lineHeight = 20.sp) },
+            confirmButton = { TextButton(enabled = false, onClick = {}) { Text("后台验证中…", fontFamily = titleSmall) } },
+        )
+        return
+    }
+    val path = if (isBacklight) "/sys/class/backlight/panel0-backlight/brightness" else "/sys/class/qcom-battery/restrict_chg"
+    val why = if (isBacklight) "关闭面板背光需要直接写入内核 sysfs 节点；普通应用无此权限，因此仅在拍摄/堆栈/HDR 曝光窗口临时把亮度写为 0，减少暗场漏光与发热。" else "降低快充电流与发热需要直接写入电池限流 sysfs 节点；普通应用无此权限，因此需由 Root 把节点置 1，仍会充电，不是 0mA 旁路。"
+    val restore = if (isBacklight) "触屏、再次按快门、取消、拍完或序列结束、切后台、退出、关闭开关，以及最长 180 秒看门狗都会恢复原亮度；节点读取/写入/回读失败会立即自动回滚开关为 OFF。" else "仅前台开启期间生效；关闭开关、切后台、息屏、退出或看门狗都会把节点恢复为原值（本机基线为 0）；读取/写入/回读失败或发现节点已被其他程序置 1 时保持 OFF 并给出原因。"
+    AlertDialog(
+        onDismissRequest = { cancelledNotice = true },
+        containerColor = bg,
+        title = { Text("开启「$label」？\n需要 Root 权限", fontFamily = titleSmall, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp) },
+        text = {
+            Text(buildString {
+                append("① 为何需要 Root\n").append(why).append("\n\n")
+                append("② 将访问的具体 sysfs 节点\n").append(path).append("\n\n")
+                append("③ 自动恢复与回滚保护\n").append(restore).append("\n\n")
+                append("④ 系统授权提示\n仅当你点击“确认并继续”后，才会在后台线程执行 su -c id 并检查节点；若尚未授权，KernelSU / Magisk 将弹出系统授权框，请选择允许。拒绝、超时或节点失败均不会把开关留在 ON。")
+            }, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.8.sp, lineHeight = 18.sp)
+        },
+        confirmButton = {
+            Button(onClick = {
+                startSeq = state.rootAuthSeq
+                awaiting = true
+                activity.setting(feature, "1")
+            }) { Text("确认并继续", fontFamily = titleSmall, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = { cancelledNotice = true }) { Text("取消", fontFamily = titleSmall) } },
+    )
 }
 
 /** Phase 4.5: the 6-theme card animates its selected border, scale and check mark. */
@@ -370,7 +508,7 @@ private fun ExifTextRow(label: String, sub: String, placeholder: String, activit
             modifier = Modifier.weight(1f).height(56.dp),
             textStyle = MaterialTheme.typography.bodySmall,
         )
-        ThymeSwitch(enabled, onEnabled)
+        ThymeSwitch(checked = enabled, onCheckedChange = onEnabled)
     }
 }
 

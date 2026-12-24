@@ -336,6 +336,17 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                             android.util.Log.i("THYME108_COMPOSE", "GRID_HINT mode=$mode text=\"$text\"")
                         }
                     },
+                    onOutputHint = { mode ->
+                        val label = when (mode) { "dng_only" -> "仅DNG"; "jpeg_only" -> "仅JPEG"; else -> "双存" }
+                        val text = when (mode) {
+                            "jpeg_only" -> "输出 · 仅JPEG · 全分辨率直出（RAW 已旁路）"
+                            "dng_only" -> "输出 · 仅DNG · RAW16 单 IFD"
+                            else -> "输出 · 双存 · DNG + JPEG"
+                        }
+                        hint = text
+                        android.util.Log.i("THYME108_COMPOSE", "OUTPUT_HINT mode=$mode label=\"$label\" text=\"$text\"")
+                    },
+                    onInfoHint = { text -> hint = text },
                 )
             }
         }
