@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -281,7 +282,9 @@ fun RawComputeControl(
         p,
     )
     val pillAlpha = 1f - rawSmooth(0f, .52f, p)
-    val panelAlpha = rawSmooth(.42f, .94f, p)
+    val panelAlpha = rawSmooth(.55f, .98f, p)
+    val panelScaleX = w / seat.expandedW
+    val panelScaleY = h / seat.expandedH
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(if (pressed) .955f else 1f, ThymeSlowSpatialSpring, label = "rawPillPress")
@@ -294,6 +297,8 @@ fun RawComputeControl(
                 scaleX = press
                 scaleY = press
             }
+            // Never let mid-flight content spill outside the growing rounded container.
+            .clip(shape)
             .background(bg, shape)
             .border(1.dp, border, shape)
             .then(
@@ -321,7 +326,11 @@ fun RawComputeControl(
                 state, u, compact = seat.expandedH <= 92f, onDismiss, onMode, onStop,
                 modifier = Modifier.align(Alignment.Center)
                     .requiredSize((seat.expandedW * u).dp, (seat.expandedH * u).dp)
-                    .graphicsLayer { alpha = panelAlpha },
+                    .graphicsLayer {
+                        alpha = panelAlpha
+                        scaleX = panelScaleX
+                        scaleY = panelScaleY
+                    },
             )
         }
     }
