@@ -18,11 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +50,9 @@ import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.tabularNums
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -209,6 +214,32 @@ fun ParamRuler(
     }
     val dynamicTextLayouts = remember(textMeasurer, u) { HashMap<String, TextLayoutResult>() }
     val latestState = rememberUpdatedState(state)
+    val scope = rememberCoroutineScope()
+    var loupeHideJob by remember(kind) { mutableStateOf<Job?>(null) }
+    val scheduleLoupeHide: () -> Unit = {
+        loupeHideJob?.cancel()
+        loupeHideJob = scope.launch {
+            delay(1500L)
+            if (kind == "focus") {
+                activity.loupe("0")
+                loupeHideJob = null
+            }
+        }
+    }
+    // Switching away from the focus ruler, turning the loupe setting off, or leaving composition
+    // must stop the native sampler request immediately, never waiting for the 1.5 s idle hold.
+    DisposableEffect(kind, activity, state.loupeEnabled) {
+        if (kind == "focus" && !state.loupeEnabled) {
+            loupeHideJob?.cancel(); loupeHideJob = null
+            activity.loupe("0")
+        }
+        onDispose {
+            if (kind == "focus") {
+                loupeHideJob?.cancel(); loupeHideJob = null
+                activity.loupe("0")
+            }
+        }
+    }
     val pointerGlow by animateFloatAsState(if (dragging) 1f else 0f, animationSpec = ThymeSlowEffectsSpring, label = "rulerPointerGlow")
 
     fun applyIndex(idx: Int) {
@@ -235,6 +266,11 @@ fun ParamRuler(
                             accum = 0f
                             dragging = true
                             val st = latestState.value
+                            if (kind == "focus" && st.loupeEnabled) {
+                                loupeHideJob?.cancel()
+                                loupeHideJob = null
+                                activity.loupe("1")
+                            }
                             val autoNow = when (kind) {
                                 "iso" -> !st.isoManual
                                 "shutter" -> !st.shutterManual
@@ -252,8 +288,16 @@ fun ParamRuler(
                             val ni = np.roundToInt()
                             if (ni != lastIdx) { lastIdx = ni; applyIndex(ni) }
                         },
-                        onDragEnd = { dragging = false; pos = pos.roundToInt().toFloat() },
-                        onDragCancel = { dragging = false; pos = pos.roundToInt().toFloat() },
+                        onDragEnd = {
+                            dragging = false
+                            pos = pos.roundToInt().toFloat()
+                            if (kind == "focus" && latestState.value.loupeEnabled) scheduleLoupeHide()
+                        },
+                        onDragCancel = {
+                            dragging = false
+                            pos = pos.roundToInt().toFloat()
+                            if (kind == "focus" && latestState.value.loupeEnabled) scheduleLoupeHide()
+                        },
                     )
                 },
         ) {

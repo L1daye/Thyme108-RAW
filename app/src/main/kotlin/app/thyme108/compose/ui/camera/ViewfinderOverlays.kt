@@ -30,7 +30,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -51,9 +54,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -62,29 +68,39 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import app.thyme108.compose.ui.theme.tabularNums
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import org.json.JSONArray
 import org.json.JSONObject
 
 private val VfWhite = Color(0xFFF5F5F7)
 private val VfGreen = Color(0xFF8FE3A7)
+private const val HANDSHAKE_W_U = 108f
+private const val HANDSHAKE_H_U = 28f
+private const val MF_LOUPE_SIZE_U = 400f * 430f / 1080f
+private const val MF_LOUPE_RADIUS_U = 22f
 
 /** Grid + crop + exposure-monitor overlays of the 3:4 live viewfinder. */
 @Composable
@@ -107,6 +123,15 @@ fun ViewfinderOverlays(
     var focusLocked by remember { mutableStateOf(false) }
     val latestState by rememberUpdatedState(state)
     val focusScale = remember { Animatable(1f) }
+    // One persistent rotation track shared by the transient warning. The warning must NOT own a
+    // rememberShortestRotation(): created on demand it would start at 0deg and spin into place on
+    // every appearance (clipped mid-rotation). Hoisting it here means it is born already upright.
+    val overlayRotation = rememberShortestRotation(state.rotation)
+    val handshakeAlpha by animateFloatAsState(
+        targetValue = if (state.handshakeWarningEnabled && state.gyroWarn) 1f else 0f,
+        animationSpec = ThymeSlowEffectsSpring,
+        label = "handshakeWarningAlpha",
+    )
 
     // Independent effect so the scale-in animation never delays the AF-state watcher below.
     LaunchedEffect(focusEpoch) {
@@ -150,7 +175,20 @@ fun ViewfinderOverlays(
         CropFrame(state.cropAspect)
         if (state.falseColorEnabled) FalseColorLegend(unit)
         if (state.grayProbePending) GraySampleFrame(state.grayFramesDone, state.grayFramesTarget)
-        if (state.handshakeWarningEnabled && state.gyroWarn) HandshakeWarning()
+        if (handshakeAlpha > .001f) {
+            val centre = handshakeWarningCentre(state.rotation)
+            HandshakeWarning(
+                animatedRotation = overlayRotation,
+                visibilityAlpha = handshakeAlpha,
+                unit = unit,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(
+                        x = ((centre.x - HANDSHAKE_W_U / 2f) * unit.value).dp,
+                        y = ((centre.y - HANDSHAKE_H_U / 2f) * unit.value).dp,
+                    ),
+            )
+        }
         if (state.independentAeEnabled) AeReticle(state.independentAeNx, state.independentAeNy, onAeDrag, onAeCommit)
         // v0.9.36: a transient matrix at the actual tap point, never a centre reticle.
         if (focusPoint != null) FocusMatrixReticle(focusPoint!!, focusVisible, focusLocked, focusScale.value)
@@ -242,10 +280,166 @@ private fun GraySampleFrame(done: Int, target: Int) {
     }
 }
 
+/**
+ * v0.5.6 four-way centre seat (design units inside 430 x 573.333 framebuffer). The 108x28u warm
+ * amber pill is rotated about its centre by the persistent overlay rotation, so only the centre
+ * matters. In every reading orientation the hint is horizontally centred at the bottom of the
+ * viewfinder; portrait raises it just enough to clear CaptureStatus (0) or the top-of-framebuffer
+ * RAW/toast band that becomes the reading bottom when inverted (180):
+ *   0   -> reading/fb bottom-centre, centre (215, 489.333), 70u above bottom, 15u above CaptureStatus
+ *   90  -> reading bottom-centre toast, centre (286.667, 396) -> fb centre (396, 286.667)
+ *   180 -> reading bottom-centre, centre (215, 434) -> fb centre (215, 139.333), 28u below expanded RAW panel
+ *   270 -> reading bottom-centre toast, centre (286.667, 396) -> fb centre (34, 286.667)
+ * All seats clear WAVEFORM, RAW pill/expanded panel, CaptureStatus and RawStatsToast.
+ */
+private fun handshakeWarningCentre(rotation: Int): Offset = when (normalizedRotation(rotation)) {
+    90 -> Offset(396f, 286.667f)
+    180 -> Offset(215f, 139.333f)
+    270 -> Offset(34f, 286.667f)
+    else -> Offset(215f, 489.333f)
+}
+
 @Composable
-private fun BoxScope.HandshakeWarning() {
-    Box(Modifier.align(Alignment.TopStart).padding(top = 76.dp, start = 10.dp).background(Color(0xCC16161A), RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
-        Text("慢门 · 握稳", color = VfWhite, fontSize = 11.sp)
+private fun HandshakeWarning(animatedRotation: Float, visibilityAlpha: Float, unit: Dp, modifier: Modifier = Modifier) {
+    val u = unit.value
+    val shape = RoundedCornerShape(50)
+    val ink = Color(0xFF2B1C00)
+    val amber = Color(0xFFFFD678)
+    Row(
+        modifier
+            .size((HANDSHAKE_W_U * u).dp, (HANDSHAKE_H_U * u).dp)
+            .graphicsLayer {
+                rotationZ = animatedRotation
+                alpha = visibilityAlpha
+            }
+            .background(amber.copy(alpha = .94f), shape)
+            .border(1.dp, Color.White.copy(alpha = .32f), shape)
+            .semantics { contentDescription = "慢门 · 握稳" },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Vibration,
+            contentDescription = null,
+            tint = ink,
+            modifier = Modifier.size((16f * u).dp),
+        )
+        Spacer(Modifier.width((5f * u).dp))
+        Text(
+            "慢门 · 握稳",
+            color = ink,
+            fontSize = (11.5f * u).sp,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/**
+ * v0.5.6 centred 3.3x manual-focus loupe. Copies only the 96x96 centre ROI from the real
+ * loupeFront through ComposeCameraActivity.loupeBitmap(); no TextureView readback happens here.
+ * While inactive the AnimatedVisibility branch disposes this item, so no polling loop, bitmap
+ * wrapper or draw node remains resident. Active polling only fetches when loupeSeq advances.
+ */
+@Composable
+fun MfLoupeOverlay(
+    activity: ComposeCameraActivity,
+    visible: Boolean,
+    rotation: Int,
+    unit: Dp,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + scaleIn(animationSpec = ThymeSlowSpatialSpring, initialScale = .90f),
+        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + scaleOut(animationSpec = ThymeSlowSpatialSpring, targetScale = .94f),
+    ) {
+        MfLoupeContent(activity, visible, rotation, unit)
+    }
+}
+
+@Composable
+private fun MfLoupeContent(activity: ComposeCameraActivity, active: Boolean, rotation: Int, unit: Dp) {
+    val u = unit.value
+    val rot = rememberShortestRotation(rotation)
+    val primary = MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape((MF_LOUPE_RADIUS_U * u).dp)
+    var snapshot by remember(activity) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(activity, active) {
+        if (!active) return@LaunchedEffect
+        var lastSeq = withContext(Dispatchers.Default) { activity.loupeSeq() }
+        while (isActive) {
+            val seq = withContext(Dispatchers.Default) { activity.loupeSeq() }
+            if (seq != lastSeq) {
+                if (seq >= 0) {
+                    val bmp = withContext(Dispatchers.Default) { activity.loupeBitmap() }
+                    if (bmp != null && !bmp.isRecycled) {
+                        snapshot = bmp.asImageBitmap()
+                        lastSeq = seq
+                    }
+                } else lastSeq = seq
+            }
+            delay(48L)
+        }
+    }
+    Box(
+        Modifier
+            .size((MF_LOUPE_SIZE_U * u).dp)
+            .graphicsLayer { rotationZ = rot }
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .border((1.5f * u).dp, primary.copy(alpha = .92f), shape)
+            .semantics { contentDescription = "MF 放大镜 3.3×" },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val img = snapshot
+            if (img != null) {
+                drawImage(
+                    image = img,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(img.width, img.height),
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
+            // Thin theme-coloured crosshair with a quiet dark under-stroke for bright chart/scene areas.
+            val pxPerU = size.width / MF_LOUPE_SIZE_U
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val pad = 16f * pxPerU
+            val gap = 6.5f * pxPerU
+            val thin = .55f * pxPerU
+            val under = thin + 1.4f * pxPerU
+            val underColour = Color.Black.copy(alpha = .32f)
+            val lineColour = primary.copy(alpha = .92f)
+            val segments = listOf(
+                Offset(pad, cy) to Offset(cx - gap, cy),
+                Offset(cx + gap, cy) to Offset(size.width - pad, cy),
+                Offset(cx, pad) to Offset(cx, cy - gap),
+                Offset(cx, cy + gap) to Offset(cx, size.height - pad),
+            )
+            for ((a, b) in segments) drawLine(underColour, a, b, under, StrokeCap.Round)
+            for ((a, b) in segments) drawLine(lineColour, a, b, thin, StrokeCap.Round)
+        }
+        Text(
+            "MF 3.3×",
+            color = primary,
+            fontSize = (10f * u).sp,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = (10f * u).dp, bottom = (10f * u).dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .88f), RoundedCornerShape((10f * u).dp))
+                .border(1.dp, primary.copy(alpha = .30f), RoundedCornerShape((10f * u).dp))
+                .padding(horizontal = (7f * u).dp, vertical = (2f * u).dp),
+        )
     }
 }
 
@@ -487,13 +681,19 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
 
 @Composable
 fun PreviewHint(text: String, visible: Boolean, modifier: Modifier = Modifier) {
+    // Keep the last non-empty caption for the exit fade. CameraMainScreen clears hint to "" at
+    // timeout; feeding that empty string straight into the exiting Text collapsed its measured
+    // width to just the horizontal padding (the "small round pill then fade" bug).
+    var retainedText by remember { mutableStateOf(text) }
+    if (text.isNotEmpty() && retainedText != text) retainedText = text
     AnimatedVisibility(
         visible = visible && text.isNotEmpty(),
         modifier = modifier,
-        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring) + slideInVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 3 },
-        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring) + slideOutVertically(animationSpec = ThymeMotionTokens.noBounceSpatialSpring<IntOffset>()) { it / 3 },
+        // Calm fade only; the measured text bounds stay identical through the whole exit.
+        enter = fadeIn(animationSpec = ThymeSlowEffectsSpring),
+        exit = fadeOut(animationSpec = ThymeSlowEffectsSpring),
     ) {
-        Text(text, color = VfWhite, fontSize = 12.sp, modifier = Modifier.background(Color(0xCC16161A), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
+        Text(retainedText, color = VfWhite, fontSize = 12.sp, modifier = Modifier.background(Color(0xCC16161A), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
     }
 }
 

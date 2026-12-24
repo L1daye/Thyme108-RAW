@@ -315,6 +315,30 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private volatile boolean gyroRegistered = false;
     private volatile double gyroRate = 0.0, gyroRaw = 0.0, gyroThreshold = 0.0, gyroShutterMs = 0.0;
     private volatile long gyroCallbackCount = 0L;
+    // v0.5.6: real TYPE_GYROSCOPE handshake monitor. K=0.0002 rad is the angular displacement
+    // budget per exposure; omega_safe = K / shutterSeconds, with 35% clear hysteresis.
+    private static final int GYRO_WINDOW = 5;
+    private static final double GYRO_THRESHOLD_K = 0.0002;
+    private static final double GYRO_CLEAR_FACTOR = 0.65;
+    private static final long GYRO_CLEAR_DWELL_MS = 1200L;
+    private static final long GYRO_MIN_SHUTTER_NS = 125_000L;      // 1/8000 s, fastest app stop
+    private static final long GYRO_MAX_SHUTTER_NS = 600_000_000L;  // 0.6 s, verified slow limit
+    private static final long GYRO_FALLBACK_SHUTTER_NS = 33_333_333L;
+    private android.hardware.SensorManager gyroManager;
+    private android.hardware.Sensor gyroSensor;
+    private boolean gyroActivityResumed = false;
+    private long gyroLastCallbackAt = 0L, gyroLastLogAt = 0L, gyroBelowClearSinceMs = -1L, lastHandshakeHapticAt = -100000L;
+    private final double[] gyroWindow = new double[GYRO_WINDOW];
+    private int gyroWindowIndex = 0, gyroWindowCount = 0;
+    // v0.5.6: MF loupe snapshot bridge. The legacy sampler owns loupeA/B under
+    // PREVIEW_BITMAP_LEASE; we only copy the 96x96 centre ROI into a tiny independent
+    // snapshot while holding that same lease. Snapshots are never recycled explicitly, so
+    // RenderThread can never sample a freed bitmap; dropping references is GC-managed.
+    private static final int LOUPE_SNAPSHOT_LEFT = 384, LOUPE_SNAPSHOT_TOP = 528, LOUPE_SNAPSHOT_SIZE = 96;
+    private final Object loupeSnapshotLock = new Object();
+    private Bitmap loupeSnapshotCache = null;
+    private int loupeSnapshotSeq = -1;
+    private volatile Runnable loupeStateListener = null;
     private volatile int safPresetSeq = 0;
     private volatile String safPresetResult = "";
     private volatile String safPresetState = "idle";
@@ -437,6 +461,140 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public float levelRateHz() { return levelRateHz; }
     public boolean levelRegisteredLive() { return levelRegistered; }
 
+    // ===== v0.5.6 B1#15: real gyroscope handshake warning =====
+    private final android.hardware.SensorEventListener gyroListener = new android.hardware.SensorEventListener() {
+        @Override public void onSensorChanged(android.hardware.SensorEvent event) {
+            if (!gyroRegistered || event == null || event.sensor == null || event.sensor.getType() != android.hardware.Sensor.TYPE_GYROSCOPE) return;
+            try {
+                if (event.values == null || event.values.length < 3) return;
+                double x = event.values[0], y = event.values[1], z = event.values[2];
+                double raw = Math.sqrt(x * x + y * y + z * z);
+                if (!Double.isFinite(raw)) raw = 0.0;
+                gyroRaw = raw;
+                gyroWindow[gyroWindowIndex] = raw;
+                gyroWindowIndex = (gyroWindowIndex + 1) % GYRO_WINDOW;
+                if (gyroWindowCount < GYRO_WINDOW) gyroWindowCount++;
+                double sum = 0.0;
+                for (int i = 0; i < gyroWindowCount; i++) sum += gyroWindow[i];
+                gyroRate = gyroWindowCount > 0 ? sum / gyroWindowCount : 0.0;
+                gyroCallbackCount++;
+                long now = SystemClock.elapsedRealtime();
+                gyroLastCallbackAt = now;
+                long expNs = currentGyroShutterNs();
+                gyroShutterMs = expNs / 1_000_000.0;
+                double shutterSec = expNs / 1_000_000_000.0;
+                double threshold = shutterSec > 0.0 ? GYRO_THRESHOLD_K / shutterSec : 0.0;
+                gyroThreshold = Double.isFinite(threshold) && threshold > 0.0 ? threshold : 0.0;
+                boolean previewActive = false;
+                try {
+                    long previewAt = ((Number) getVal("previewResultLastAt")).longValue();
+                    previewActive = gyroActivityResumed && getBool("activityResumed") && !getBool("busy")
+                            && !getBool("b2Active") && !getBool("captureCallActive")
+                            && getInt("cameraState") == 3 && previewAt > 0L && gyroLastCallbackAt - previewAt < 800L;
+                } catch (Throwable ignored) {}
+                boolean warningEnabled = false;
+                try { warningEnabled = getBool("handshakeWarningEnabled"); } catch (Throwable ignored) {}
+                boolean before = gyroWarn;
+                if (!previewActive || gyroThreshold <= 0.0 || !warningEnabled) {
+                    gyroWarn = false;
+                    gyroBelowClearSinceMs = -1L;
+                } else if (!gyroWarn) {
+                    gyroBelowClearSinceMs = -1L;
+                    if (gyroRate >= gyroThreshold) gyroWarn = true;
+                } else if (gyroRate <= gyroThreshold * GYRO_CLEAR_FACTOR) {
+                    // Keep the chip steady through short rate dips while the hand is still moving:
+                    // exit hysteresis must hold continuously for 1.2 s before clearing the warning.
+                    if (gyroBelowClearSinceMs < 0L) gyroBelowClearSinceMs = now;
+                    if (now - gyroBelowClearSinceMs >= GYRO_CLEAR_DWELL_MS) {
+                        gyroWarn = false;
+                        gyroBelowClearSinceMs = -1L;
+                    }
+                } else {
+                    gyroBelowClearSinceMs = -1L;
+                }
+                // One crisp tick per warning episode; a 6 s guard also absorbs brief hysteresis re-crossings.
+                if (!before && gyroWarn && previewActive && now - lastHandshakeHapticAt >= 6000L) {
+                    lastHandshakeHapticAt = now;
+                    hapticHandshakeWarning();
+                }
+                if (before != gyroWarn || now - gyroLastLogAt >= 500L) {
+                    gyroLastLogAt = now;
+                    logGyroWarn("sample", previewActive ? "preview" : "not_preview");
+                }
+            } catch (Throwable t) { Log.w(TAG, "GYRO_WARN handler " + t); }
+        }
+        @Override public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {}
+    };
+
+    /** Actual preview exposure in ns, with requested/manual fallbacks and safe range guards. */
+    private long currentGyroShutterNs() {
+        long exp = 0L;
+        try {
+            exp = ((Number) getVal("lastPreviewActualExpNs")).longValue();
+            if (exp <= 0L) exp = ((Number) getVal("previewReqExpNs")).longValue();
+            if (exp <= 0L) exp = ((Number) getVal("manualShutterNs")).longValue();
+        } catch (Throwable ignored) { exp = 0L; }
+        if (exp <= 0L) exp = GYRO_FALLBACK_SHUTTER_NS;
+        return Math.max(GYRO_MIN_SHUTTER_NS, Math.min(GYRO_MAX_SHUTTER_NS, exp));
+    }
+
+    private void logGyroWarn(String state, String detail) {
+        boolean hs = false, tripod = false;
+        try { hs = getBool("handshakeWarningEnabled"); } catch (Throwable ignored) {}
+        try { tripod = p0().getBoolean(ThymeSettings.PREF_TRIPOD_STABILITY_TRIGGER, false); } catch (Throwable ignored) {}
+        long belowForMs = gyroBelowClearSinceMs >= 0L ? Math.max(0L, SystemClock.elapsedRealtime() - gyroBelowClearSinceMs) : 0L;
+        String line = String.format(Locale.US,
+                "GYRO_WARN state=%s detail=%s available=%s registered=%s rawRadS=%.5f rateRadS=%.5f window=%d samples=%d shutterMs=%.3f thresholdRadS=%.5f triggered=%s callbacks=%d handshakeEnabled=%s tripodEnabled=%s k=%.4f clearFactor=%.2f clearDwellMs=%d belowForMs=%d resumed=%s",
+                state, detail, gyroAvailable, gyroRegistered, gyroRaw, gyroRate, GYRO_WINDOW, gyroWindowCount,
+                gyroShutterMs, gyroThreshold, gyroWarn, gyroCallbackCount, hs, tripod, GYRO_THRESHOLD_K, GYRO_CLEAR_FACTOR, GYRO_CLEAR_DWELL_MS, belowForMs, gyroActivityResumed);
+        ThymeLogger.event("GYRO_WARN", line);
+    }
+
+    /** Registers TYPE_GYROSCOPE only while resumed and at least one gyro consumer is enabled. */
+    private void startGyroIfEnabled() {
+        try {
+            if (!gyroActivityResumed) { stopGyro("not_resumed"); return; }
+            boolean hs = getBool("handshakeWarningEnabled");
+            boolean wanted = hs || p0().getBoolean(ThymeSettings.PREF_TRIPOD_STABILITY_TRIGGER, false);
+            if (!wanted) { stopGyro("disabled"); return; }
+            if (gyroRegistered) return;
+            if (gyroManager == null) gyroManager = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+            if (gyroManager == null) { gyroAvailable = false; gyroWarn = false; logGyroWarn("unavailable", "no_sensor_manager"); return; }
+            if (gyroSensor == null) gyroSensor = gyroManager.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE);
+            if (gyroSensor == null) { gyroAvailable = false; gyroWarn = false; logGyroWarn("unavailable", "no_gyroscope"); return; }
+            gyroAvailable = true;
+            gyroWindowIndex = 0; gyroWindowCount = 0; gyroRate = 0.0; gyroRaw = 0.0; gyroWarn = false; gyroLastLogAt = 0L; gyroBelowClearSinceMs = -1L;
+            gyroRegistered = gyroManager.registerListener(gyroListener, gyroSensor, android.hardware.SensorManager.SENSOR_DELAY_UI);
+            if (!gyroRegistered) { gyroWarn = false; logGyroWarn("unavailable", "register_failed"); return; }
+            logGyroWarn("register", "resumed_enabled");
+        } catch (Throwable t) {
+            gyroRegistered = false; gyroWarn = false; Log.w(TAG, "GYRO_WARN start " + t);
+        }
+    }
+
+    private void stopGyro(String reason) {
+        boolean was = gyroRegistered;
+        try { if (gyroRegistered && gyroManager != null) gyroManager.unregisterListener(gyroListener); }
+        catch (Throwable t) { Log.w(TAG, "GYRO_WARN stop " + t); }
+        gyroRegistered = false;
+        gyroWarn = false;
+        gyroBelowClearSinceMs = -1L;
+        if (was) logGyroWarn("unregister", reason);
+        gyroWindowIndex = 0;
+        gyroWindowCount = 0;
+        gyroRate = 0.0; gyroRaw = 0.0; gyroThreshold = 0.0; gyroShutterMs = 0.0;
+    }
+
+    private void syncGyroRegistration(String reason) {
+        try {
+            boolean hs = getBool("handshakeWarningEnabled");
+            boolean wanted = hs || p0().getBoolean(ThymeSettings.PREF_TRIPOD_STABILITY_TRIGGER, false);
+            if (!hs) { gyroWarn = false; gyroBelowClearSinceMs = -1L; }
+            if (wanted && gyroActivityResumed) startGyroIfEnabled();
+            else stopGyro(reason);
+        } catch (Throwable t) { Log.w(TAG, "GYRO_WARN sync " + t); }
+    }
+
     @Override public Lifecycle getLifecycle() { return lifecycleRegistry; }
     @Override public SavedStateRegistry getSavedStateRegistry() { return savedStateRegistryController.getSavedStateRegistry(); }
     @Override public OnBackPressedDispatcher getOnBackPressedDispatcher() { return backPressedDispatcher; }
@@ -457,6 +615,11 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         cameraBridge = new NativeCameraBridge(this);
         attachComposeShell();
         maybeShowComposeSplash(b == null);
+        try {
+            gyroManager = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+            gyroSensor = gyroManager == null ? null : gyroManager.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE);
+            gyroAvailable = gyroSensor != null;
+        } catch (Throwable t) { gyroManager = null; gyroSensor = null; gyroAvailable = false; Log.w(TAG, "GYRO_WARN probe " + t); }
         maybeStartMcpBridge();
     }
 
@@ -1348,6 +1511,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     @Override protected void onResume() {
         super.onResume();
+        gyroActivityResumed = true;
+        syncGyroRegistration("onResume");
         applyImmersiveFullscreen();
         splashUiResumed = true;
         if (!splashActive && previewView != null) previewView.setAlpha(1f);
@@ -1428,6 +1593,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     }
 
     @Override protected void onPause() {
+        gyroActivityResumed = false;
+        stopGyro("onPause");
+        stopLoupeRequest("onPause");
         splashUiResumed = false;
         stopSplashPlateShimmer("onPause");
         cleanupSplashForLifecycle("onPause");
@@ -1437,6 +1605,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     }
 
     @Override protected void onDestroy() {
+        gyroActivityResumed = false;
+        stopGyro("onDestroy");
+        stopLoupeRequest("onDestroy");
+        setLoupeStateListener(null);
         splashUiResumed = false;
         cleanupSplashForLifecycle("onDestroy");
         if (mcpBridgeServer != null) { try { mcpBridgeServer.shutdown(); } catch (Throwable ignored) {} mcpBridgeServer = null; }
@@ -1566,7 +1738,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public void invalidateAnalysisOverlay() { if (analysisView != null) analysisView.invalidate(); }
 
     // ---------- reflection helpers (only read/write LegacyActivity private fields) ----------
-    private Field field(String name) throws Exception {
+    private synchronized Field field(String name) throws Exception {
         Field cached = fields.get(name);
         if (cached != null) return cached;
         Field f = LegacyActivity.class.getDeclaredField(name);
@@ -1620,7 +1792,82 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public String rawStatsJson() { try { return String.valueOf(getVal("lastRawStatsJson")); } catch (Throwable t) { return "{}"; } }
     public void histNext() { post(new Runnable() { public void run() { try { int m = (getInt("histMode") + 1) % 3; field("histMode").setInt(ComposeCameraActivity.this, m); p0().edit().putInt("hist_mode", m).apply(); Log.i(TAG, "HIST_MODE " + m); } catch (Throwable t) { Log.w(TAG, "histNext " + t); } } }); }
     public void monitorDraw(String kind, double ms) { if ("waveform".equals(kind)) recordWaveformDraw(ms); }
-    public void loupe(String active) { post(new Runnable() { public void run() { try { field("mfLoupeRequested").setBoolean(ComposeCameraActivity.this, "1".equals(active) && getBool("mfLoupeEnabled")); } catch (Throwable t) {} } }); }
+    public void loupe(final String active) {
+        post(new Runnable() { public void run() {
+            try {
+                boolean enabled = getBool("mfLoupeEnabled");
+                boolean want = "1".equals(active) && enabled;
+                boolean prev = getBool("mfLoupeRequested");
+                if (prev == want) return;
+                field("mfLoupeRequested").setBoolean(ComposeCameraActivity.this, want);
+                clearLoupeSnapshotCache();
+                int seq = loupeSeq();
+                ThymeLogger.event("LOUPE_STATE", "event=" + (want ? "request_on" : "request_off") + " requested=" + want
+                        + " enabled=" + enabled + " frames=" + seq + " ts=" + SystemClock.elapsedRealtime());
+                notifyLoupeStateChanged();
+            } catch (Throwable t) { Log.w(TAG, "loupe " + t); }
+        }});
+    }
+    public boolean loupeRequested() { try { return getBool("mfLoupeRequested"); } catch (Throwable t) { return false; } }
+    public int loupeSeq() { try { return getInt("loupeFrames"); } catch (Throwable t) { return -1; } }
+    public void setLoupeStateListener(Runnable listener) { loupeStateListener = listener; }
+    private void notifyLoupeStateChanged() {
+        Runnable r = loupeStateListener;
+        if (r != null) { try { r.run(); } catch (Throwable t) { Log.w(TAG, "loupe listener " + t); } }
+    }
+    private void clearLoupeSnapshotCache() {
+        synchronized (loupeSnapshotLock) { loupeSnapshotCache = null; loupeSnapshotSeq = -1; }
+    }
+    /** UI-thread request stop shared by setting-off, onPause and onDestroy; clears cached snapshot references. */
+    private void stopLoupeRequest(String reason) {
+        try {
+            boolean was = getBool("mfLoupeRequested");
+            if (was) field("mfLoupeRequested").setBoolean(this, false);
+            clearLoupeSnapshotCache();
+            if (was) {
+                boolean enabled = getBool("mfLoupeEnabled");
+                ThymeLogger.event("LOUPE_STATE", "event=request_off requested=false enabled=" + enabled
+                        + " frames=" + loupeSeq() + " reason=" + reason + " ts=" + SystemClock.elapsedRealtime());
+                notifyLoupeStateChanged();
+            }
+        } catch (Throwable t) { Log.w(TAG, "stopLoupeRequest " + t); }
+    }
+    /**
+     * Compose-safe snapshot of the current loupeFront centre ROI (96x96 from 864x1152, identical
+     * to the verified 3.33x apparent-magnification crop at 400px on a 1080px viewfinder).
+     * Only copies when loupeFrames advances and only while a loupe request is active. The copy is
+     * made under the legacy PREVIEW_BITMAP_LEASE, returns a new independent Bitmap, and is cached
+     * until the next frame or request end. Never call recycle(): old wrappers may still be in
+     * RenderThread's pipeline; unreferenced snapshots are left to GC.
+     */
+    public Bitmap loupeBitmap() {
+        try {
+            if (!getBool("mfLoupeRequested") || !getBool("mfLoupeEnabled")) return null;
+        } catch (Throwable t) { return null; }
+        synchronized (loupeSnapshotLock) {
+            try {
+                int seq = getInt("loupeFrames");
+                if (loupeSnapshotCache != null && !loupeSnapshotCache.isRecycled() && loupeSnapshotSeq == seq) return loupeSnapshotCache;
+                if (!tryAcquirePreviewBitmapLease()) return loupeSnapshotCache != null && !loupeSnapshotCache.isRecycled() ? loupeSnapshotCache : null;
+                try {
+                    seq = getInt("loupeFrames");
+                    if (loupeSnapshotCache != null && !loupeSnapshotCache.isRecycled() && loupeSnapshotSeq == seq) return loupeSnapshotCache;
+                    Object front = getVal("loupeFront");
+                    if (!(front instanceof Bitmap)) return null;
+                    Bitmap src = (Bitmap) front;
+                    if (src.isRecycled() || src.getWidth() != 864 || src.getHeight() != 1152) return null;
+                    boolean first = loupeSnapshotCache == null;
+                    Bitmap copy = Bitmap.createBitmap(src, LOUPE_SNAPSHOT_LEFT, LOUPE_SNAPSHOT_TOP, LOUPE_SNAPSHOT_SIZE, LOUPE_SNAPSHOT_SIZE);
+                    loupeSnapshotCache = copy;
+                    loupeSnapshotSeq = seq;
+                    if (first) ThymeLogger.event("LOUPE_FRAME", "first_snapshot frames=" + seq + " src=864x1152 roi="
+                            + LOUPE_SNAPSHOT_LEFT + "," + LOUPE_SNAPSHOT_TOP + "," + LOUPE_SNAPSHOT_SIZE + "x" + LOUPE_SNAPSHOT_SIZE
+                            + " apparentScale=3.33 ts=" + SystemClock.elapsedRealtime());
+                    return copy;
+                } finally { releasePreviewBitmapLease(); }
+            } catch (Throwable t) { Log.w(TAG, "loupeBitmap " + t); return loupeSnapshotCache != null && !loupeSnapshotCache.isRecycled() ? loupeSnapshotCache : null; }
+        }
+    }
     public void aeb(int stepEv, boolean armed) { post(new Runnable() { public void run() { try { configureAeb(stepEv, armed); } catch (Throwable t) { Log.w(TAG, "aeb " + t); } } }); }
     public void aebConfig(int count, int stepTenths, boolean armed) { post(new Runnable() { public void run() { try { configureAebAdvanced(count, stepTenths, armed); } catch (Throwable t) {} } }); }
     public void aebCancel() { post(new Runnable() { public void run() { try { cancelAebFromUi(); } catch (Throwable t) {} } }); }
@@ -1727,6 +1974,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public void master() { post(new Runnable() { public void run() { call("onMasterToggle"); } }); }
     public void flash() { post(new Runnable() { public void run() { call("onFlashClick"); } }); }
     public void meter() { post(new Runnable() { public void run() { call("onMeterClick"); } }); }
+    /** Compose main-thread tap entry: returns the committed mode so the hint never trails by one tap. */
+    public int flashCycleAndGetMode() { try { call("onFlashClick"); return getInt("flashMode"); } catch (Throwable t) { return -1; } }
+    public int meterCycleAndGetMode() { try { call("onMeterClick"); return getInt("meteringMode"); } catch (Throwable t) { return -1; } }
     public void focus(float designX, float designPageY) { post(new Runnable() { public void run() { nativeTapFocus(designX, designPageY); } }); }
     public void raw() { post(new Runnable() { public void run() { call("cycleRawMode"); } }); }
     public void setParam(String kind, int value) { post(new Runnable() { public void run() { try { nativeSetParam(kind, value); } catch (Throwable t) { Log.e(TAG, "setParam " + kind, t); } } }); }
@@ -1778,10 +2028,23 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("previewLook".equals(key)) configurePreviewLook(value, "setting");
         else if ("dngLookMetadataEnabled".equals(key)) configureDngLookMetadata("1".equals(value), "setting");
         else if ("autoQuickReview".equals(key)) configureAutoQuickReview("1".equals(value), "setting");
-        else if ("handshakeWarningEnabled".equals(key)) { field("handshakeWarningEnabled").setBoolean(this, "1".equals(value)); p.edit().putBoolean(ThymeSettings.PREF_HANDSHAKE_WARNING, "1".equals(value)).apply(); }
+        else if ("handshakeWarningEnabled".equals(key)) {
+            boolean on = "1".equals(value);
+            field("handshakeWarningEnabled").setBoolean(this, on);
+            p.edit().putBoolean(ThymeSettings.PREF_HANDSHAKE_WARNING, on).apply();
+            syncGyroRegistration(on ? "setting_handshake_on" : "setting_handshake_off");
+        }
         else if ("backlightOffCapture".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE, "1".equals(value)).apply();
         else if ("lowTempChargeLimit".equals(key)) { p.edit().putBoolean(ThymeSettings.PREF_LOW_TEMP_CHARGE_LIMIT, "1".equals(value)).apply(); if ("1".equals(value)) engageLowTempChargeLimit("setting_on"); else restoreLowTempChargeLimit("setting_off"); }
-        else if ("loupeEnabled".equals(key)) { p.edit().putBoolean("mf_loupe_enabled", "1".equals(value)).apply(); field("mfLoupeEnabled").setBoolean(this, "1".equals(value)); }
+        else if ("loupeEnabled".equals(key)) {
+            boolean on = "1".equals(value);
+            p.edit().putBoolean("mf_loupe_enabled", on).apply();
+            field("mfLoupeEnabled").setBoolean(this, on);
+            if (!on) {
+                stopLoupeRequest("setting_off");
+                ThymeLogger.event("LOUPE_STATE", "event=setting_off enabled=false requested=false frames=" + loupeSeq() + " ts=" + SystemClock.elapsedRealtime());
+            } else ThymeLogger.event("LOUPE_STATE", "event=setting_on enabled=true frames=" + loupeSeq() + " ts=" + SystemClock.elapsedRealtime());
+        }
         else if ("volumeShutter".equals(key)) p.edit().putBoolean("volume_shutter_enabled", "1".equals(value)).apply();
         else if ("exifArtistEnabled".equals(key)) p.edit().putBoolean("exif_artist_enabled", "1".equals(value)).apply();
         else if ("exifArtistText".equals(key)) p.edit().putString("exif_artist_text", value == null ? "" : value).apply();
@@ -1795,7 +2058,11 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("motionSpeed".equals(key)) { String t = "fast".equals(value) || "slow".equals(value) ? value : "medium"; p.edit().putString("motion_speed", t).apply(); }
         else if ("minShutter".equals(key)) { String t = ThymeSettings.normalizeMinShutter(value); field("minShutter").set(this, t); p.edit().putString(ThymeSettings.PREF_MIN_SHUTTER, t).apply(); }
         else if ("ettrEnabled".equals(key)) { field("ettrEnabled").setBoolean(this, "1".equals(value)); p.edit().putBoolean(ThymeSettings.PREF_ETTR_ENABLED, "1".equals(value)).apply(); }
-        else if ("tripodStabilityTrigger".equals(key)) p.edit().putBoolean(ThymeSettings.PREF_TRIPOD_STABILITY_TRIGGER, "1".equals(value)).apply();
+        else if ("tripodStabilityTrigger".equals(key)) {
+            boolean on = "1".equals(value);
+            p.edit().putBoolean(ThymeSettings.PREF_TRIPOD_STABILITY_TRIGGER, on).apply();
+            syncGyroRegistration(on ? "setting_tripod_on" : "setting_tripod_off");
+        }
         else if ("grayFrames".equals(key)) { int v = ThymeSettings.normalizeGrayFrames(Integer.parseInt(value)); field("grayFrames").setInt(this, v); p.edit().putInt(ThymeSettings.PREF_GRAY_FRAMES, v).apply(); }
         else if ("grayZonePct".equals(key)) { int v = ThymeSettings.normalizeGrayZonePct(Integer.parseInt(value)); field("grayZonePct").setInt(this, v); p.edit().putInt(ThymeSettings.PREF_GRAY_ZONE_PCT, v).apply(); }
         else if ("burstCount".equals(key)) method("setBurstCountValue", int.class).invoke(this, Integer.parseInt(value));

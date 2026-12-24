@@ -2,19 +2,26 @@ package app.thyme108.compose.ui.camera
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.outlined.FlashAuto
+import androidx.compose.material.icons.outlined.FlashOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -54,32 +61,36 @@ private fun TopIconButton(
     animatedDeg: Float = 0f,
     glyph: @Composable () -> Unit,
 ) {
+    // No default Material ripple on the full third-width hit target: clipping that rectangle to
+    // CircleShape produced a large translucent black capsule behind the glyph while held.
+    // Keep the 48u-tall third-width hit target intact, only remove the visual indication.
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .graphicsLayer { rotationZ = animatedDeg }
             .semantics { contentDescription = description }
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { glyph() }
 }
 
 @Composable
 private fun FlashGlyph(mode: Int) {
-    val active = mode != 0
-    val c = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.size(24.dp)) {
-        val w = size.width; val h = size.height
-        val p = Path().apply {
-            moveTo(w * 0.56f, h * 0.06f)
-            lineTo(w * 0.25f, h * 0.54f); lineTo(w * 0.48f, h * 0.54f)
-            lineTo(w * 0.41f, h * 0.94f); lineTo(w * 0.77f, h * 0.43f)
-            lineTo(w * 0.53f, h * 0.43f); close()
-        }
-        if (mode == 2 || mode == 3) drawPath(p, c) else drawPath(p, c, style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round))
-        if (mode == 1) drawLine(c, androidx.compose.ui.geometry.Offset(w * .12f, h * .86f), androidx.compose.ui.geometry.Offset(w * .24f, h * .98f), 2.4f)
-        if (mode == 3) drawCircle(c, radius = w * .10f, center = androidx.compose.ui.geometry.Offset(w * .86f, h * .14f))
+    // v0.5.6: four distinct official Material glyphs, one per numeric flashMode:
+    // 0=off (muted), 1=auto (flash+auto), 2=single (filled bolt), 3=torch (filled torch).
+    val icon = when (mode and 3) {
+        0 -> Icons.Outlined.FlashOff
+        1 -> Icons.Outlined.FlashAuto
+        2 -> Icons.Filled.FlashOn
+        else -> Icons.Filled.FlashlightOn
     }
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = if ((mode and 3) == 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(24.dp),
+    )
 }
 
 @Composable

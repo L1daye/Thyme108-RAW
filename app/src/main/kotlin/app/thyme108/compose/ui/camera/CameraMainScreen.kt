@@ -90,6 +90,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     var settingsStartPage by remember { mutableStateOf(SettingsPage.CAMERA) }
     var rawMenuOpen by remember { mutableStateOf(false) }
     var rulerKind by remember { mutableStateOf<String?>(null) }
+    var loupeRequested by remember { mutableStateOf(activity.loupeRequested()) }
     var hint by remember { mutableStateOf("") }
 
     // Snapshot work stays OFF the main thread. The compact UI fingerprint ignores diagnostic
@@ -164,6 +165,19 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     LaunchedEffect(state.isoManual, state.shutterManual) {
         if (state.isoManual && state.shutterManual && rulerKind == "ev") rulerKind = null
     }
+    // MF loupe request is owned by native activity; listener mirrors immediate on/off for composition.
+    DisposableEffect(activity) {
+        activity.setLoupeStateListener { loupeRequested = activity.loupeRequested() }
+        loupeRequested = activity.loupeRequested()
+        onDispose {
+            activity.setLoupeStateListener(null)
+            activity.loupe("0")
+        }
+    }
+    // Leaving the focus ruler, closing it, or turning its switch off stops sampling immediately.
+    LaunchedEffect(rulerKind, state.loupeEnabled) {
+        if (rulerKind != "focus" || !state.loupeEnabled) activity.loupe("0")
+    }
 
     // Edge-to-edge page: no statusBarsPadding()/navigationBarsPadding() in the page tree.
     // A transient system bar would otherwise re-layout (push down) the whole page by its
@@ -176,7 +190,20 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
         val u = unit.value
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height((48f * u).dp).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-                CameraTopBar(state, { activity.flash(); hint = "闪光灯 · ${flashLabel(state.flashMode)}" }, { activity.meter(); hint = "测光 · ${meterLabel(state.metering)}" }, { drawerOpen = !drawerOpen }, unit, Modifier.fillMaxSize())
+                CameraTopBar(
+                    state,
+                    {
+                        val committed = activity.flashCycleAndGetMode()
+                        if (committed >= 0) hint = "闪光灯 · ${flashLabel(committed)}"
+                    },
+                    {
+                        val committed = activity.meterCycleAndGetMode()
+                        if (committed >= 0) hint = "测光 · ${meterLabel(committed)}"
+                    },
+                    { drawerOpen = !drawerOpen },
+                    unit,
+                    Modifier.fillMaxSize(),
+                )
             }
             Box(Modifier.fillMaxWidth().height((573.333f * u).dp).background(Color.Transparent)) {
                 ViewfinderOverlays(
@@ -218,6 +245,13 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                 )
                 PreviewHint(hint, hint.isNotEmpty(), Modifier.align(Alignment.BottomCenter).padding(bottom = (10f * u).dp))
                 RawStatsToast(rawStatsJson, state.rawStatsSeq, unit, state.rotation, suppressed = rawMenuOpen)
+                MfLoupeOverlay(
+                    activity = activity,
+                    visible = state.loupeEnabled && loupeRequested,
+                    rotation = state.rotation,
+                    unit = unit,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
             Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
                 val onSlotClick: (String) -> Unit = { kind ->

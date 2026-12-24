@@ -177,6 +177,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private LinearLayout paramBar;
     private FrameLayout.LayoutParams paramBarLp;
     private volatile int flashMode = 0; // 0 off, 1 auto, 2 single, 3 torch
+    private volatile boolean flashInfoAvailable = false;
+    private volatile int lastPreviewResultFlashMode = -1, lastPreviewResultFlashState = -1;
+    private volatile String lastPreviewFlashReqSig = "", lastPreviewFlashResultSig = "", lastStillPartialFlashSig = "";
     // v0.9.8 shared preview-assist state. peakingEnabled is the resolved active state (mode + MF).
     private volatile boolean peakingEnabled = false, zebraEnabled = false;
     private volatile String focusPeakingMode = "off";      // off | mf | always
@@ -1075,6 +1078,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             maxRegionsAwb = mrawb == null ? 0 : mrawb;
             aeLockAvailable = Boolean.TRUE.equals(cc.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
             awbLockAvailable = Boolean.TRUE.equals(cc.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
+            Boolean flashAvailable = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+            flashInfoAvailable = Boolean.TRUE.equals(flashAvailable);
+            ThymeLogger.event("FLASH_CAPS", "flashInfoAvailable=" + flashInfoAvailable + " raw=" + flashAvailable
+                    + " supportedFlashModes=[OFF,SINGLE,TORCH] initialUiFlashMode=" + flashMode
+                    + " manualIso=" + manualIso + " manualShutterNs=" + manualShutterNs);
             // Public SDK35 exposes AWB available modes, but not COLOR_CORRECTION_AVAILABLE_MODES.
             // Retain the calibration check in the probe evidence and rely on real request/result retention.
             ThymeLogger.i(TAG, "PRO_CONTROL_PROBE manualPost=" + manualPostAvailable + " maxRegionsAE=" + maxRegionsAe
@@ -1489,8 +1497,6 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
             try { b.set(CaptureRequest.CONTROL_AE_LOCK, false); } catch (Throwable ignored) {}
             b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
-            // AE_OFF ignores compensation. SINGLE flash is only hinted to still requests; AUTO flash needs AE.
-            if (!forPreview && flashMode == 2) { try { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE); } catch (Throwable ignored) {} }
             if (forPreview) {
                 long pe = Math.max(hardwareMinExposureNs, Math.min(exp, 100000000L));
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, pe);
@@ -1503,15 +1509,23 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         } else {
             int aeMode = CaptureRequest.CONTROL_AE_MODE_ON;
             if (flashMode == 1) aeMode = CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH;
-            else if (flashMode == 2) aeMode = forPreview ? CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH : CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH;
+            // Single flash is a still-only event: keep preview in plain ON so the HAL never treats it as an auto-flash or torch preview.
+            else if (flashMode == 2) aeMode = forPreview ? CaptureRequest.CONTROL_AE_MODE_ON : CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH;
+            else if (flashMode == 3) aeMode = CaptureRequest.CONTROL_AE_MODE_ON;
             b.set(CaptureRequest.CONTROL_AE_MODE, aeMode);
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensationIndex());
             if (aeLockAvailable) { try { b.set(CaptureRequest.CONTROL_AE_LOCK, aeLocked && !aebActive); } catch (Throwable t) { ThymeLogger.w(TAG, "AE_LOCK req fail " + t); } }
-            if (flashMode == 2 && !forPreview) { try { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE); } catch (Throwable ignored) {} }
             if (forPreview) { previewReqIso = -1; previewReqExpNs = -1L; }
         }
-        // Torch is driven by the active capture session request (setTorchMode alone returns CAMERA_IN_USE while open).
-        if (flashMode == 3) { try { b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH); } catch (Throwable ignored) {} }
+        // v0.5.6: every preview/still builder owns FLASH_MODE explicitly, so no HAL can retain a
+        // TORCH/SINGLE value from a previous repeating request. Singles are preview-OFF/still-SINGLE.
+        // Torch is driven by the active session request because setTorchMode alone returns CAMERA_IN_USE.
+        int requestedFlashMode = CaptureRequest.FLASH_MODE_OFF;
+        if (flashMode == 2 && !forPreview) requestedFlashMode = CaptureRequest.FLASH_MODE_SINGLE;
+        else if (flashMode == 3) requestedFlashMode = CaptureRequest.FLASH_MODE_TORCH;
+        try { b.set(CaptureRequest.FLASH_MODE, requestedFlashMode); }
+        catch (Throwable t) { ThymeLogger.w("FLASH_REQ", "set_fail target=" + (forPreview ? "preview" : "still") + " mode=" + flashMode + " requested=" + requestedFlashMode + " err=" + t); }
+        logFlashRequest(forPreview, b);
         try {
             MeteringRectangle[] ae = (independentAeEnabled && maxRegionsAe >= 1) ? new MeteringRectangle[]{sensorRegion(independentAeNx, independentAeNy, 0.05f, MeteringRectangle.METERING_WEIGHT_MAX)} : meteringRegions();
             if (ae != null) b.set(CaptureRequest.CONTROL_AE_REGIONS, ae);
@@ -1579,6 +1593,105 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         }
     }
 
+    private static String flashModeLabel(int mode) {
+        return mode == 0 ? "OFF" : mode == 1 ? "AUTO" : mode == 2 ? "SINGLE" : mode == 3 ? "TORCH" : "UNKNOWN";
+    }
+    private static String flashAeName(Integer mode) {
+        if (mode == null) return "null";
+        switch (mode) {
+            case CaptureRequest.CONTROL_AE_MODE_OFF: return "OFF";
+            case CaptureRequest.CONTROL_AE_MODE_ON: return "ON";
+            case CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH: return "ON_AUTO_FLASH";
+            case CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH: return "ON_ALWAYS_FLASH";
+            case CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE: return "ON_AUTO_FLASH_REDEYE";
+            case CaptureRequest.CONTROL_AE_MODE_ON_EXTERNAL_FLASH: return "ON_EXTERNAL_FLASH";
+            default: return "OTHER";
+        }
+    }
+    private static String flashHwModeName(Integer mode) {
+        if (mode == null) return "null";
+        switch (mode) {
+            case CaptureRequest.FLASH_MODE_OFF: return "OFF";
+            case CaptureRequest.FLASH_MODE_SINGLE: return "SINGLE";
+            case CaptureRequest.FLASH_MODE_TORCH: return "TORCH";
+            default: return "OTHER";
+        }
+    }
+    private static String flashStateNameOf(Integer state) {
+        if (state == null) return "null";
+        switch (state) {
+            case CaptureResult.FLASH_STATE_UNAVAILABLE: return "UNAVAILABLE";
+            case CaptureResult.FLASH_STATE_CHARGING: return "CHARGING";
+            case CaptureResult.FLASH_STATE_READY: return "READY";
+            case CaptureResult.FLASH_STATE_FIRED: return "FIRED";
+            case CaptureResult.FLASH_STATE_PARTIAL: return "PARTIAL";
+            default: return "OTHER";
+        }
+    }
+    private static String flashVal(Integer v, String name) { return v == null ? "null" : v + "(" + name + ")"; }
+
+    /** Actual builder contents handed to Camera2 for every preview/still request; preview logs only on change. */
+    private void logFlashRequest(boolean forPreview, CaptureRequest.Builder b) {
+        try {
+            Integer reqAe = b.get(CaptureRequest.CONTROL_AE_MODE);
+            Integer reqFlash = b.get(CaptureRequest.FLASH_MODE);
+            String target = forPreview ? "preview" : "still";
+            String branch = reqAe != null && reqAe == CaptureRequest.CONTROL_AE_MODE_OFF
+                    ? (manualIso > 0 || manualShutterNs > 0 ? "manual_ae_off" : "servo_ae_off")
+                    : reqAe != null && reqAe == CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH ? "auto_always_flash"
+                    : reqAe != null && reqAe == CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH ? "auto_auto_flash" : "auto_on";
+            String line = "FLASH_REQ target=" + target + " mode=" + flashMode + "(" + flashModeLabel(flashMode) + ")"
+                    + " reqAeMode=" + flashVal(reqAe, flashAeName(reqAe))
+                    + " reqFlashMode=" + flashVal(reqFlash, flashHwModeName(reqFlash))
+                    + " branch=" + branch + " flashInfoAvailable=" + flashInfoAvailable
+                    + " manualIso=" + manualIso + " manualShutterNs=" + manualShutterNs
+                    + " builderHasAe=" + (reqAe != null) + " builderHasFlash=" + (reqFlash != null)
+                    + " ts=" + SystemClock.elapsedRealtime();
+            if (forPreview) {
+                String sig = flashMode + "|" + reqAe + "|" + reqFlash + "|" + branch + "|" + manualIso + "|" + manualShutterNs;
+                if (sig.equals(lastPreviewFlashReqSig)) return;
+                lastPreviewFlashReqSig = sig;
+            }
+            ThymeLogger.event("FLASH_REQ", line);
+        } catch (Throwable t) { ThymeLogger.w("FLASH_REQ", "log_fail " + t); }
+    }
+
+    /** Actual submitted request vs CaptureResult readback; preview logs on change, still logs every frame. */
+    private void logFlashResultIfChanged(String target, CaptureRequest request, CaptureResult tr, boolean force) {
+        try {
+            if (request == null || tr == null) return;
+            Integer reqAe = request.get(CaptureRequest.CONTROL_AE_MODE);
+            Integer reqFlash = request.get(CaptureRequest.FLASH_MODE);
+            Integer resAe = tr.get(CaptureResult.CONTROL_AE_MODE);
+            Integer resFlashMode = tr.get(CaptureResult.FLASH_MODE);
+            Integer resFlashState = tr.get(CaptureResult.FLASH_STATE);
+            if ("preview".equals(target)) {
+                lastPreviewResultFlashMode = resFlashMode == null ? -1 : resFlashMode;
+                lastPreviewResultFlashState = resFlashState == null ? -1 : resFlashState;
+            }
+            String sig = flashMode + "|" + reqAe + "|" + reqFlash + "|" + resAe + "|" + resFlashMode + "|" + resFlashState;
+            if (!force) {
+                if ("preview".equals(target)) {
+                    if (sig.equals(lastPreviewFlashResultSig)) return;
+                    lastPreviewFlashResultSig = sig;
+                } else {
+                    if (sig.equals(lastStillPartialFlashSig)) return;
+                    lastStillPartialFlashSig = sig;
+                }
+            }
+            boolean fired = resFlashState != null && (resFlashState == CaptureResult.FLASH_STATE_FIRED || resFlashState == CaptureResult.FLASH_STATE_PARTIAL);
+            String line = "FLASH_RESULT target=" + target + " uiModeNow=" + flashMode + "(" + flashModeLabel(flashMode) + ")"
+                    + " reqAeMode=" + flashVal(reqAe, flashAeName(reqAe))
+                    + " reqFlashMode=" + flashVal(reqFlash, flashHwModeName(reqFlash))
+                    + " resultAeMode=" + flashVal(resAe, flashAeName(resAe))
+                    + " resultFlashMode=" + flashVal(resFlashMode, flashHwModeName(resFlashMode))
+                    + " resultFlashState=" + flashVal(resFlashState, flashStateNameOf(resFlashState))
+                    + " fired=" + fired + " flashInfoAvailable=" + flashInfoAvailable
+                    + " ts=" + SystemClock.elapsedRealtime();
+            ThymeLogger.event("FLASH_RESULT", line);
+        } catch (Throwable t) { ThymeLogger.w("FLASH_RESULT", "log_fail " + t); }
+    }
+
     /** Map a normalized display-preview point (0..1 across/right, 0..1 down) to the sensor active array,
      *  honoring SENSOR_ORIENTATION. The main sensor reports 90: raw X follows display Y, raw Y follows
      *  inverted display X. halfNorm is the half-size in normalized display units. */
@@ -1637,6 +1750,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 previewResultFrames++;
                 previewResultLastAt = SystemClock.elapsedRealtime();
                 Integer aeMode = tr.get(CaptureResult.CONTROL_AE_MODE);
+                Integer resultFlashMode = tr.get(CaptureResult.FLASH_MODE);
+                Integer resultFlashState = tr.get(CaptureResult.FLASH_STATE);
+                logFlashResultIfChanged("preview", request, tr, false);
                 Integer iso = tr.get(CaptureResult.SENSOR_SENSITIVITY);
                 Long exp = tr.get(CaptureResult.SENSOR_EXPOSURE_TIME);
                 if (exp != null) lastPreviewActualExpNs = exp;
@@ -1760,7 +1876,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                             + " awbMode=" + awb + " ccMode=" + ccMode + " gains=" + gs
                             + " aeLock=" + lastResultAeLock + " awbLock=" + lastResultAwbLock
                             + " afMode=" + afMode + " afState=" + afState + " focusD=" + focusDist + " lens=" + lensState
-                            + " lscMode=" + tr.get(CaptureResult.STATISTICS_LENS_SHADING_MAP_MODE);
+                            + " lscMode=" + tr.get(CaptureResult.STATISTICS_LENS_SHADING_MAP_MODE)
+                            + " reqFlash=" + request.get(CaptureRequest.FLASH_MODE) + " resultFlashMode=" + resultFlashMode + " resultFlashState=" + resultFlashState;
                     Log.i(TAG, "PRV " + prvLine); // logcat only; disk gets an in-memory ring, never per-frame writes
                     ThymeLogger.prv(prvLine);
                 }
@@ -2551,8 +2668,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         flashMode=(flashMode+1)&3;
         try{
             applyPreviewEvNow();
-            String extra=flashMode==0?"":flashMode==3?"（TORCH常亮）":flashMode==1?"（仅AE AUTO静帧；手动曝光下方可能不触发）":"（静帧强制单闪；手动AE下厂商可能忽略）";
-            toast("闪光灯："+flashStateName()+extra); ThymeLogger.event("FLASH","mode="+flashStateName());
+            String extra=flashMode==0?"":flashMode==3?"（预览与静帧 TORCH 常亮）":flashMode==1?"（预览灯灭；自动曝光静帧按需触发）":"（预览灯灭；静帧单闪；手动 AE_OFF 保留 SINGLE，HAL 可能忽略）";
+            toast("闪光灯："+flashStateName()+extra);
+            ThymeLogger.event("FLASH","mode="+flashMode+" name="+flashModeLabel(flashMode)+" uiLabel="+flashStateName()+" flashInfoAvailable="+flashInfoAvailable+" aeOwner="+(manualIso>0||manualShutterNs>0||previewReqIso>0?"manual_or_servo_ae_off":"auto"));
         }catch(Throwable t){ThymeLogger.w(TAG,"FLASH_SET_FAIL "+flashMode+" "+t);toast("闪光灯设置失败："+t.getMessage());}
         updateToolButtons();
     }
@@ -7774,8 +7892,13 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                             if (isSlowPlannedExposure()) hapticSlowStart();
                                             s.capture(sb.build(), new CameraCaptureSession.CaptureCallback() {
                                                 @Override
+                                                public void onCaptureProgressed(CameraCaptureSession cs, CaptureRequest cr, CaptureResult partial) {
+                                                    logFlashResultIfChanged("still_partial", cr, partial, false);
+                                                }
+                                                @Override
                                                 public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest cr, TotalCaptureResult tr) {
                                                     ThymeLogger.i(TAG, "STAGE still_onCaptureCompleted dt_ms=" + (SystemClock.elapsedRealtime() - captureT0));
+                                                    logFlashResultIfChanged("still", cr, tr, true);
                                                     if (isSlowPlannedExposure()) hapticSlowEnd();
                                                     try {
                                                         Integer iso = tr.get(CaptureResult.SENSOR_SENSITIVITY);
