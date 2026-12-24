@@ -1,5 +1,7 @@
 package app.camprobe;
 
+import app.thyme108.compose.BuildConfig;
+
 import android.Manifest;
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -902,7 +904,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     }
 
     private RootAuthResult probeRootIdentityForFeature() {
-        String injected = hapticProp("debug.thyme.root_test_mode").trim().toLowerCase(Locale.US);
+        String injected = BuildConfig.DEBUG ? hapticProp("debug.thyme.root_test_mode").trim().toLowerCase(Locale.US) : "";
         if ("deny".equals(injected) || "denied".equals(injected)) return RootAuthResult.fail("Root 授权被拒绝（测试注入：deny；未改动系统 allowlist）");
         if ("timeout".equals(injected)) return RootAuthResult.fail("等待 Root 授权超时（测试注入：timeout）");
         Process p = null;
@@ -925,7 +927,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     }
 
     private RootAuthResult performRootFeatureActivation(String feature) {
-        String injected = hapticProp("debug.thyme.root_test_mode").trim().toLowerCase(Locale.US);
+        String injected = BuildConfig.DEBUG ? hapticProp("debug.thyme.root_test_mode").trim().toLowerCase(Locale.US) : "";
         RootAuthResult id = probeRootIdentityForFeature();
         if (!id.ok) return id;
         if (ThymeSettings.PREF_BACKLIGHT_OFF_CAPTURE.equals(feature)) {
@@ -1245,8 +1247,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         // v0.9.9: hapticGear is a preset field and must restore on cold start; initHaptics reads prefs.
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         initHaptics();
-        int testDeg = getIntent().getIntExtra("overlay_deg_for_test", -1);
-        if (testDeg >= 0 && testDeg % 90 == 0) { deviceRotation = testDeg % 360; forcedOverlayForTest = true; }
+        if (BuildConfig.DEBUG) {
+            int testDeg = getIntent().getIntExtra("overlay_deg_for_test", -1);
+            if (testDeg >= 0 && testDeg % 90 == 0) { deviceRotation = testDeg % 360; forcedOverlayForTest = true; }
+        }
         b2SafetyReset("coldStart");
         requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN, android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -1455,11 +1459,13 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 + " handshake_warning=" + handshakeWarningEnabled + " gray_frames=" + grayFrames + " gray_zone_pct=" + grayZonePct);
         // Remove legacy lens zoom state permanently; v0.5 is always 1x full active array.
         if (prefs.contains("state_lens_idx")) prefs.edit().remove("state_lens_idx").apply();
-        // One-shot automation extras override the persisted snapshot for this launch.
-        int launchIso = getIntent().getIntExtra("iso", 0);
-        long launchShutter = getIntent().getLongExtra("shutter_ns", 0L);
-        if (launchIso > 0) { isoIdx = indexOfIso(launchIso); manualIso = isoPresets[isoIdx]; }
-        if (launchShutter > 0) { shutterIdx = indexOfShutter(sanitizeManualShutter(launchShutter)); manualShutterNs = SHUTTER_PRESETS_NS[shutterIdx]; }
+        // DEBUG-only one-shot automation extras override the persisted snapshot for this launch.
+        if (BuildConfig.DEBUG) {
+            int launchIso = getIntent().getIntExtra("iso", 0);
+            long launchShutter = getIntent().getLongExtra("shutter_ns", 0L);
+            if (launchIso > 0) { isoIdx = indexOfIso(launchIso); manualIso = isoPresets[isoIdx]; }
+            if (launchShutter > 0) { shutterIdx = indexOfShutter(sanitizeManualShutter(launchShutter)); manualShutterNs = SHUTTER_PRESETS_NS[shutterIdx]; }
+        }
         ThymeLogger.i(TAG, "STATE keep=" + keepState + " grid=" + gridType + " meter=" + meteringMode
                 + " iso=" + manualIso + " shutterNs=" + manualShutterNs + " ev=" + ev
                 + " wbAuto=" + wbAuto + " wb=" + WB_PRESETS[wbIdx]
@@ -7711,7 +7717,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         File rawTmp = null, dngTmp = null, headerTmp = null, compressedTmp = null, publishedDng = null;
         boolean saved = false;
         boolean linearAccumOk = false;
-        final boolean keepRawOnce = ThymeSettings.RAW_COMPUTE_OFF.equals(rawComputeMode) && ThymeSof3.consumeKeepRawOnce();
+        final boolean keepRawOnce = BuildConfig.DEBUG && ThymeSettings.RAW_COMPUTE_OFF.equals(rawComputeMode) && ThymeSof3.consumeKeepRawOnce();
         int compression = 1, opcodeBytes = 0; long headerMs = 0, encodeMs = 0, writeMs = 0, totalSaveMs = 0, pass1Ms = 0, pass2Ms = 0, payloadBytes = 0;
         int headerBytes = 0;
         int encodeThreads = 0, maxCodeLen = 0; double baselineEv = 0.0; String fallback = "none";
@@ -7900,7 +7906,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     encodeThreads = threads;
                     File compressedWork = new File(cache, "sof3_work_" + s.armRealtimeNs + ".dng");
                     compressedTmp = compressedWork;
-                    if (ThymeSof3.consumeFailOnce()) throw new java.io.IOException("debug.thyme.sof3_fail_once");
+                    if (BuildConfig.DEBUG && ThymeSof3.consumeFailOnce()) throw new java.io.IOException("debug.thyme.sof3_fail_once");
                     nativeCallT0 = android.os.SystemClock.elapsedRealtime();
                     nativeCalled = true;
                     long[] stats = ThymeSof3.nativeCompress(rawTmp.getAbsolutePath(), headerTmp.getAbsolutePath(), compressedWork.getAbsolutePath(), threads);

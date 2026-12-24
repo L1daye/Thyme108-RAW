@@ -19,14 +19,36 @@ android {
         applicationId = "app.thyme108.compose"
         minSdk = 29
         targetSdk = 33
-    versionCode = 17
-    versionName = "0.5.9-compose"
+        versionCode = 18
+        versionName = "1.0.0-beta"
+    }
+
+    // Release validation uses a local, throwaway signing key injected from outside the repository.
+    // No key path or credential is checked in; a plain release build stays unsigned if none is supplied.
+    val releaseTestStoreFile = providers.gradleProperty("thyme.releaseTest.storeFile").orNull
+        ?: System.getenv("THYME_RELEASE_TEST_STORE_FILE")
+    signingConfigs {
+        if (!releaseTestStoreFile.isNullOrBlank()) {
+            create("releaseTest") {
+                storeFile = file(releaseTestStoreFile)
+                storePassword = providers.gradleProperty("thyme.releaseTest.storePassword").orNull
+                    ?: System.getenv("THYME_RELEASE_TEST_STORE_PASSWORD")
+                keyAlias = providers.gradleProperty("thyme.releaseTest.keyAlias").orNull
+                    ?: System.getenv("THYME_RELEASE_TEST_KEY_ALIAS")
+                keyPassword = providers.gradleProperty("thyme.releaseTest.keyPassword").orNull
+                    ?: System.getenv("THYME_RELEASE_TEST_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (!releaseTestStoreFile.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("releaseTest")
+            }
         }
     }
 
@@ -37,6 +59,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     sourceSets {

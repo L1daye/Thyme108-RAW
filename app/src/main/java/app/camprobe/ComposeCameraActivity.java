@@ -57,6 +57,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
+import app.thyme108.compose.BuildConfig;
 import app.thyme108.compose.CameraShellHostKt;
 import app.thyme108.compose.bridge.NativeCameraBridge;
 
@@ -348,8 +349,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private volatile boolean levelRegistered = false;
     private volatile boolean levelReady = false;
     private volatile float levelGx = 0f, levelGy = 0f, levelGz = 0f;
-    // Instrumentation-only deterministic gravity override (never enabled unless the explicit
-    // external debug command file asks for it; default false keeps the real sensor path).
+    // DEBUG-only deterministic gravity override, written exclusively by the guarded command
+    // channel below. Release builds compile out both the writes and the reads.
     private volatile boolean levelFakeActive = false;
     private volatile float levelFakeGx = 0f, levelFakeGy = 1f, levelFakeGz = 0f;
     private volatile long captureSavedSeq = 0L;
@@ -452,10 +453,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         try { if (levelSensorManager != null && levelRegistered) levelSensorManager.unregisterListener(levelListener); } catch (Throwable ignored) {}
         levelRegistered = false; levelReady = false;
     }
-    public float levelGxLive() { return levelFakeActive ? levelFakeGx : levelGx; }
-    public float levelGyLive() { return levelFakeActive ? levelFakeGy : levelGy; }
-    public float levelGzLive() { return levelFakeActive ? levelFakeGz : levelGz; }
-    public boolean levelReadyLive() { return levelFakeActive || levelReady; }
+    public float levelGxLive() { return BuildConfig.DEBUG && levelFakeActive ? levelFakeGx : levelGx; }
+    public float levelGyLive() { return BuildConfig.DEBUG && levelFakeActive ? levelFakeGy : levelGy; }
+    public float levelGzLive() { return BuildConfig.DEBUG && levelFakeActive ? levelFakeGz : levelGz; }
+    public boolean levelReadyLive() { return BuildConfig.DEBUG && levelFakeActive || levelReady; }
     /** v0.5.3 diagnostics: sensor callback count, windowed delivery rate (Hz) and registration state. */
     public long levelSampleCount() { return levelSampleCount; }
     public float levelRateHz() { return levelRateHz; }
@@ -620,7 +621,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             gyroSensor = gyroManager == null ? null : gyroManager.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE);
             gyroAvailable = gyroSensor != null;
         } catch (Throwable t) { gyroManager = null; gyroSensor = null; gyroAvailable = false; Log.w(TAG, "GYRO_WARN probe " + t); }
-        maybeStartMcpBridge();
+        if (BuildConfig.DEBUG) maybeStartMcpBridge();
     }
 
     /**
@@ -1419,8 +1420,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         }
     }
 
-    /** Instrumentation only: toggles the bottom Thyme shimmer for the on/off idle A/B run. */
+    /** DEBUG instrumentation only: toggles the bottom Thyme shimmer for the on/off idle A/B run. */
     public void setSplashShimmerEnabledForTest(boolean on) {
+        if (!BuildConfig.DEBUG) return;
         runOnUiThread(() -> {
             splashShimmerEnabled = on;
             if (splashPlate != null) splashPlate.setShimmerEnabled(on);
@@ -1533,18 +1535,20 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     private int bridgeProofCount = 0;
     private boolean bridgeProofScheduled = false;
     private boolean bridgeProofEnabled() {
+        if (!BuildConfig.DEBUG) return false;
         try { java.io.File d = getExternalFilesDir(null); return d != null && new java.io.File(d, BRIDGE_PROOF_FLAG_FILE).isFile(); }
         catch (Throwable ignored) { return false; }
     }
     private void scheduleBridgeProofIfEnabled() {
-        if (bridgeProofScheduled || !bridgeProofEnabled()) return;
+        if (!BuildConfig.DEBUG || bridgeProofScheduled || !bridgeProofEnabled()) return;
         bridgeProofScheduled = true;
         bridgeProofCount = 0;
         getWindow().getDecorView().postDelayed(new Runnable() { public void run() { writeBridgeProof(); } }, 800L);
     }
     private void writeBridgeProof() {
-        // Default OFF: no periodic two-file JSON writes and no BRIDGE_POLL_OK logcat line unless
-        // the explicit external debug flag file exists (test instrumentation only).
+        // DEBUG-only file channel. In release this whole branch is a compile-time no-op, so even
+        // pre-seeding the flag cannot schedule polls, write JSON, or execute a command.
+        if (!BuildConfig.DEBUG) return;
         if (!bridgeProofEnabled()) { bridgeProofScheduled = false; return; }
         try {
             String json = pollSnapshotJson();
@@ -1560,9 +1564,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else bridgeProofScheduled = false;
     }
 
-    // Phase 2 debug-build verification channel: a command file in the app's own external files dir.
+    // DEBUG-only Phase 2 verification channel: a command file in the app's own external files dir.
     private String lastDebugCommand = "";
     private void pollDebugCommand() {
+        if (!BuildConfig.DEBUG) return;
         try {
             java.io.File ext = getExternalFilesDir(null); if (ext == null) return;
             java.io.File cf = new java.io.File(ext, "phase2_command.txt"); if (!cf.isFile()) return;
@@ -1655,6 +1660,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         try { Class<?> sp = Class.forName("android.os.SystemProperties"); Method get = sp.getMethod("get", String.class, String.class); Object v = get.invoke(null, key, def); return v == null ? def : String.valueOf(v); } catch (Throwable t) { return def; }
     }
     private void maybeStartMcpBridge() {
+        if (!BuildConfig.DEBUG) return;
         try {
             String enabled = mcpSystemProperty("debug.thyme.mcp_bridge", "0").trim();
             if (!"1".equals(enabled)) return;

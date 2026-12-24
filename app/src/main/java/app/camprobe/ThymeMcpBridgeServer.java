@@ -1,5 +1,7 @@
 package app.camprobe;
 
+import app.thyme108.compose.BuildConfig;
+
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -106,6 +108,8 @@ final class ThymeMcpBridgeServer {
     }
 
     void start() throws IOException {
+        // Defence in depth: even a future accidental caller cannot open the debug bridge in release.
+        if (!BuildConfig.DEBUG) throw new IOException("MCP bridge is disabled in release builds");
         synchronized (lifecycleLock) {
             if (running) return;
             String generated = generateToken();

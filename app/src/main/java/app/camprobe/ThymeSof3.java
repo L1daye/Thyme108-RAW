@@ -1,5 +1,7 @@
 package app.camprobe;
 
+import app.thyme108.compose.BuildConfig;
+
 /** JNI bridge to experimental multithreaded adaptive predictor-1 SOF3 tiled encoder. */
 final class ThymeSof3 {
     static { System.loadLibrary("thyme_sof3"); }
@@ -29,6 +31,7 @@ final class ThymeSof3 {
 
     /** Consume one debug.thyme.sof3_fail_once=1 activation; default and cleared values are false. */
     static synchronized boolean consumeFailOnce() {
+        if (!BuildConfig.DEBUG) return false;
         String v = prop("debug.thyme.sof3_fail_once");
         if ("1".equals(v)) {
             if (failHigh) return false;
@@ -41,6 +44,7 @@ final class ThymeSof3 {
 
     /** Consume one debug.thyme.keep_raw_once=1 activation; default and cleared values are false. */
     static synchronized boolean consumeKeepRawOnce() {
+        if (!BuildConfig.DEBUG) return false;
         String v = prop("debug.thyme.keep_raw_once");
         if ("1".equals(v)) {
             if (keepHigh) return false;
