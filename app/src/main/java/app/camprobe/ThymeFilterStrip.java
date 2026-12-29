@@ -117,16 +117,32 @@ final class ThymeFilterStrip {
         applyMatrixPixel(base, out, m);
     }
 
-    /** Batch B helper: returns a new small ARGB bitmap with the requested look/intensity; base is not recycled. */
-    static Bitmap renderPreview(Bitmap base, String look, int intensity, ThymeCube cube) {
+    /** Copies one immutable small-base pixel snapshot; caller may render off-lock from this array. */
+    static int[] snapshotPixels(Bitmap base) {
         if (base == null || base.isRecycled()) return null;
         int w = base.getWidth(), h = base.getHeight();
         if (w <= 0 || h <= 0 || w * h > 512 * 512) throw new IllegalArgumentException("preview base must be a small thumbnail");
-        int[] in = new int[w * h], out = new int[w * h];
+        int[] in = new int[w * h];
         base.getPixels(in, 0, w, 0, 0, w, h);
+        return in;
+    }
+
+    /** Renders a previously snapshotted ungraded base into a new small bitmap. Thread-safe. */
+    static Bitmap renderPreviewPixels(int[] in, int w, int h, String look, int intensity, ThymeCube cube) {
+        if (in == null || w <= 0 || h <= 0 || in.length < w * h || w * h > 512 * 512)
+            throw new IllegalArgumentException("preview pixels invalid");
+        int[] out = new int[w * h];
         applyLook(in, out, look, intensity, cube);
         Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         bm.setPixels(out, 0, w, 0, 0, w, h);
         return bm;
+    }
+
+    /** Batch B helper: returns a new small ARGB bitmap with the requested look/intensity; base is not recycled. */
+    static Bitmap renderPreview(Bitmap base, String look, int intensity, ThymeCube cube) {
+        int w = base == null ? 0 : base.getWidth(), h = base == null ? 0 : base.getHeight();
+        int[] in = snapshotPixels(base);
+        if (in == null) return null;
+        return renderPreviewPixels(in, w, h, look, intensity, cube);
     }
 }

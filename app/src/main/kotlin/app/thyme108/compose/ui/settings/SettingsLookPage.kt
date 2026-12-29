@@ -1,0 +1,682 @@
+package app.thyme108.compose.ui.settings
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.camprobe.ComposeCameraActivity
+import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
+import app.thyme108.compose.ui.theme.tabularNums
+import java.util.Locale
+import kotlin.math.roundToInt
+import org.json.JSONObject
+
+/** Built-in order shown in the dedicated Look page and mirrored by the viewfinder strip. */
+internal val LOOK_PRESET_ORDER: List<Pair<String, String>> = listOf(
+    "off" to "原图",
+    "vivid" to "生动",
+    "bw_hc" to "高反差黑白",
+    "bw_gold" to "黑金",
+    "film_warm" to "胶片暖调",
+    "film_cool" to "冷青负片",
+    "fade_matte" to "哑光低反差",
+    "jp_fresh" to "日系",
+    "cinematic" to "青橙",
+)
+
+internal fun lookDisplayName(state: CameraState): String {
+    val id = state.previewLook.ifEmpty { "off" }
+    if (id == "off") return "原图"
+    if (id == "custom") return state.lookCubeName.ifEmpty { "自定义 LUT" }
+    return LOOK_PRESET_ORDER.firstOrNull { it.first == id }?.second
+        ?: state.lookLabel.ifEmpty { id }
+}
+
+private data class LutListItem(
+    val id: String,
+    val displayName: String,
+    val size: Int,
+    val bytes: Long,
+    val favorite: Boolean,
+    val order: Int,
+    val selected: Boolean,
+    val migratedFrom: String,
+)
+
+private fun parseLutList(json: String): List<LutListItem> {
+    val root = JSONObject(json)
+    if (!root.optBoolean("ok", false)) throw IllegalStateException(root.optString("message", "读取 LUT 库失败"))
+    val arr = root.optJSONArray("luts") ?: return emptyList()
+    val out = ArrayList<LutListItem>(arr.length())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        out.add(
+            LutListItem(
+                id = o.optString("id"),
+                displayName = o.optString("displayName"),
+                size = o.optInt("size"),
+                bytes = o.optLong("bytes"),
+                favorite = o.optBoolean("favorite", false),
+                order = o.optInt("order", i),
+                selected = o.optBoolean("selected", false),
+                migratedFrom = o.optString("migratedFrom", ""),
+            )
+        )
+    }
+    return out.sortedBy { it.order }
+}
+
+private fun lutBytesLabel(bytes: Long): String {
+    val raw = String.format(Locale.US, "%,d B", bytes)
+    return if (bytes >= 1024L) raw + String.format(Locale.US, " · %.1f KB", bytes / 1024.0) else raw
+}
+
+private fun validateLutName(raw: String): String? {
+    val s = raw.trim()
+    if (s.isEmpty()) return "名称不能为空"
+    if (s.length > 96) return "名称最多 96 个字符"
+    for (ch in s) if (Character.isISOControl(ch)) return "名称不能包含控制字符或换行"
+    return null
+}
+
+@Composable
+private fun BuiltinPresetTile(
+    id: String,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    val bg by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        ThymeMotionTokens.slowEffectsSpring<Color>(),
+        label = "lookPresetTileBg",
+    )
+    val fg by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        ThymeMotionTokens.slowEffectsSpring<Color>(),
+        label = "lookPresetTileFg",
+    )
+    Column(
+        modifier
+            .height(64.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .border(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .28f),
+                shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            label,
+            color = fg,
+            fontFamily = FontFamily.Serif,
+            fontSize = 12.5.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+        )
+        if (selected) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "当前",
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontFamily = FontFamily.Serif,
+                fontSize = 9.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = .16f))
+                    .padding(horizontal = 7.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LutActionButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(13.dp)
+    val bg = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .40f)
+        danger -> MaterialTheme.colorScheme.errorContainer.copy(alpha = .72f)
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val fg = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .42f)
+        danger -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Box(
+        modifier
+            .height(34.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = fg,
+            fontFamily = FontFamily.Serif,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun LutLibraryRow(
+    item: LutListItem,
+    index: Int,
+    count: Int,
+    actuallySelected: Boolean,
+    onSelect: () -> Unit,
+    onFavorite: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val border = if (actuallySelected) MaterialTheme.colorScheme.primary.copy(alpha = .78f)
+    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .24f)
+    val bg = if (actuallySelected) MaterialTheme.colorScheme.primary.copy(alpha = .085f)
+    else MaterialTheme.colorScheme.surfaceContainer
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg, shape)
+            .border(1.dp, border, shape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onSelect)
+                    .padding(vertical = 2.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        item.displayName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (actuallySelected) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "当前",
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "${item.size}³ · ${lutBytesLabel(item.bytes)}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
+                    style = TextStyle().tabularNums(),
+                )
+                if (item.migratedFrom.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "已从旧版 ${item.migratedFrom} 迁移，原文件保留",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .80f),
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 9.5.sp,
+                        lineHeight = 13.sp,
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onFavorite)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = if (item.favorite) "取消收藏 ${item.displayName}" else "收藏 ${item.displayName}"
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (item.favorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                    contentDescription = null,
+                    tint = if (item.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(23.dp),
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            LutActionButton("上移", Modifier.weight(1f), enabled = index > 0, onClick = onMoveUp)
+            LutActionButton("下移", Modifier.weight(1f), enabled = index < count - 1, onClick = onMoveDown)
+            LutActionButton("重命名", Modifier.weight(1f), onClick = onRename)
+            LutActionButton("删除", Modifier.weight(1f), danger = true, onClick = onDelete)
+        }
+    }
+}
+
+/**
+ * Batch B third settings page: eight built-in film presets + original, full multi-.cube LUT
+ * library management, and the two output/metadata switches. All copy uses real Serif; every
+ * changing number uses tabularNums(); containers reuse ProCard/SettingsCommon.
+ */
+@Composable
+fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
+    var luts by remember { mutableStateOf<List<LutListItem>>(emptyList()) }
+    var listError by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
+    var noticeError by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<LutListItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<LutListItem?>(null) }
+
+    fun reloadLuts() {
+        try {
+            luts = parseLutList(activity.listLuts())
+            listError = ""
+        } catch (t: Throwable) {
+            luts = emptyList()
+            listError = t.message ?: "读取 LUT 库失败"
+        }
+    }
+
+    fun showOpResult(raw: String) {
+        val o = runCatching { JSONObject(raw) }.getOrNull()
+        val ok = o?.optBoolean("ok", false) == true
+        notice = o?.optString("message", if (ok) "操作成功" else "操作失败") ?: "操作失败"
+        noticeError = !ok
+        reloadLuts()
+    }
+
+    LaunchedEffect(state.lutCount, state.activeLutId, state.previewLook, state.lookCubeName) {
+        reloadLuts()
+    }
+    LaunchedEffect(state.safCubeSeq) {
+        if (state.safCubeSeq > 0) {
+            reloadLuts()
+            notice = state.safCubeResult.ifEmpty { "SAF 导入结束" }
+            noticeError = state.safCubeState != "ok"
+        }
+    }
+
+    val previewLook = state.previewLook.ifEmpty { "off" }
+    val intensity = state.lookIntensity.coerceIn(0, 100)
+    var sliderLocal by remember { mutableFloatStateOf(intensity.toFloat()) }
+    var lastSentIntensity by remember { mutableIntStateOf(intensity) }
+    var draggingIntensity by remember { mutableStateOf(false) }
+    // Optimistic local switch state: rapid consecutive taps must each flip the control even
+    // before the 500 ms snapshot poll catches up with the native preference.
+    var bakeLocal by remember { mutableStateOf(state.lookBakeJpeg) }
+    var dngMetaLocal by remember { mutableStateOf(state.dngLookMetadataEnabled) }
+    LaunchedEffect(state.lookBakeJpeg) { bakeLocal = state.lookBakeJpeg }
+    LaunchedEffect(state.dngLookMetadataEnabled) { dngMetaLocal = state.dngLookMetadataEnabled }
+    LaunchedEffect(state.lookIntensity) {
+        if (!draggingIntensity && state.lookIntensity != lastSentIntensity) {
+            sliderLocal = state.lookIntensity.toFloat()
+            lastSentIntensity = state.lookIntensity
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 19.dp, vertical = 8.dp)) {
+            SettingsKicker("LOOK PRESETS · ${displayVersionName(state.versionName)}")
+            Text("滤镜预设", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.6).sp)
+            Text(
+                "取景预览、8 款内置胶片风格与 3D LUT 库集中管理。JPEG 可按需直出烘焙；DNG RAW16 像素与内嵌预览始终保持原色无损。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Serif,
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        // 1 — Built-in film presets + default strength -----------------------------------------
+        ProCard("内置胶片预设", lookDisplayName(state)) {
+            ProHint("原图 + 8 款内置风格，由同一组颜色矩阵驱动 GPU 取景预览与 JPEG 烘焙。强度 0% 严格等同原图，100% 为标定风格；滑杆实时联动取景预览。")
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LOOK_PRESET_ORDER.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { (id, label) ->
+                            BuiltinPresetTile(
+                                id = id,
+                                label = label,
+                                selected = previewLook == id,
+                                onClick = {
+                                    activity.setting("previewLook", id)
+                                    notice = ""
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "默认强度 · 0–100%",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "${sliderLocal.roundToInt().coerceIn(0, 100)}%",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle().tabularNums(),
+                )
+            }
+            Slider(
+                value = sliderLocal.coerceIn(0f, 100f),
+                onValueChange = { raw ->
+                    draggingIntensity = true
+                    val v = raw.coerceIn(0f, 100f)
+                    sliderLocal = v
+                    val iv = v.roundToInt().coerceIn(0, 100)
+                    if (iv != lastSentIntensity) {
+                        lastSentIntensity = iv
+                        activity.setting("lookIntensity", iv.toString())
+                    }
+                },
+                onValueChangeFinished = {
+                    draggingIntensity = false
+                    val iv = sliderLocal.roundToInt().coerceIn(0, 100)
+                    if (iv != lastSentIntensity) {
+                        lastSentIntensity = iv
+                        activity.setting("lookIntensity", iv.toString())
+                    }
+                },
+                valueRange = 0f..100f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProButton("恢复原图", primary = previewLook != "off", modifier = Modifier.weight(1f)) {
+                    activity.setting("previewLook", "off")
+                    notice = ""
+                }
+                Text(
+                    "当前：${lookDisplayName(state)} · ${intensity}%",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 10.8.sp,
+                    lineHeight = 15.sp,
+                    style = TextStyle().tabularNums(),
+                    modifier = Modifier.weight(1.6f),
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // 2 — Persistent 3D LUT library --------------------------------------------------------
+        ProCard("3D LUT 预设库", "${luts.size} 个 · files/luts/") {
+            ProHint("严格解析 Adobe .cube：2–33³、文件 ≤ 4 MB、有限十进制输出 [0,1]。支持一次多选与重复导入；库文件保存在应用私有 files/luts/，.cube 实体不写入预设 JSON。")
+            ProButton("导入 .cube…", primary = true, modifier = Modifier.fillMaxWidth()) {
+                notice = "已打开系统文件选择器：可单选、多选或重复导入 .cube…"
+                noticeError = false
+                activity.importLookCubeSaf()
+            }
+            if (notice.isNotEmpty()) {
+                val shape = RoundedCornerShape(14.dp)
+                val bg = if (noticeError) MaterialTheme.colorScheme.errorContainer.copy(alpha = .58f)
+                else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .62f)
+                val fg = if (noticeError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                Text(
+                    notice,
+                    color = fg,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 10.8.sp,
+                    lineHeight = 15.5.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(bg, shape)
+                        .border(1.dp, fg.copy(alpha = .16f), shape)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
+            if (listError.isNotEmpty()) {
+                Text(
+                    "LUT 库读取失败：$listError",
+                    color = MaterialTheme.colorScheme.error,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+            } else if (luts.isEmpty()) {
+                val shape = RoundedCornerShape(18.dp)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .24f), shape)
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("还没有导入 3D LUT", fontFamily = FontFamily.Serif, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "点击上方「导入 .cube…」选择文件。最大 33³（33×33×33）、文件 ≤ 4 MB；支持重复导入与多文件，严格校验失败会在此显示拒绝原因。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 10.8.sp,
+                        lineHeight = 16.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    luts.forEachIndexed { index, item ->
+                        val actualSelected = previewLook == "custom" && item.id == state.activeLutId
+                        LutLibraryRow(
+                            item = item,
+                            index = index,
+                            count = luts.size,
+                            actuallySelected = actualSelected,
+                            onSelect = { showOpResult(activity.selectLut(item.id)) },
+                            onFavorite = { showOpResult(activity.toggleFavoriteLut(item.id)) },
+                            onMoveUp = { showOpResult(activity.moveLutOrder(item.id, index - 1)) },
+                            onMoveDown = { showOpResult(activity.moveLutOrder(item.id, index + 1)) },
+                            onRename = { renameTarget = item },
+                            onDelete = { deleteTarget = item },
+                        )
+                    }
+                }
+            }
+            ProHint("列表沿用 manifest 顺序；星标只切换收藏状态，不改变排序。选中项以主色描边与「当前」徽标标记；删除当前项会清除 active_lut_id 并自动回退原图。")
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // 3 — Output and metadata -------------------------------------------------------------
+        ProCard("输出与元数据", "JPEG 烘焙 ${if (bakeLocal) "开" else "关"} · DNG ${if (dngMetaLocal) "开" else "关"}") {
+            ProToggleRow(
+                "直出 JPEG 应用滤镜",
+                "默认关。开启后仅对 jpeg_only 与 dng_jpeg 的 JPEG 文件应用当前滤镜/强度；108MP 实测约 3–4 秒，Java 堆增量 5–9 MB。DNG RAW16 像素与内嵌预览始终保持原色无损。",
+                bakeLocal,
+            ) {
+                bakeLocal = it
+                activity.setting("lookBakeJpeg", if (it) "1" else "0")
+            }
+            ProToggleRow(
+                "DNG 无损 Look 元数据",
+                "保留既有语义：仅内置预设且开启时在根 IFD0 写入 ProfileName / ProfileLookTableDims / Data / Encoding 风格意图，不修改 RAW Bayer 像素。自定义 .cube 不写表；DNG 内嵌预览始终原色。",
+                dngMetaLocal,
+            ) {
+                dngMetaLocal = it
+                activity.setting("dngLookMetadataEnabled", if (it) "1" else "0")
+            }
+            ProReadout(
+                "直出 JPEG 烘焙：${if (bakeLocal) "开" else "关"} · 仅作用于 jpeg_only / dng_jpeg 的 JPEG 文件 · 108MP 约 3–4 s · 堆增量 5–9 MB · DNG RAW16 与内嵌预览原色无损",
+                serifNum = true,
+            )
+        }
+        SettingsFooter(state.versionName)
+    }
+
+    val renaming = renameTarget
+    if (renaming != null) {
+        var text by remember(renaming.id) { mutableStateOf(renaming.displayName) }
+        var error by remember(renaming.id) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("重命名 LUT", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { value ->
+                            text = value
+                            error = if (value.length > 96) "名称最多 96 个字符" else null
+                        },
+                        label = { Text("显示名称", fontFamily = FontFamily.Serif) },
+                        isError = error != null,
+                        supportingText = {
+                            Text(
+                                error ?: "最多 96 个字符；禁止换行、制表符等控制字符。重名会自动追加 (2)。",
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val err = validateLutName(text)
+                    if (err != null) {
+                        error = err
+                    } else {
+                        showOpResult(activity.renameLut(renaming.id, text.trim()))
+                        renameTarget = null
+                    }
+                }) { Text("保存", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消", fontFamily = FontFamily.Serif) }
+            },
+        )
+    }
+
+    val deleting = deleteTarget
+    if (deleting != null) {
+        val isCurrent = previewLook == "custom" && deleting.id == state.activeLutId
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("删除 LUT？", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "将删除「${deleting.displayName}」及其应用私有数据文件，此操作不可撤销。" +
+                        if (isCurrent) "\n\n这是当前选中的 LUT：删除后会自动回退到原图，并清除 active_lut_id。" else "",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showOpResult(activity.deleteLut(deleting.id))
+                    deleteTarget = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("取消", fontFamily = FontFamily.Serif) }
+            },
+        )
+    }
+}

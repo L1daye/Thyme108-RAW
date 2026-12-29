@@ -50,15 +50,6 @@ import org.json.JSONArray
 
 private fun cropAspectLabel(s: String): String = s.ifEmpty { "4:3" }
 
-private fun lookStateLabel(v: String): String = when (v) {
-    "bw_hc" -> "高反差黑白"
-    "film_warm" -> "FILM WARM · 胶片暖调"
-    "film_cool" -> "冷青负片"
-    "fade_matte" -> "哑光低反差"
-    "custom" -> "自定义 .cube"
-    else -> "OFF · 原图"
-}
-
 private fun rawClassOf(mode: String): String = when {
     mode.startsWith("bin") -> "bin"
     mode.startsWith("stack") -> "stack"
@@ -94,19 +85,19 @@ private fun focusBracketPlanText(state: CameraState): String {
 }
 
 @Composable
-fun ProSettingsPage(activity: ComposeCameraActivity, state: CameraState, onChoice: (String) -> Unit) {
+fun ProSettingsPage(activity: ComposeCameraActivity, state: CameraState, onChoice: (String) -> Unit, onOpenLook: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 2.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 19.dp, vertical = 8.dp)) {
             SettingsKicker("PRO CONTROLS · ${displayVersionName(state.versionName)}")
             Text("专业控制", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)
             Text(
-                "曝光监看、预览 Look、快门/ETTR 闭环、多帧灰卡、包围对焦、计算 RAW（Pixel Binning / 静态堆栈）与系统预设备份。临时 AE-L/AWB-L、武装/运行态与隐私 EXIF 不进预设。",
+                "曝光监看、快门/ETTR 闭环、多帧灰卡、包围对焦、计算 RAW（Pixel Binning / 静态堆栈）与系统预设备份。滤镜预设与 3D LUT 库已移至独立第 3 页。临时 AE-L/AWB-L、武装/运行态与隐私 EXIF 不进预设。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 4.dp),
             )
         }
         MonitorCard(activity, state)
         Spacer(Modifier.height(12.dp))
-        LookCard(activity, state)
+        LookCard(state, onOpenLook)
         Spacer(Modifier.height(12.dp))
         WbCard(activity, state)
         Spacer(Modifier.height(12.dp))
@@ -124,7 +115,7 @@ fun ProSettingsPage(activity: ComposeCameraActivity, state: CameraState, onChoic
 }
 
 @Composable
-private fun ProCard(title: String, stateText: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun ProCard(title: String, stateText: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 19.dp).clip(RoundedCornerShape(26.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f))
@@ -142,12 +133,12 @@ private fun ProCard(title: String, stateText: String, content: @Composable Colum
 }
 
 @Composable
-private fun ProHint(text: String) {
+internal fun ProHint(text: String) {
     Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.8.sp, lineHeight = 16.sp)
 }
 
 @Composable
-private fun ProToggleRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun ProToggleRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -159,7 +150,7 @@ private fun ProToggleRow(title: String, desc: String, checked: Boolean, onChange
 }
 
 @Composable
-private fun ProButton(text: String, primary: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun ProButton(text: String, primary: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val bg by animateColorAsState(if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proButtonBg")
     val fg by animateColorAsState(if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer, animationSpec = ThymeMotionTokens.slowEffectsSpring<Color>(), label = "proButtonFg")
     val interaction = remember { MutableInteractionSource() }
@@ -196,35 +187,17 @@ private fun MonitorCard(activity: ComposeCameraActivity, state: CameraState) {
     }
 }
 
-// 2 — 预览 Look · 复古色彩 --------------------------------------------------------------------
+// 2 — Look summary; full preset/LUT management lives on the dedicated third page. -----------
 @Composable
-private fun LookCard(activity: ComposeCameraActivity, state: CameraState) {
-    val look = state.previewLook.ifEmpty { "off" }
-    val options = listOf("off" to "OFF · 原图", "bw_hc" to "高反差黑白", "film_warm" to "胶片暖调", "film_cool" to "冷青负片", "fade_matte" to "哑光低反差", "custom" to "自定义 .cube")
-    ProCard("预览 Look · 复古色彩", lookStateLabel(look)) {
-        ProHint("仅作用于 TextureView 取景预览：API 31+ 颜色矩阵 RenderEffect，API 33+ 自定义 .cube 使用 AGSL RuntimeShader。直方图、波形、假色、ETTR、灰卡、DNG RAW 与配对 JPEG 均保持原色。")
-        options.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                row.forEach { (v, label) ->
-                    val on = look == v
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
-                            .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .clickable { activity.setting("previewLook", v) }.padding(vertical = 11.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface) }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("3D LUT 文件", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text(if (state.lookCubeName.isNotEmpty()) "${state.lookCubeName} · ${state.lookCubeSize} B · 不写入预设 JSON" else "未导入 · max 33³ · ≤ 4 MB · 不写入预设 JSON", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.5.sp)
-            }
-            ProButton("导入 .cube…", primary = true) { activity.importLookCubeSaf() }
-        }
-        ProToggleRow("DNG 无损 Look 元数据", "默认关 · 仅开启且 Look 非 off 时，在根 IFD0 写入 ProfileName / ProfileLookTableDims / Data / Encoding；不修改 RAW Bayer 像素。自定义 .cube 暂仅预览。", state.dngLookMetadataEnabled) { activity.setting("dngLookMetadataEnabled", if (it) "1" else "0") }
-        ProReadout(lookStateLabel(look) + " · 仅预览 · DNG / JPEG 像素始终原色")
+private fun LookCard(state: CameraState, onOpenLook: () -> Unit) {
+    val name = lookDisplayName(state)
+    val intensity = state.lookIntensity.coerceIn(0, 100)
+    val bake = if (state.lookBakeJpeg) "开" else "关"
+    val lutCount = state.lutCount
+    ProCard("滤镜预设", name) {
+        ProHint("内置胶片预设、3D LUT 库、强度与直出 JPEG 烘焙已集中到独立的「滤镜预设」页；此卡仅显示当前生效状态。")
+        ProReadout("当前：$name · 强度 $intensity% · JPEG 烘焙 $bake · LUT $lutCount 个", serifNum = true)
+        ProButton("前往滤镜预设…", primary = true, modifier = Modifier.fillMaxWidth()) { onOpenLook() }
     }
 }
 

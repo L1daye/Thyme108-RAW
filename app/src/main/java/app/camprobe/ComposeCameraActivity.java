@@ -1592,6 +1592,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                 if ("lut".equals(p[1])) V110DebugHarness.runLutSuite(this);
                 else if ("native".equals(p[1])) V110DebugHarness.runNativeSuite(this);
                 else if ("stripdump".equals(p[1])) V110DebugHarness.runStripDump(this);
+                else if ("cache".equals(p[1])) V110DebugHarness.runCacheSuite(this);
                 res = "v110test " + p[1];
             }
             else if ("levelFake".equals(p[0]) && p.length >= 2) {
@@ -1605,6 +1606,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     }
 
     @Override protected void onPause() {
+        // Batch B: leaving the page always tears the strip consumer down immediately.
+        try { super.setFilterStripActive(false, "host_onPause"); } catch (Throwable ignored) {}
         gyroActivityResumed = false;
         stopGyro("onPause");
         stopLoupeRequest("onPause");
@@ -1631,7 +1634,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     /** Real SAF document plumbing for the preset/cube actions (Activity result path). */
     @Override protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        // Multi-document SAF results may carry only ClipData (getData() is null), so gate on
+        // the result intent and let the request-specific branch pick the URI(s) it understands.
+        if (resultCode != RESULT_OK || data == null) return;
+        if (data.getData() == null && data.getClipData() == null) return;
         try {
             android.net.Uri uri = data.getData();
             if (requestCode == REQ_SAF_PRESET_EXPORT) {
@@ -1646,10 +1652,68 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                 safPresetSeq++; safPresetResult = res; safPresetState = "ok";
                 Log.i(TAG, "SAF_PRESET_IMPORT " + res);
             } else if (requestCode == REQ_SAF_CUBE_IMPORT) {
-                String nm = uri.getLastPathSegment(); if (nm == null || nm.isEmpty()) nm = "custom.cube"; else { int k = nm.lastIndexOf('/'); if (k >= 0) nm = nm.substring(k + 1); }
-                String res = importLutFromUri(uri, nm);
-                safCubeSeq++; safCubeResult = res; safCubeState = "ok";
-                Log.i(TAG, "SAF_CUBE_IMPORT " + res);
+                // Batch B multi-file SAF: one picker may return ClipData with several documents.
+                java.util.List<android.net.Uri> picked = new java.util.ArrayList<>();
+                android.content.ClipData clip = data.getClipData();
+                if (clip != null) {
+                    for (int ci = 0; ci < clip.getItemCount(); ci++) {
+                        android.net.Uri cu = clip.getItemAt(ci) == null ? null : clip.getItemAt(ci).getUri();
+                        if (cu != null) picked.add(cu);
+                    }
+                }
+                if (picked.isEmpty() && data.getData() != null) picked.add(data.getData());
+                int okCount = 0, failCount = 0;
+                StringBuilder failures = new StringBuilder(), imported = new StringBuilder();
+                for (android.net.Uri pick : picked) {
+                    String nm = null;
+                    android.database.Cursor nc = null;
+                    try {
+                        nc = getContentResolver().query(pick, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null);
+                        if (nc != null && nc.moveToFirst()) nm = nc.getString(0);
+                    } catch (Throwable ignored) {}
+                    finally { if (nc != null) try { nc.close(); } catch (Throwable ignored) {} }
+                    if (nm == null || nm.trim().isEmpty()) {
+                        nm = pick.getLastPathSegment();
+                        if (nm == null || nm.isEmpty()) nm = "custom.cube";
+                        else {
+                            try { nm = android.net.Uri.decode(nm); } catch (Throwable ignored) {}
+                            int k = Math.max(nm.lastIndexOf('/'), nm.lastIndexOf('\\')); if (k >= 0) nm = nm.substring(k + 1);
+                            int colon = nm.lastIndexOf(':');
+                            if (colon >= 0 && colon + 1 < nm.length()) nm = nm.substring(colon + 1);
+                        }
+                    }
+                    String res = importLutFromUri(pick, nm);
+                    boolean ok = false;
+                    String msg = res;
+                    try {
+                        JSONObject ro = new JSONObject(res);
+                        ok = ro.optBoolean("ok", false);
+                        msg = ro.optString("message", res);
+                    } catch (Throwable ignored) {}
+                    if (ok) {
+                        okCount++;
+                        if (imported.length() > 0) imported.append("、");
+                        imported.append(nm);
+                    } else {
+                        failCount++;
+                        if (failures.length() > 0) failures.append("；");
+                        failures.append(nm).append("：").append(msg == null ? "未知错误" : msg);
+                    }
+                }
+                safCubeSeq++;
+                if (picked.isEmpty()) {
+                    safCubeState = "error"; safCubeResult = "未选择任何 .cube 文件";
+                } else if (failCount == 0) {
+                    safCubeState = "ok";
+                    safCubeResult = "已导入 " + okCount + " 个 LUT：" + imported + " · 当前选中最后导入项";
+                } else if (okCount > 0) {
+                    safCubeState = "partial";
+                    safCubeResult = "已导入 " + okCount + " 个，拒绝 " + failCount + " 个：" + failures;
+                } else {
+                    safCubeState = "error";
+                    safCubeResult = "导入被拒绝：" + failures;
+                }
+                Log.i(TAG, "SAF_CUBE_IMPORT picked=" + picked.size() + " ok=" + okCount + " rejected=" + failCount + " result=" + safCubeResult);
             }
         } catch (Throwable t) { Log.w(TAG, "onActivityResult " + requestCode + " " + t); safPresetResult = "error " + t; safCubeResult = "error " + t; }
     }
@@ -1923,6 +1987,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public String filterStripState() { return filterStripSnapshotJson(); }
     @Override public Bitmap filterStripBaseBitmap() { return super.filterStripBaseBitmap(); }
     @Override public Bitmap renderFilterStripPreview(String look, int intensity) { return super.renderFilterStripPreview(look, intensity); }
+    /** Batch B: cached-cube CPU preview for one library LUT from the same ungraded 144px strip base. */
+    public Bitmap renderLutStripPreview(String lutId, int intensity) { return super.renderLutStripPreview(lutId, intensity); }
     public String listLuts() { return invokeStringOnUi("listLutsInternal"); }
     public String importLutFromUri(String uri, String optionalName) { return invokeStringOnUi("importLutFromUriString", uri == null ? "" : uri, optionalName == null ? "" : optionalName); }
     public String renameLut(String id, String name) { return invokeStringOnUi("renameLutInternal", id == null ? "" : id, name == null ? "" : name); }
@@ -2016,7 +2082,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             try { openGalleryUri(android.net.Uri.parse(uri)); } catch (Throwable t) { Log.w(TAG, "QUICK_REVIEW gallery fail " + t); }
         }});
     }
-    public void importLookCubeSaf() { post(new Runnable() { public void run() { try { android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT); i.addCategory(android.content.Intent.CATEGORY_OPENABLE); i.setType("*/*"); startActivityForResult(i, REQ_SAF_CUBE_IMPORT); } catch (Throwable t) { Log.w(TAG, "importLookCubeSaf " + t); } } }); }
+    public void importLookCubeSaf() { post(new Runnable() { public void run() { try { android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT); i.addCategory(android.content.Intent.CATEGORY_OPENABLE); i.setType("*/*"); i.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true); i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivityForResult(i, REQ_SAF_CUBE_IMPORT); } catch (Throwable t) { Log.w(TAG, "importLookCubeSaf " + t); } } }); }
     public void master() { post(new Runnable() { public void run() { call("onMasterToggle"); } }); }
     public void flash() { post(new Runnable() { public void run() { call("onFlashClick"); } }); }
     public void meter() { post(new Runnable() { public void run() { call("onMeterClick"); } }); }

@@ -17,7 +17,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -61,6 +63,18 @@ final class ThymeLutLibrary {
     private final Context app;
     private final File dir, manifestFile, legacyFile;
     private final List<Entry> entries = new ArrayList<>();
+    // Batch B: parsed cube cache for the live filter strip. The table is immutable once parsed;
+    // a small access-ordered LRU keeps the Java heap bounded even for a full 256-entry library.
+    static final int CUBE_CACHE_CAPACITY = 16;
+    private final LinkedHashMap<String, ThymeCube> cubeCache = new LinkedHashMap<String, ThymeCube>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, ThymeCube> eldest) {
+            boolean evict = size() > CUBE_CACHE_CAPACITY;
+            if (evict) cubeCacheEvictions++;
+            return evict;
+        }
+    };
+    private long cubeCacheHits = 0L, cubeCacheMisses = 0L, cubeCacheInvalidations = 0L;
+    private long cubeCacheEvictions = 0L;
     private boolean loaded = false, legacyMigrated = false;
     private String loadError = "", legacyMigratedId = "";
 
@@ -294,6 +308,52 @@ final class ThymeLutLibrary {
         return cube;
     }
 
+    /**
+     * Batch B hot path: one parsed, immutable cube per id, bounded by CUBE_CACHE_CAPACITY.
+     * Disk is touched only on a miss; repeated 140 ms strip renders never re-read or re-parse.
+     */
+    synchronized ThymeCube readCubeCached(String id) throws Exception {
+        ensureReady();
+        Entry e = find(id);
+        if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
+        ThymeCube cached = cubeCache.get(id);
+        if (cached != null) {
+            cubeCacheHits++;
+            return cached;
+        }
+        cubeCacheMisses++;
+        ThymeCube parsed = readCube(id);
+        cubeCache.put(id, parsed);
+        return parsed;
+    }
+
+    /** Removes one parsed table after any library mutation; live previews finish on their immutable ref. */
+    synchronized void invalidateCubeCache(String id) {
+        if (id != null && cubeCache.remove(id) != null) cubeCacheInvalidations++;
+    }
+
+    synchronized void invalidateAllCubeCache() {
+        if (!cubeCache.isEmpty()) {
+            cubeCacheInvalidations += cubeCache.size();
+            cubeCache.clear();
+        }
+    }
+
+    synchronized JSONObject cubeCacheStats() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("capacity", CUBE_CACHE_CAPACITY);
+            o.put("size", cubeCache.size());
+            o.put("hits", cubeCacheHits);
+            o.put("misses", cubeCacheMisses);
+            o.put("evictions", cubeCacheEvictions);
+            o.put("invalidations", cubeCacheInvalidations);
+            return o;
+        } catch (Throwable t) {
+            return new JSONObject();
+        }
+    }
+
     synchronized Entry importBytes(byte[] bytes, String requestedName) throws Exception {
         ensureReady();
         if (entries.size() >= MAX_ENTRIES) throw new IllegalStateException("LUT 数量已达上限 " + MAX_ENTRIES);
@@ -314,6 +374,7 @@ final class ThymeLutLibrary {
             try { Files.deleteIfExists(dst.toPath()); } catch (Throwable ignored) {}
             throw t;
         }
+        invalidateCubeCache(e.id);
         return e;
     }
 
@@ -324,6 +385,7 @@ final class ThymeLutLibrary {
         String old = e.displayName;
         e.displayName = uniqueName(cleanName(rawName, ""), id);
         try { saveManifest(); } catch (Throwable t) { e.displayName = old; throw t; }
+        invalidateCubeCache(id);
         return e;
     }
 
@@ -333,6 +395,7 @@ final class ThymeLutLibrary {
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
         e.favorite = !e.favorite;
         try { saveManifest(); } catch (Throwable t) { e.favorite = !e.favorite; throw t; }
+        invalidateCubeCache(id);
         return e;
     }
 
@@ -348,6 +411,7 @@ final class ThymeLutLibrary {
         entries.add(target, e);
         renumber();
         try { saveManifest(); } catch (Throwable t) { entries.clear(); entries.addAll(before); renumber(); throw t; }
+        invalidateCubeCache(id);
         return e;
     }
 
@@ -365,6 +429,7 @@ final class ThymeLutLibrary {
         List<Entry> before = new ArrayList<>(entries);
         entries.clear(); entries.addAll(next); renumber();
         try { saveManifest(); } catch (Throwable t) { entries.clear(); entries.addAll(before); renumber(); throw t; }
+        invalidateAllCubeCache();
     }
 
     synchronized Entry delete(String id) throws Exception {
@@ -387,6 +452,7 @@ final class ThymeLutLibrary {
             throw t;
         }
         if (moved) try { Files.deleteIfExists(trash.toPath()); } catch (Throwable ignored) {}
+        invalidateCubeCache(id);
         return e;
     }
 }

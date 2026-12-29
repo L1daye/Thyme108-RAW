@@ -114,6 +114,7 @@ fun ViewfinderOverlays(
     onCancelAeb: () -> Unit,
     onCancelTripod: () -> Unit,
     hideRawStackMarker: Boolean = false,
+    suppressTransientFocus: Boolean = false,
     onTapFocus: (Float, Float) -> Unit = { _, _ -> },
 ) {
     // Actual-tap camera-style 3x3 matrix focus indicator. It is owned here (not by a
@@ -133,6 +134,14 @@ fun ViewfinderOverlays(
         animationSpec = ThymeSlowEffectsSpring,
         label = "handshakeWarningAlpha",
     )
+    // The expanded Batch B filter strip owns outside taps and sits over the lower viewfinder;
+    // never paint a transient AF matrix under it. Collapsed leaves focus feedback untouched.
+    LaunchedEffect(suppressTransientFocus) {
+        if (suppressTransientFocus) {
+            focusVisible = false
+            focusPoint = null
+        }
+    }
 
     // Independent effect so the scale-in animation never delays the AF-state watcher below.
     LaunchedEffect(focusEpoch) {
@@ -195,7 +204,7 @@ fun ViewfinderOverlays(
         }
         if (state.independentAeEnabled) AeReticle(state.independentAeNx, state.independentAeNy, onAeDrag, onAeCommit)
         // v0.9.36: a transient matrix at the actual tap point, never a centre reticle.
-        if (focusPoint != null) FocusMatrixReticle(focusPoint!!, focusVisible, focusLocked, focusScale.value)
+        if (focusPoint != null && !suppressTransientFocus) FocusMatrixReticle(focusPoint!!, focusVisible, focusLocked, focusScale.value)
         if (state.aebArmed) AebMarker(state.aebStepEv)
         val rawStackVisible = !hideRawStackMarker && !state.rawComputeActive &&
             (state.rawComputeMode.startsWith("stack") || state.rawComputeMode.startsWith("hdr"))
@@ -783,7 +792,7 @@ fun CaptureStatus(state: CameraState, unit: Dp) {
 }
 
 /** Native statuses emitted when a real still/sequence finishes or fails (never mode switches). */
-private fun isCaptureOutcomeStatus(status: String): Boolean {
+internal fun isCaptureOutcomeStatus(status: String): Boolean {
     val s = status.trim()
     if (s.isEmpty()) return false
     val done = s.startsWith("已保存") || s.startsWith("HDR 完成") || s.startsWith("堆栈完成") ||

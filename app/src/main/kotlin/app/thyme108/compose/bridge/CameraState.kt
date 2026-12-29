@@ -279,6 +279,7 @@ class CameraState(val json: JSONObject = JSONObject()) {
         motionSpeed, motionStyle, peaking, peakingColor, peakingSensitivity, presetC1Name,
         presetC1Saved, presetC2Name, presetC2Saved, presetC3Name, presetC3Saved, previewLook,
         lookIntensity, lookBakeJpeg, activeLutId, lookLabel, lutCount,
+        safCubeSeq, safCubeState, safCubeResult, lookError,
         rawComputeActive, rawComputeLabel, rawComputeMode, rawComputePhase, rawComputeStackFrames,
         rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, outputMode, outputModeLabel, dngFeaturesAvailable,
         rootAuthSeq, rootAuthStatus, rootAuthFeature, rootAuthReason, rootAuthElapsedMs,

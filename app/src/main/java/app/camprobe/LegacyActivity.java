@@ -2571,16 +2571,69 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         } catch (Throwable t) { return "{\"active\":false}"; }
     }
 
-    /** Batch B reusable preview helper: renders built-in ColorMatrix or the current .cube from the ungraded thumbnail. */
+    /**
+     * Copies the current ungraded 144x144 base while holding the publish lock. Rendering then runs
+     * off-lock from this immutable int[] snapshot, so the two-bitmap sampler can keep swapping
+     * filterStripFront without ever mutating pixels underneath a preview worker.
+     */
+    private int[] snapshotFilterStripPixels() {
+        synchronized (filterStripLock) {
+            if (!filterStripActive || filterStripFront == null || filterStripFront.isRecycled()) return null;
+            try { return ThymeFilterStrip.snapshotPixels(filterStripFront); }
+            catch (Throwable t) {
+                ThymeLogger.w(TAG, "FILTER_STRIP_PREVIEW_SNAPSHOT_FAIL " + t);
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Batch B reusable preview helper: renders a built-in ColorMatrix or the current .cube from
+     * the single ungraded strip thumbnail. Inactive/collapsed returns null before any work.
+     */
     protected Bitmap renderFilterStripPreview(String look, int intensity) {
-        Bitmap base = filterStripFront;
+        if (!filterStripActive) return null;
+        int[] base = snapshotFilterStripPixels();
         if (base == null) return null;
         ThymeCube cube = null;
         if (ThymeSettings.LOOK_CUSTOM.equals(look)) {
-            if (activeCubeData == null && activeLutId != null && !activeLutId.isEmpty()) ensureActiveCubeLoaded();
-            cube = activeCubeData;
+            ThymeLutLibrary lib = lutLibrary;
+            String id = activeLutId;
+            if (lib != null && id != null && !id.isEmpty()) {
+                try { cube = lib.readCubeCached(id); }
+                catch (Throwable t) { return null; }
+            }
         }
-        return ThymeFilterStrip.renderPreview(base, look, intensity, cube);
+        try {
+            return ThymeFilterStrip.renderPreviewPixels(base, ThymeFilterStrip.THUMB_SIZE, ThymeFilterStrip.THUMB_SIZE,
+                    look, intensity, cube);
+        } catch (Throwable t) {
+            ThymeLogger.w(TAG, "FILTER_STRIP_PREVIEW_FAIL look=" + look + " reason=" + t);
+            return null;
+        }
+    }
+
+    /**
+     * Batch B multi-.cube live preview: parsed cube tables come from ThymeLutLibrary's bounded LRU,
+     * never from repeated disk reads, and all LUTs reuse the same ungraded 144x144 base pixels.
+     * Pure CPU render; does not select a LUT, touch the GPU shader, camera or TextureView.
+     */
+    protected Bitmap renderLutStripPreview(String lutId, int intensity) {
+        if (!filterStripActive || lutId == null || lutId.isEmpty()) return null;
+        ThymeLutLibrary lib = lutLibrary;
+        if (lib == null) return null;
+        final ThymeCube cube;
+        try { cube = lib.readCubeCached(lutId); }
+        catch (Throwable t) { return null; }
+        int[] base = snapshotFilterStripPixels();
+        if (base == null) return null;
+        try {
+            return ThymeFilterStrip.renderPreviewPixels(base, ThymeFilterStrip.THUMB_SIZE, ThymeFilterStrip.THUMB_SIZE,
+                    ThymeSettings.LOOK_CUSTOM, intensity, cube);
+        } catch (Throwable t) {
+            ThymeLogger.w(TAG, "FILTER_STRIP_LUT_PREVIEW_FAIL id=" + lutId + " reason=" + t);
+            return null;
+        }
     }
 
     protected void configureDngLookMetadata(boolean on, String reason) {
@@ -2691,7 +2744,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         try {
             ThymeLutLibrary.Entry e = lutLibrary.get(activeLutId);
             if (e == null) throw new IllegalArgumentException("active_lut_id 不在 LUT 库中");
-            ThymeCube d = lutLibrary.readCube(activeLutId);
+            ThymeCube d = lutLibrary.readCubeCached(activeLutId);
             CubeBundle nb = createCubeBundle(d, lookIntensity);
             Bitmap oldBmp = cubeLutBitmap;
             cubeLutBitmap = nb.bitmap; cubeRuntimeShader = nb.shader; cubeRenderEffect = nb.effect;
@@ -2742,6 +2795,27 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
 
     private String lutFail(String op, String message) { return lutResult(false, op, message, null); }
 
+    /** SAF providers expose an opaque document id as lastPathSegment; ask for the real display name. */
+    private String lutDisplayNameFromUri(Uri uri) {
+        android.database.Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n.trim();
+            }
+        } catch (Throwable ignored) {}
+        finally { if (c != null) try { c.close(); } catch (Throwable ignored) {} }
+        String n = uri.getLastPathSegment();
+        if (n == null || n.trim().isEmpty()) return "custom.cube";
+        try { n = Uri.decode(n); } catch (Throwable ignored) {}
+        int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('\\'));
+        if (slash >= 0) n = n.substring(slash + 1);
+        int colon = n.lastIndexOf(':');
+        if (colon >= 0 && colon + 1 < n.length()) n = n.substring(colon + 1);
+        return n.trim().isEmpty() ? "custom.cube" : n.trim();
+    }
+
     /** Strict bounded import from any content/file URI; invalid data never changes the active look or library. */
     protected synchronized String importLutFromUri(Uri uri, String optionalName) {
         if (uri == null) return lutFail("import", "缺少 LUT URI");
@@ -2749,9 +2823,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             byte[] bytes = readBoundedUri(this, uri, ThymeCube.MAX_BYTES);
             String name = optionalName;
             if (name == null || name.trim().isEmpty()) {
-                name = uri.getLastPathSegment();
-                if (name == null || name.trim().isEmpty()) name = "custom.cube";
-                else { name = Uri.decode(name); int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')); if (slash >= 0) name = name.substring(slash + 1); }
+                name = lutDisplayNameFromUri(uri);
             }
             return importCubeFromBytes(bytes, name);
         } catch (Throwable t) {

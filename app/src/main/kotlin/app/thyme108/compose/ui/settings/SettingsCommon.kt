@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
+import app.thyme108.compose.ui.theme.tabularNums
 
 /**
  * M3E Expressive settings building blocks, ported from the v0.9.33/v0.9.36 web settings.
@@ -283,6 +285,7 @@ fun ProReadout(text: String, serifNum: Boolean = false) {
         text,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 10.5.sp, lineHeight = 15.sp,
+        style = if (serifNum) TextStyle().tabularNums() else TextStyle(),
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f))

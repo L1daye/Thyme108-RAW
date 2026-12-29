@@ -74,10 +74,11 @@ import app.thyme108.compose.ui.theme.ThymeSlowEffectsSpring
 import app.thyme108.compose.ui.theme.ThymeSlowSpatialSpring
 import kotlinx.coroutines.delay
 
-/** The two pages of the native Compose settings view (v0.9.33 dual-page layout). */
+/** The three pages of the native Compose settings view (Batch B adds the dedicated Look page). */
 enum class SettingsPage(val label: String) {
     CAMERA("相机设置"),
     PRO("专业控制"),
+    LOOK("滤镜预设"),
 }
 
 /**
@@ -92,8 +93,8 @@ fun displayVersionName(raw: String): String {
 /**
  * Full-screen native Compose settings view.
  *
- * Header (back + title + dual-page segmented switcher) is OUTSIDE the pager, so it never
- * scrolls.  The two pages own independent LazyListState objects; switching tabs neither
+ * Header (back + title + three-way segmented switcher) is OUTSIDE the pager, so it never
+ * scrolls.  The three pages own independent LazyListState objects; switching tabs neither
  * resets nor shares scroll.  The caller recreates this composable for every open, so the
  * requested landing page always starts at scroll 0 (no jump-scroll path exists).
  */
@@ -110,6 +111,7 @@ fun SettingsScreen(
     var page by remember { mutableStateOf(startPage) }
     val cameraList: LazyListState = rememberLazyListState()
     val proList: LazyListState = rememberLazyListState()
+    val lookList: LazyListState = rememberLazyListState()
     var choiceKey by remember { mutableStateOf<String?>(null) }
     val ambientPrimary by animateColorAsState(MaterialTheme.colorScheme.primary, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "settingsAmbientPrimary")
     val ambientLow by animateColorAsState(MaterialTheme.colorScheme.surfaceContainerLow, ThymeMotionTokens.slowEffectsSpring<Color>(), label = "settingsAmbientLow")
@@ -130,7 +132,7 @@ fun SettingsScreen(
             Column(Modifier.fillMaxSize()) {
                 SettingsHeader(onClose)
                 SettingsTabs(page) { page = it }
-                // Phase 4.5: both LazyListState objects stay OUTSIDE AnimatedContent, so each
+                // Phase 4.5 / Batch B: all three LazyListState objects stay OUTSIDE AnimatedContent, so each
                 // page keeps its exact scroll offset across the direction-aware slide + fade.
                 AnimatedContent(
                     targetState = page,
@@ -142,19 +144,24 @@ fun SettingsScreen(
                     label = "settingsTabPage",
                     modifier = Modifier.fillMaxSize().weight(1f),
                 ) { p ->
-                    if (p == SettingsPage.CAMERA) {
-                        LazyColumn(
+                    when (p) {
+                        SettingsPage.CAMERA -> LazyColumn(
                             state = cameraList,
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             item { CameraSettingsPage(activity, state, palette, onPalette) { choiceKey = it } }
                         }
-                    } else {
-                        LazyColumn(
+                        SettingsPage.PRO -> LazyColumn(
                             state = proList,
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            item { ProSettingsPage(activity, state) { choiceKey = it } }
+                            item { ProSettingsPage(activity, state, { choiceKey = it }, onOpenLook = { page = SettingsPage.LOOK }) }
+                        }
+                        SettingsPage.LOOK -> LazyColumn(
+                            state = lookList,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            item { SettingsLookPage(activity, state) }
                         }
                     }
                 }
@@ -188,7 +195,7 @@ private fun SettingsHeader(onClose: () -> Unit) {
     }
 }
 
-/** Fixed dual-page switcher: 相机设置 / 专业控制 — never scrolls with either page. */
+/** Fixed three-way switcher: 相机设置 / 专业控制 / 滤镜预设 — never scrolls, one centred line each. */
 @Composable
 private fun SettingsTabs(page: SettingsPage, onPage: (SettingsPage) -> Unit) {
     val shape = RoundedCornerShape(50)
@@ -218,7 +225,9 @@ private fun SettingsTabs(page: SettingsPage, onPage: (SettingsPage) -> Unit) {
                     Text(
                         p.label,
                         color = fg,
-                        fontSize = 14.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                        fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center, maxLines = 1, softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
                     )
                 }
             }

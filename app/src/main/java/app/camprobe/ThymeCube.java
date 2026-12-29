@@ -5,14 +5,11 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.regex.Pattern;
 
 /** Immutable parsed 3D .cube table plus the strict shared validator used by import and preview. */
 final class ThymeCube {
     static final int MAX_BYTES = 4 * 1024 * 1024;
     static final int MAX_SIZE = 33;
-    private static final Pattern NUMBER = Pattern.compile("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?");
-
     final int size;
     final float[] domainMin;
     final float[] domainMax;
@@ -26,11 +23,59 @@ final class ThymeCube {
     }
 
     private static double strictNumber(String token, String what) {
-        if (token == null || !NUMBER.matcher(token).matches()) throw new IllegalArgumentException(what + " 非十进制有限数值");
+        if (token == null || token.isEmpty()) throw new IllegalArgumentException(what + " 非十进制有限数值");
+        // Batch B hot path: a manual finite-decimal recogniser replaces 100k+ regex matches for
+        // a 33^3 table. Grammar is identical to [+-]?(digits[.digits*] | .digits)([eE][+-]?digits)?.
+        int i = 0, len = token.length();
+        char first = token.charAt(0);
+        if (first == '+' || first == '-') i++;
+        int intStart = i;
+        while (i < len && token.charAt(i) >= '0' && token.charAt(i) <= '9') i++;
+        boolean digitsBefore = i > intStart;
+        boolean digitsAfter = false;
+        if (i < len && token.charAt(i) == '.') {
+            i++;
+            int fracStart = i;
+            while (i < len && token.charAt(i) >= '0' && token.charAt(i) <= '9') i++;
+            digitsAfter = i > fracStart;
+        }
+        if (!digitsBefore && !digitsAfter) throw new IllegalArgumentException(what + " 非十进制有限数值");
+        if (i < len && (token.charAt(i) == 'e' || token.charAt(i) == 'E')) {
+            i++;
+            if (i < len && (token.charAt(i) == '+' || token.charAt(i) == '-')) i++;
+            int expStart = i;
+            while (i < len && token.charAt(i) >= '0' && token.charAt(i) <= '9') i++;
+            if (i == expStart) throw new IllegalArgumentException(what + " 非十进制有限数值");
+        }
+        if (i != len) throw new IllegalArgumentException(what + " 非十进制有限数值");
         final double d;
         try { d = Double.parseDouble(token); } catch (Throwable t) { throw new IllegalArgumentException(what + " 非数值"); }
         if (!Double.isFinite(d)) throw new IllegalArgumentException(what + " 非有限值");
         return d;
+    }
+
+    private static boolean asciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
+    /** Equivalent to trim().split("\\s+") for one already-trimmed line, without regex overhead. */
+    private static String[] whitespaceTokens(String s) {
+        int n = s.length(), i = 0, count = 0;
+        while (i < n) {
+            while (i < n && asciiWhitespace(s.charAt(i))) i++;
+            if (i >= n) break;
+            count++;
+            while (i < n && !asciiWhitespace(s.charAt(i))) i++;
+        }
+        String[] out = new String[count];
+        i = 0;
+        for (int k = 0; k < count; k++) {
+            while (i < n && asciiWhitespace(s.charAt(i))) i++;
+            int start = i;
+            while (i < n && !asciiWhitespace(s.charAt(i))) i++;
+            out[k] = s.substring(start, i);
+        }
+        return out;
     }
 
     /**
@@ -56,11 +101,15 @@ final class ThymeCube {
         float[] min = {0f, 0f, 0f}, max = {1f, 1f, 1f};
         boolean gotMin = false, gotMax = false, dataSeen = false;
         float[] vals = new float[MAX_SIZE * MAX_SIZE * MAX_SIZE * 3];
-        String[] lines = text.split("\\r?\\n", -1);
-        for (int ln = 0; ln < lines.length; ln++) {
-            String s = lines[ln].trim();
+        int pos = 0, lineNo = 0, textLen = text.length();
+        while (pos <= textLen) {
+            int nl = text.indexOf('\n', pos);
+            int end = nl < 0 ? textLen : nl;
+            lineNo++;
+            String s = text.substring(pos, end).trim();
+            pos = nl < 0 ? textLen + 1 : nl + 1;
             if (s.isEmpty() || s.startsWith("#")) continue;
-            String[] tok = s.split("\\s+");
+            String[] tok = whitespaceTokens(s);
             String k = tok[0];
             if ("TITLE".equals(k)) continue;
             if ("LUT_3D_SIZE".equals(k)) {
@@ -85,7 +134,7 @@ final class ThymeCube {
             }
             if (Character.isLetter(k.charAt(0))) throw new IllegalArgumentException("不支持的指令或 1D LUT: " + k);
             if (n < 0) throw new IllegalArgumentException("数据出现在 LUT_3D_SIZE 之前");
-            if (tok.length != 3) throw new IllegalArgumentException("第 " + (ln + 1) + " 行不是 RGB 三元组");
+            if (tok.length != 3) throw new IllegalArgumentException("第 " + lineNo + " 行不是 RGB 三元组");
             dataSeen = true;
             int maxTriples = n * n * n;
             if (triples >= maxTriples) throw new IllegalArgumentException("数据行多于 LUT_3D_SIZE³");

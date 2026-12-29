@@ -19,8 +19,8 @@ android {
         applicationId = "app.thyme108.compose"
         minSdk = 29
         targetSdk = 33
-        versionCode = 19
-        versionName = "1.1.0-beta.1"
+        versionCode = 20
+        versionName = "1.1.0-beta"
     }
 
     // Release validation uses a local, throwaway signing key injected from outside the repository.

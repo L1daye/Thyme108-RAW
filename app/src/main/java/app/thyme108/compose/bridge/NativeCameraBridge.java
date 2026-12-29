@@ -96,4 +96,7 @@ public final class NativeCameraBridge implements CameraBridge {
 
     /** Batch B concrete helper: new small graded preview bitmap for a built-in look or the current .cube. */
     public android.graphics.Bitmap renderFilterStripPreview(String look, int intensity) { return host.renderFilterStripPreview(look, intensity); }
+
+    /** Batch B concrete helper: cached parsed-cube preview for one library LUT, sharing the same 144px base. */
+    public android.graphics.Bitmap renderLutStripPreview(String lutId, int intensity) { return host.renderLutStripPreview(lutId, intensity); }
 }

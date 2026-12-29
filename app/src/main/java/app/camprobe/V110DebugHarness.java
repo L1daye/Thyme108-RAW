@@ -63,6 +63,19 @@ final class V110DebugHarness {
         return sb.toString();
     }
 
+    private static String tealCube(int n) {
+        StringBuilder sb = new StringBuilder(16384);
+        sb.append("LUT_3D_SIZE ").append(n).append('\n');
+        for (int b = 0; b < n; b++) for (int g = 0; g < n; g++) for (int r = 0; r < n; r++) {
+            double rr = r / (double) (n - 1), gg = g / (double) (n - 1), bb = b / (double) (n - 1);
+            double ro = Math.min(1.0, 0.78 * rr);
+            double go = Math.min(1.0, 0.92 * gg + 0.04);
+            double bo = Math.min(1.0, 0.90 * bb + 0.08);
+            sb.append(String.format(Locale.US, "%.7f %.7f %.7f\n", ro, go, bo));
+        }
+        return sb.toString();
+    }
+
     private static String simpleCube(int n, String rgb) {
         StringBuilder sb = new StringBuilder("LUT_3D_SIZE ").append(n).append('\n');
         int count = n * n * n;
@@ -350,5 +363,204 @@ final class V110DebugHarness {
             android.util.Log.e(TAG, "STRIP_DUMP_FAIL", t);
         }
         writeResult(host, "strip_result.json", result);
+    }
+
+    private static int[] pixelsOf(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int[] p = new int[w * h];
+        b.getPixels(p, 0, w, 0, 0, w, h);
+        return p;
+    }
+
+    private static boolean samePixels(int[] a, int[] b) {
+        return a != null && b != null && Arrays.equals(a, b);
+    }
+
+    private static double meanAbsDiff(int[] a, int[] b) {
+        if (a == null || b == null || a.length != b.length || a.length == 0) return -1.0;
+        long sum = 0;
+        for (int i = 0; i < a.length; i++) {
+            int x = a[i], y = b[i];
+            sum += Math.abs(((x >> 16) & 255) - ((y >> 16) & 255));
+            sum += Math.abs(((x >> 8) & 255) - ((y >> 8) & 255));
+            sum += Math.abs((x & 255) - (y & 255));
+        }
+        return sum / (double) (a.length * 3);
+    }
+
+    /**
+     * DEBUG-only Batch B acceptance: cached parsed cubes, invalidation on mutation, shared base,
+     * inactive returns null, and frozen counters after teardown. Runs off-main so the sampler's
+     * single main-thread TextureView readback stays live.
+     */
+    static void runCacheSuite(final ComposeCameraActivity host) {
+        new Thread(new Runnable() { public void run() {
+            JSONArray checks = new JSONArray();
+            JSONObject result = new JSONObject();
+            String alphaId = "", betaId = "";
+            try {
+                File ext = host.getExternalFilesDir(null);
+                File fixtures = new File(ext, "v110_fixtures");
+                if (!fixtures.isDirectory()) fixtures.mkdirs();
+                File alphaFile = fixture(fixtures, "cache_alpha.cube", warmCube(17).getBytes(StandardCharsets.UTF_8));
+                File betaFile = fixture(fixtures, "cache_beta.cube", tealCube(17).getBytes(StandardCharsets.UTF_8));
+                String[] goodNums = {"+1.", ".5", "-0.0", "5e-1", "1E-2"};
+                String[] badNums = {"0x1p-1", "1f", "NaN", "Infinity", ".", "1e", "+.e1", "1.2.3"};
+                boolean grammarOk = true;
+                for (String tok : goodNums) {
+                    String c = "LUT_3D_SIZE 2\n" + tok + " 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+                    try { ThymeCube.parse(c.getBytes(StandardCharsets.UTF_8), "num_good"); }
+                    catch (Throwable t) { grammarOk = false; }
+                }
+                for (String tok : badNums) {
+                    String c = "LUT_3D_SIZE 2\n" + tok + " 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+                    try { ThymeCube.parse(c.getBytes(StandardCharsets.UTF_8), "num_bad"); grammarOk = false; }
+                    catch (Throwable expected) {}
+                }
+                check(checks, "strict_decimal_grammar_preserved", grammarOk, "good=" + goodNums.length + " bad=" + badNums.length);
+                String bigCubeText = identityCube(33);
+                long parseT0 = System.nanoTime();
+                ThymeCube parsedBig = ThymeCube.parse(bigCubeText.getBytes(StandardCharsets.UTF_8), "identity33");
+                long parseMs = (System.nanoTime() - parseT0) / 1000000L;
+                result.put("parse33Ms", parseMs);
+                check(checks, "parse_33cubed_valid", parsedBig.size == 33 && parsedBig.values.length == 33 * 33 * 33 * 3, "ms=" + parseMs);
+                JSONObject original = new JSONObject(host.pollSnapshotJson());
+                String originalLook = original.optString("previewLook", "off");
+                String originalActive = original.optString("activeLutId", "");
+                int originalIntensity = original.optInt("lookIntensity", 100);
+                boolean originalBake = original.optBoolean("lookBakeJpeg", false);
+                result.put("original", new JSONObject().put("previewLook", originalLook).put("activeLutId", originalActive)
+                        .put("lookIntensity", originalIntensity).put("lookBakeJpeg", originalBake));
+
+                host.setFilterStripActive(false);
+                for (int i = 0; i < 40 && new JSONObject(host.filterStripState()).optBoolean("active", true); i++) Thread.sleep(25);
+                Bitmap inactiveBuiltin = host.renderFilterStripPreview("vivid", 100);
+                Bitmap inactiveLut = host.renderLutStripPreview("lut_legacy_imported", 100);
+                check(checks, "inactive_returns_null_zero_work", inactiveBuiltin == null && inactiveLut == null,
+                        "builtin=" + inactiveBuiltin + " lut=" + inactiveLut);
+
+                host.setFilterStripActive(true);
+                Bitmap base = null;
+                for (int i = 0; i < 160; i++) {
+                    JSONObject st = new JSONObject(host.filterStripState());
+                    base = host.filterStripBaseBitmap();
+                    if (st.optBoolean("active", false) && base != null && st.optInt("seq", 0) > 0) break;
+                    Thread.sleep(50);
+                }
+                check(checks, "active_produces_single_144_base", base != null && base.getWidth() == 144 && base.getHeight() == 144,
+                        base == null ? "null" : base.getWidth() + "x" + base.getHeight());
+                if (base == null) throw new IllegalStateException("strip base unavailable");
+                JSONObject off = new JSONObject(host.importLutFromUri(Uri.fromFile(alphaFile), "cache_alpha.cube"));
+                alphaId = off.optString("id");
+                JSONObject cool = new JSONObject(host.importLutFromUri(Uri.fromFile(betaFile), "cache_beta.cube"));
+                betaId = cool.optString("id");
+                check(checks, "fixtures_imported", off.optBoolean("ok") && cool.optBoolean("ok") && !alphaId.isEmpty() && !betaId.isEmpty(),
+                        alphaId + "," + betaId);
+                if (alphaId.isEmpty() || betaId.isEmpty()) throw new IllegalStateException("fixture import failed");
+
+                JSONObject snapBeforeRender = new JSONObject(host.pollSnapshotJson());
+                host.lutLibrary.invalidateCubeCache(alphaId);
+                host.lutLibrary.invalidateCubeCache(betaId);
+                JSONObject s0 = host.lutLibrary.cubeCacheStats();
+                Bitmap alphaA = host.renderLutStripPreview(alphaId, 100);
+                JSONObject s1 = host.lutLibrary.cubeCacheStats();
+                Bitmap alphaB = host.renderLutStripPreview(alphaId, 100);
+                JSONObject s2 = host.lutLibrary.cubeCacheStats();
+                Bitmap betaA = host.renderLutStripPreview(betaId, 100);
+                Bitmap betaB = host.renderLutStripPreview(betaId, 100);
+                JSONObject s3 = host.lutLibrary.cubeCacheStats();
+                JSONObject snapAfterRender = new JSONObject(host.pollSnapshotJson());
+                check(checks, "first_lut_render_cache_miss", alphaA != null && s1.optLong("misses") == s0.optLong("misses") + 1 && s1.optLong("hits") == s0.optLong("hits"),
+                        "before=" + s0 + " after1=" + s1);
+                check(checks, "second_lut_render_cache_hit", alphaB != null && s2.optLong("hits") == s1.optLong("hits") + 1 && s2.optLong("misses") == s1.optLong("misses"),
+                        "after1=" + s1 + " after2=" + s2);
+                check(checks, "cached_preview_pixel_identical", samePixels(pixelsOf(alphaA), pixelsOf(alphaB)), "warm17 two renders");
+                check(checks, "second_lut_also_cached", betaA != null && betaB != null && s3.optLong("hits") >= s2.optLong("hits") + 1,
+                        "after_beta=" + s3);
+                int[] aPx = pixelsOf(alphaA), bPx = pixelsOf(betaA);
+                double lutDiff = meanAbsDiff(aPx, bPx);
+                check(checks, "distinct_luts_render_distinct_thumbs", lutDiff > 1.0, "meanAbsDiff=" + lutDiff);
+                check(checks, "lut_preview_does_not_mutate_selection",
+                        snapBeforeRender.optString("previewLook").equals(snapAfterRender.optString("previewLook"))
+                                && snapBeforeRender.optString("activeLutId").equals(snapAfterRender.optString("activeLutId")),
+                        snapAfterRender.optString("previewLook") + "/" + snapAfterRender.optString("activeLutId"));
+
+                Bitmap pOff = host.renderFilterStripPreview("off", 0);
+                Bitmap pVivid0 = host.renderFilterStripPreview("vivid", 0);
+                Bitmap pVivid100 = host.renderFilterStripPreview("vivid", 100);
+                Bitmap pWarm50 = host.renderFilterStripPreview("film_warm", 50);
+                Bitmap pWarm100 = host.renderFilterStripPreview("film_warm", 100);
+                check(checks, "builtin_off_returns_144", pOff != null && pOff.getWidth() == 144 && pOff.getHeight() == 144, "144x144 ungraded copy");
+                check(checks, "builtin_intensity0_identity", pVivid0 != null && samePixels(pOff == null ? null : pixelsOf(pOff), pixelsOf(pVivid0)), "vivid0==off");
+                double vDiff = pOff == null || pVivid100 == null ? -1 : meanAbsDiff(pixelsOf(pOff), pixelsOf(pVivid100));
+                double w50 = pOff == null || pWarm50 == null ? -1 : meanAbsDiff(pixelsOf(pOff), pixelsOf(pWarm50));
+                double w100 = pOff == null || pWarm100 == null ? -1 : meanAbsDiff(pixelsOf(pOff), pixelsOf(pWarm100));
+                check(checks, "builtin_live_strength_changes_pixels", vDiff > 0.1 && w50 > 0.05 && w100 > w50, "vivid100=" + vDiff + " warm50=" + w50 + " warm100=" + w100);
+                Bitmap lut0 = host.renderLutStripPreview(alphaId, 0);
+                Bitmap lut100 = host.renderLutStripPreview(alphaId, 100);
+                double l100 = lut0 == null || lut100 == null ? -1 : meanAbsDiff(pixelsOf(lut0), pixelsOf(lut100));
+                check(checks, "lut_live_strength_changes_pixels", lut0 != null && lut100 != null && l100 > 1.0, "warmLut0_vs_100=" + l100);
+
+                JSONObject beforeRename = host.lutLibrary.cubeCacheStats();
+                JSONObject ren = new JSONObject(host.renameLut(alphaId, "Cache Alpha Renamed"));
+                JSONObject afterRename = host.lutLibrary.cubeCacheStats();
+                check(checks, "rename_invalidates_cache_entry", ren.optBoolean("ok") && afterRename.optLong("invalidations") > beforeRename.optLong("invalidations") && afterRename.optInt("size") < beforeRename.optInt("size"),
+                        "before=" + beforeRename + " after=" + afterRename);
+                Bitmap afterRenamePreview = host.renderLutStripPreview(alphaId, 100);
+                JSONObject afterRenameRender = host.lutLibrary.cubeCacheStats();
+                check(checks, "render_after_rename_reloads_once", afterRenamePreview != null && afterRenameRender.optLong("misses") > afterRename.optLong("misses"),
+                        "after=" + afterRenameRender);
+                JSONObject fav = new JSONObject(host.toggleFavoriteLut(alphaId));
+                JSONObject afterFav = host.lutLibrary.cubeCacheStats();
+                check(checks, "favorite_invalidates_cache_entry", fav.optBoolean("ok") && afterFav.optLong("invalidations") > afterRenameRender.optLong("invalidations") && afterFav.optInt("size") < afterRenameRender.optInt("size"),
+                        "after=" + afterFav);
+                host.renderLutStripPreview(alphaId, 100);
+                JSONObject beforeMove = host.lutLibrary.cubeCacheStats();
+                JSONObject mv = new JSONObject(host.moveLutOrder(alphaId, 0));
+                JSONObject afterMove = host.lutLibrary.cubeCacheStats();
+                check(checks, "move_invalidates_cache_entry", mv.optBoolean("ok") && afterMove.optLong("invalidations") > beforeMove.optLong("invalidations"),
+                        "before=" + beforeMove + " after=" + afterMove);
+                Bitmap missing = host.renderLutStripPreview("lut_missing_batch_b", 100);
+                check(checks, "missing_lut_returns_null", missing == null, "id=lut_missing_batch_b");
+
+                Bitmap[] all = {alphaA, alphaB, betaA, betaB, pOff, pVivid0, pVivid100, pWarm50, pWarm100, lut0, lut100, afterRenamePreview};
+                for (Bitmap b : all) if (b != null && !b.isRecycled()) b.recycle();
+
+                JSONObject delA = new JSONObject(host.deleteLut(alphaId));
+                JSONObject delB = new JSONObject(host.deleteLut(betaId));
+                alphaId = ""; betaId = "";
+                check(checks, "test_luts_deleted", delA.optBoolean("ok") && delB.optBoolean("ok"), delA.optString("message") + " / " + delB.optString("message"));
+
+                host.setFilterStripActive(false);
+                for (int i = 0; i < 60 && new JSONObject(host.filterStripState()).optBoolean("active", true); i++) Thread.sleep(25);
+                JSONObject frozen0 = new JSONObject(host.filterStripState());
+                Thread.sleep(450L);
+                JSONObject frozen1 = new JSONObject(host.filterStripState());
+                check(checks, "inactive_after_suite", !frozen1.optBoolean("active", true) && frozen1.optInt("seq", -1) == frozen0.optInt("seq", -2) && frozen1.optInt("builds", -1) == frozen0.optInt("builds", -2),
+                        "seq=" + frozen1.optInt("seq") + " builds=" + frozen1.optInt("builds"));
+                Bitmap stopped = host.renderFilterStripPreview("vivid", 100);
+                check(checks, "render_null_after_teardown", stopped == null, "builtin=" + stopped);
+                JSONObject inactiveState = new JSONObject(host.filterStripState());
+                Bitmap afterStop = host.renderLutStripPreview("lut_legacy_imported", 100);
+                check(checks, "render_null_after_teardown_lut", afterStop == null, "lut=" + afterStop);
+                result.put("finalCacheStats", host.lutLibrary.cubeCacheStats());
+                result.put("inactiveState", inactiveState);
+
+                if ("custom".equals(originalLook) && !originalActive.isEmpty() && host.lutLibrary.exists(originalActive)) host.selectLut(originalActive);
+                else host.setting("previewLook", originalLook);
+                host.setting("lookIntensity", String.valueOf(originalIntensity));
+                host.setting("lookBakeJpeg", originalBake ? "1" : "0");
+                int passed = 0, total = 0;
+                for (int i = 0; i < checks.length(); i++) { total++; if (checks.getJSONObject(i).getBoolean("ok")) passed++; }
+                result.put("ok", passed == total); result.put("passed", passed); result.put("total", total); result.put("checks", checks);
+            } catch (Throwable t) {
+                try { result.put("ok", false); result.put("error", t.toString()); result.put("checks", checks); } catch (Throwable ignored) {}
+                android.util.Log.e(TAG, "CACHE_SUITE_FAIL", t);
+                try { if (!alphaId.isEmpty()) host.deleteLut(alphaId); } catch (Throwable ignored) {}
+                try { if (!betaId.isEmpty()) host.deleteLut(betaId); } catch (Throwable ignored) {}
+                try { host.setFilterStripActive(false); } catch (Throwable ignored) {}
+            }
+            writeResult(host, "batch_b_cache_result.json", result);
+        } }, "v110b-cache-test").start();
     }
 }

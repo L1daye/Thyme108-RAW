@@ -54,6 +54,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
 import app.thyme108.compose.ui.review.QuickReviewUi
@@ -92,6 +95,8 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     var rulerKind by remember { mutableStateOf<String?>(null) }
     var loupeRequested by remember { mutableStateOf(activity.loupeRequested()) }
     var hint by remember { mutableStateOf("") }
+    var filterStripExpanded by remember { mutableStateOf(false) }
+    var captureOutcomeHold by remember { mutableStateOf(false) }
 
     // Snapshot work stays OFF the main thread. The compact UI fingerprint ignores diagnostic
     // counters (previewFrames / analyzerMs / histSeq / levelGx/y/z ...), so state changes only
@@ -152,9 +157,44 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     }
     DisposableEffect(Unit) { onDispose { activity.setSplashUiBlocked(false, "") } }
 
-    // Back closing order: settings -> drawer -> raw menu -> ruler.
-    BackHandler(enabled = settingsOpen || drawerOpen || rawMenuOpen || rulerKind != null) {
+    // Batch B filter strip is a zero-extra-work opt-in consumer. Native sampling is enabled only
+    // while the strip is actually expanded; every close/pause/dispose path tears it down.
+    LaunchedEffect(filterStripExpanded) { activity.setFilterStripActive(filterStripExpanded) }
+    DisposableEffect(Unit) { onDispose { activity.setFilterStripActive(false) } }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) filterStripExpanded = false
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(drawerOpen, settingsOpen) {
+        if (drawerOpen || settingsOpen) filterStripExpanded = false
+    }
+    LaunchedEffect(state.status, state.captureSavedSeq) {
+        if (isCaptureOutcomeStatus(state.status)) {
+            captureOutcomeHold = true
+            delay(2000L)
+            captureOutcomeHold = false
+        } else if (!isCaptureActive(state)) {
+            captureOutcomeHold = false
+        }
+    }
+    val captureCollision = isCaptureActive(state) || captureOutcomeHold
+    val handshakeCollision = state.handshakeWarningEnabled && state.gyroWarn
+    // The filter strip now keeps one fixed bottom-right framebuffer seat in every pose.
+    // Rotated diagnostic overlays that would share that pocket collapse the expanded strip
+    // (the circular button itself remains clear of them); rot90 RawStatsToast is suppressed.
+    val falseColorStripCollision = state.falseColorEnabled && normalizedRotation(state.rotation) != 0
+    LaunchedEffect(captureCollision, handshakeCollision, falseColorStripCollision) {
+        if ((captureCollision || handshakeCollision || falseColorStripCollision) && filterStripExpanded) filterStripExpanded = false
+    }
+
+    // Back closing order: filter strip -> settings -> drawer -> raw menu -> ruler.
+    BackHandler(enabled = filterStripExpanded || settingsOpen || drawerOpen || rawMenuOpen || rulerKind != null) {
         when {
+            filterStripExpanded -> filterStripExpanded = false
             settingsOpen -> settingsOpen = false
             drawerOpen -> drawerOpen = false
             rawMenuOpen -> rawMenuOpen = false
@@ -186,7 +226,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
     // lockViewport() installs a full-consume nestedScroll that intentionally blocks the
     // viewfinder from scrolling — while settings or the paged tool drawer are open the lock
     // is lifted so their horizontal gestures are not swallowed by the viewfinder guard.
-    BoxWithConstraints(Modifier.fillMaxSize().then(if (settingsOpen || drawerOpen) Modifier else Modifier.lockViewport())) {
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (settingsOpen || drawerOpen || filterStripExpanded) Modifier else Modifier.lockViewport())) {
         val unit = maxWidth / 430f
         val u = unit.value
         Column(Modifier.fillMaxSize()) {
@@ -215,6 +255,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onCancelAeb = { activity.aebCancel() },
                     onCancelTripod = { activity.tripodCancel() },
                     hideRawStackMarker = rawMenuOpen,
+                    suppressTransientFocus = filterStripExpanded,
                     onTapFocus = { nx, ny -> activity.focus(nx * 430f, 48f + ny * 573.333f) },
                 )
                 LevelOverlay(state, unit, onHaptic = { activity.hapticDial(0) }, activity = activity)
@@ -244,14 +285,36 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onStop = { activity.rawComputeCancel() },
                     modifier = Modifier.align(Alignment.TopStart),
                 )
-                PreviewHint(hint, hint.isNotEmpty(), Modifier.align(Alignment.BottomCenter).padding(bottom = (10f * u).dp))
-                RawStatsToast(rawStatsJson, state.rawStatsSeq, unit, state.rotation, suppressed = rawMenuOpen)
+                PreviewHint(hint, hint.isNotEmpty() && !filterStripExpanded, Modifier.align(Alignment.BottomCenter).padding(bottom = (10f * u).dp))
+                RawStatsToast(
+                    rawStatsJson,
+                    state.rawStatsSeq,
+                    unit,
+                    state.rotation,
+                    suppressed = rawMenuOpen || normalizedRotation(state.rotation) == 90,
+                )
                 MfLoupeOverlay(
                     activity = activity,
                     visible = state.loupeEnabled && loupeRequested,
                     rotation = state.rotation,
                     unit = unit,
                     modifier = Modifier.align(Alignment.Center),
+                )
+                FilterStripOverlay(
+                    activity = activity,
+                    state = state,
+                    unit = unit,
+                    expanded = filterStripExpanded,
+                    onExpandedChange = { want ->
+                        if (!want) {
+                            filterStripExpanded = false
+                        } else if (captureCollision || handshakeCollision || falseColorStripCollision) {
+                            hint = "当前监看或拍摄中，暂不可展开滤镜"
+                        } else {
+                            rawMenuOpen = false
+                            filterStripExpanded = true
+                        }
+                    },
                 )
             }
             Box(Modifier.fillMaxWidth().weight(1f).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
