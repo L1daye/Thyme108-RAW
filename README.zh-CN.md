@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.0.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="版本 v1.0.0-beta"></a>
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.2.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="版本 v1.2.0-beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="许可证 GPL-3.0"></a>
   <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="技术栈：Kotlin + Jetpack Compose M3E">
   <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="设备：Xiaomi thyme / S5KHMX">
@@ -15,12 +15,14 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
 
-**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据以及可选的端侧 RGB16 计算输出。它是一个专注单一设备的 **v1.0.0-beta Pre-release**，而非通用相机应用。
+**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.2.0-beta / versionCode 21 Pre-release** 在 v1.1 滤镜预设、多 LUT 库、实时缩略图条与仅 JPEG 原生烘焙之上，新增 v1.2 108MP 单通道黑白 Linear DNG。它专注单一设备，并非通用相机应用。
 
 ## 目录
 
 - [为什么存在 Thyme108 RAW](#为什么存在-thyme108-raw)
 - [RAW 与成像管线](#raw-与成像管线)
+- [滤镜预设与 LUT 库（v1.1.0-beta）](#滤镜预设与-lut-库v110beta)
+- [108MP 单通道黑白 Linear DNG（v1.2.0-beta）](#108mp-单通道黑白-linear-dngv120beta)
 - [架构](#架构)
 - [Beta 版能做什么](#beta-版能做什么)
 - [截图导览](#截图导览)
@@ -131,6 +133,67 @@ Thyme108 会写入 RAW 处理软件解释这次拍摄所需的数据，并清楚
   - **仅 DNG：** 单 IFD 专业占位图；由于没有内嵌 JPEG 预览，100% 被禁用，而 DNG 仍带有真实 RAW 统计。
 - **联动删除是明确的。** 删除一张拍摄会再次确认，并按当前模式移除匹配的 MediaStore 行和私有工作副本（DNG + JPEG + 私有副本，或仅 JPEG 行及其私有全分辨率文件）。它不会静默删掉同一配对中另一侧的文件。
 
+## 滤镜预设与 LUT 库（v1.1.0-beta）
+
+v1.1 把创意调色集中到独立第 3 页「滤镜预设」，并在取景框上增加可选的实时滤镜条。取景预览由 GPU 调色；只有明确开启的 JPEG 烘焙才会改变 JPEG 像素，DNG RAW16 永不被烘焙改写。
+
+<p align="center">
+  <img src="docs/media/13_live_filter_strip.png" width="300" alt="取景框上展开的实时滤镜条，显示真实调色缩略图、强度滑杆与 JPEG 烘焙开关">
+  <img src="docs/media/14_settings_look_presets.png" width="300" alt="第 3 页滤镜预设：原图加 8 款内置胶片预设、强度滑杆和私有 3D LUT 库">
+</p>
+
+- **原图 + 8 款内置胶片预设**：原图（`off`）、生动、高反差黑白、黑金、胶片暖调、冷青负片、哑光低反差、日系、青橙。旧有四个矩阵系数保持逐字节不变，新预设为克制的标定增量，由 `ThymeLooks` 单一真源驱动。
+- **0–100% 强度**：内置矩阵按强度从恒等矩阵插值到标定风格；自定义 `.cube` 在 AGSL 中把原色与三线性采样结果按强度混合。0% 即原图；GPU 预览与持久化强度同步，调节强度不重建 cube 纹理。假色、波形、直方图、ETTR、灰卡和真 RAW 诊断仍读取未调色路径。
+- **多 `.cube` LUT 库**：保存在应用私有 `files/luts/`，以原子 `manifest.json` 管理，内部文件名由 ID 而非显示名派生。系统文档选择器支持多选导入及逐文件拒绝。严格解析要求 UTF-8、十进制有限数、`LUT_3D_SIZE` **2–33**、文件 **≤4 MB**、DOMAIN 在 `[0,1]` 内且递增、输出在 `[0,1]` 内。支持**收藏、上移/下移排序、重命名、二次确认删除、选择**；删除当前 LUT 立即清除并回到原图。旧单文件 `files/looks/imported.cube` 只迁移一次且不删除源文件；解析缓存 LRU 上限 16。
+- **实时缩略图条**：四向统一固定在取景框右下角，仅按钮图标和方形卡片内容原地旋转。展开后显示真实调色缩略图、强度滑杆与烘焙胶囊。离屏多段遮罩在**左右两侧产生柔边渐隐**并保留内边距，不再硬裁切。仅可见卡片由离屏单源未调色预览按需渲染；原生节流 140 ms，UI 最快每 180 ms 接受一个可见批次。每张卡只有一个 `Image`，直接显示最新不可变位图；无退出层溶解、透明度重置或逐帧缩放脉冲，被替换的已发布位图由 GC 安全回收，绝不定时 `recycle`。收起、暂停时不采样；拍摄/结果提示与非正向假色会收起滤镜条，陀螺仪警告不再锁死；mono108 接管预览时停止彩色滤镜采样并提示 RAW 控制中。
+- **仅 JPEG 的原生 C `-O3` 原地烘焙**：仅在 `jpeg_only` 或 `dng_jpeg` 的配对 JPEG 路径按需启用，使用拍摄快照中的 Look、强度与 LUT。`look_bake_jni.c` 以 **`-O3`** 编入同一 `libthyme_sof3.so`，最多 8 线程按 2×2 色度块原地改写调用方拥有的 12032×9024 NV21；无全幅 ARGB、无帧大小原生 scratch。真机 108MP 实测 Java 堆增量 **5.035–8.805 MB（约 5–9 MB）**，原生变换加 JPEG 编码约 **2.84–4.06 s**。DNG RAW16 与内嵌 IFD0 预览走独立未调色缓冲：烘焙后的 DNG 配对实拍中，保留的 RAW16 临时文件与 DNG payload 逐字节相同，内嵌预览保持原色而配对 JPEG 带暖调。烘焙失败回退原色 JPEG，不丢弃 DNG。
+
+v1.1.0-beta 随后修复三项实测问题：横屏 optical R/P 读数板内移到 **111u** 避开 raw-stack 标记；真实 `gyroWarn` 不再阻塞或强制收起滤镜条；缩略图闪烁通过上述单图、GC 退休发布路径消除。7.4 s 真机录屏无黑帧或亮度塌陷，修复后无新增 RenderThread 崩溃。
+
+## 108MP 单通道黑白 Linear DNG（v1.2.0-beta）
+
+> **这是由 S5KHMX Bayer CFA 在线性域合成的单通道黑白 Linear DNG，不是无 CFA 硬件黑白传感器的原始输出。** 物理传感器仍采集普通 12032×9024 GRBG RAW16 马赛克。mono108 是计算 RAW 的第五个模式，不替代普通 CFA DNG；**27MP/12MP 的 BIN、STACK、HDR 仍是彩色三通道 RGB16 LinearRaw**。
+
+<p align="center">
+  <img src="docs/media/15_mono108_panel.png" width="300" alt="计算 RAW 面板的黑白108模式，显示中性、黄镜、橙镜、红镜、绿镜五档光学滤镜与完整合成声明">
+</p>
+
+### 线性合成与五档权重
+
+mono108 为单帧。原生核按重叠 **256 行条带**、上下 2 行 halo、左右钳制读取原始 RAW16，使用 `pread` 行窗口与最多 8 线程。逐物理 Bayer 站点扣减真实 `linearBlackR/G/B`，在线性域执行精确 **5×5 Malvar-He-Cutler 去马赛克**，按运行时 CFA（实测 GRBG）取色；白平衡增益取自 `AsShotNeutral` 倒数，再与归一化光学滤镜权重混合，按 `scaleK=64` 量化到 `uint16`、`scaledWhite=61376`。同时只驻留一个校正 float band、一个 mono `uint16` band 和一行 scratch，实测工作集 **18,701,888 bytes**，没有全图 float×3/RGB accumulator，Java 堆不持有全幅 RAW。
+
+| 滤镜 | 含义 | 归一化 R/G/B 权重 |
+|---|---|---|
+| `neutral` | 全色中性（Rec.709 权重） | 0.2126 / 0.7152 / 0.0722 |
+| `yellow` | 黄镜 | 0.42 / 0.55 / 0.03 |
+| `orange` | 橙镜 | 0.65 / 0.34 / 0.01 |
+| `red` | 红镜戏剧黑天 | 0.85 / 0.14 / 0.01 |
+| `green` | 绿镜人像 | 0.12 / 0.80 / 0.08 |
+
+所选权重同时驱动 GPU 黑白预览与合成 DNG；配对 JPEG 与 IFD0 预览强制为精确中性灰。彩色滤镜/Look 元数据不进入该路径；离开 mono108 恢复此前彩色预览 Look。
+
+### DNG 容器、标签与 SOF3
+
+输出为 12032×9024 独立 DNG 1.4 LinearRaw：**`SamplesPerPixel=1`、`BitsPerSample=16`（标量）、`PhotometricInterpretation=34892 (LinearRaw)`、`PlanarConfiguration=1`、`BlackLevel=0` 标量、`WhiteLevel=61376` 标量**，压缩为 1（未压缩）或 7（SOF3）。**不写 CFA/Bayer 元数据，不含 OpcodeList2、ColorMatrix、AsShotNeutral、ForwardMatrix、ProfileLook/ProfileName**；保留 Orientation、裁切与用户主动开启的 EXIF/Artist/Copyright/GPS。没有 Bayer LSC opcode 或色彩矩阵。
+
+SOF3 为 **1692 个单分量 256×256、16-bit predictor-1 tile**（47×36，右/下补零），按编解码设计为无损。相对 217,153,536 B 未压缩载荷，真实 neutral 标板 SOF3 payload **145,073,481 B，省 33.19%**；彩色桌面 neutral/red/green payload 为 **139,012,893 / 139,761,495 / 139,244,724 B，分别省 35.98% / 35.64% / 35.88%**。对应 DNG 文件 neutral 标板 145,259,033 B，彩色场景 139.17–139.92 MB。真机未压缩合成 2.63 s，SOF3 合成+编码 4.04–5.88 s，Java 堆增量 3.49–10.09 MB，均为 8 原生线程。
+
+### 第三方解码与滤镜实测
+
+五份真机 DNG 为：neutral 未压缩标板、neutral SOF3 标板、彩色桌面 neutral/red/green SOF3。**LibRaw 0.22.2（rawpy 0.28.0）**全部识别为 `RawType.Flat`、`num_colors=1`、raw 形状 `(9024,12032) uint16`，postprocess 为 `(9024,12032,1)` 真单通道。**darktable 5.6.2 全部 5/5 导出成功**；darktable PNG 是 RGB 容器，通道最大差 ≤1/255（平均范围约 2.7e-5，超过 1/255 的像素为 0），属于输出取整，不是源文件带色。所有配对 JPEG 与内嵌 IFD0 预览精确 `R==G==B`、最大通道范围 0，Orientation 与 RAW 一致。100% 标板裁切为真实噪点、连续边缘，无 Bayer 棋盘格。
+
+<p align="center">
+  <img src="docs/media/16_mono108_filters_compare.png" width="100%" alt="同一彩色桌面场景经 LibRaw 解码的 mono108 中性、红镜、绿镜对比；红镜压暗蓝色模型并提亮暖粉耳机，绿镜保留蓝色层次">
+</p>
+
+neutral/red/green 为不同真实拍摄帧，因此每帧先除以同帧中性墙面 ROI 归一化。相对 neutral，红镜使蓝色模型 ROI **−31.30%**、粉色耳机 **+14.22%**；绿镜使蓝色 ROI **+5.57%**；黄色鼠标变化较小。这些是顺序帧墙面归一化的相对 ROI 趋势，**不是认证灰卡绝对色度测量**。
+
+<p align="center">
+  <img src="docs/media/17_mono108_detail_100pct.png" width="520" alt="neutral SOF3 黑白样张中心 1000×1000 原生像素未缩放裁切，显示连续标板边缘与真实颗粒，无 Bayer 棋盘格">
+</p>
+
+上图为 **1000×1000 原生像素、不缩放**的 100% 中心裁切；仓库展示副本压缩为 128 级灰度调色板以控制体积。未压缩与 SOF3 neutral 标板是两次独立实拍（Pearson r 0.9997367，MAE 0.729/255），不声称同帧 bit-exact 编解码对照。
+
 ## 架构
 
 | 层 | 主要路径 | 职责 |
@@ -138,7 +201,7 @@ Thyme108 会写入 RAW 处理软件解释这次拍摄所需的数据，并清楚
 | **宿主与入口** | `app/src/main/AndroidManifest.xml`，`ComposeCameraActivity.java` | 导出的竖屏启动器 `app.thyme108.compose`；Camera2 预览之上的透明原生 Compose 视图；Java 开屏视图；生命周期、陀螺仪与审阅宿主。 |
 | **相机引擎** | `app.camprobe.LegacyActivity`，`ThymeExposureController`，`ThymeB2Bridge`，`ThymeDngWriter`，`ThymeDngMetadata`，`ThymeRawStats`，`ThymeSof3`，`ThymeLinearRaw`，`ThymeWbCalib`，`ThymeLsc` | 预览与静态拍摄、手动/自动曝光监督、受保护的 sysfs 监督器、RAW 桥接、DNG 封装、校准、原生编解码器与诊断。 |
 | **稳定的 Java 契约** | `app/src/main/java/app/thyme108/compose/bridge/CameraBridge.java`，`NativeCameraBridge.java` | 48 个方法的纯 Java 相机契约，及其 193 个键的 `poll()` 快照兼容面。Kotlin UI 观察该契约，而不直接拥有 Camera2。 |
-| **Compose UI 与状态** | `app/src/main/kotlin/app/thyme108/compose/`（`CameraShellHost`，`bridge/CameraState`，`ui/camera`，`ui/settings`，`ui/review`，`ui/theme`） | Material 3 Expressive 相机界面、参数标尺、叠加层、抽屉、双页设置、Quick Review、有状态序列化、六套主题与动效。 |
+| **Compose UI 与状态** | `app/src/main/kotlin/app/thyme108/compose/`（`CameraShellHost`，`bridge/CameraState`，`ui/camera`，`ui/settings`，`ui/review`，`ui/theme`） | Material 3 Expressive 相机界面、参数标尺、叠加层、抽屉、实时滤镜条、三页设置（相机/专业/滤镜预设）、Quick Review、六套主题与动效。`CameraState` 是 `CameraBridge.poll()` 的只读类型化视图。 |
 | **原生编解码器** | `app/src/main/jni/sof3_jni.c`，`sof3_k2_core.h`，`linear_raw_jni.c` | 由 Gradle 任务 `buildThymeSof3` 在构建时编译进 `libthyme_sof3.so`；SOF3 tile 编码器、LinearRaw 流式分箱/堆叠/HDR 及 RAW 分析。不追踪预构建 `.so`。 |
 | **Release 防护约束** | `app/build.gradle.kts`，`app/proguard-rules.pro`，`res/raw/keep.xml`，`res/xml/network_security_config.xml` | 版本、可选外部签名、R8 代码/资源缩减、JNI/反射 keep 规则、动态开屏资源保留规则，以及仅限回环的明文策略。 |
 
@@ -160,7 +223,7 @@ Thyme108 会写入 RAW 处理软件解释这次拍摄所需的数据，并清楚
 | **手动对焦工具** | 拖动 `F` 标尺可显示 **3.33× 表观中心放大镜**，画面取自受租约保护的预览 ROI，松手后不久收回——它是观察辅助，不会裁切所保存的 RAW。全宽对焦标尺估算景深；在无穷远处，截图状态显示琥珀色菱形及内联说明 `景深 3.21m–∞ · ◆超焦距3.21m · 估CoC≈0.0083mm`。DOF 是光学估算，并非对场景的测量。 | `05`, `06` |
 | **计算 RAW 面板** | 原位形变展开 OFF / BIN / STACK / HDR，BIN 系数 2×2·27MP 或 3×3·12MP，以及堆叠帧数。这是上文原生 LinearRaw 的入口。最终 Release 实测：BIN 2×2；STACK3/HDR 未重拍。 | `02` |
 | **Quick Review** | 原生 Compose 叠层从真实缩略图矩形形变至全屏，提供 FIT 预览、加载状态，随后在全分辨率 JPEG 上进行 100% 区域检查与平移。三种随输出模式变化的信息卡，以及联动删除。最终 Release 视频重新演示了完整的打开 → FIT → 100% 加载/平移 → 关闭流程。 | `07`, `08`, `12` |
-| **外观设置** | 双页设置（`相机设置` / `专业控制`）。六套深色调色板——**Iris 鸢尾、Lagoon 潮汐、Graphite 石墨、Pine 松针、Ember 赤陶、Blueprint 蓝图**——为整套 UI 重新着色。动效提供 `expressive ↔ standard` 节奏与 `fast / medium / slow` 速度，持久化并全局生效；开屏速度单独设置。 | `09` |
+| **外观与三页设置** | 三页签：相机设置 / 专业控制 / 滤镜预设。六套深色调色板——**Iris 鸢尾、Lagoon 潮汐、Graphite 石墨、Pine 松针、Ember 赤陶、Blueprint 蓝图**——为整套 UI 重新着色。动效提供 `expressive ↔ standard` 节奏与 `fast / medium / slow` 速度；开屏速度单独设置。 | `09`, `14` |
 | **专业控制** | Blueprint 主题的 Pro 页面包括画幅标记、假色/波形图、预览 Look（黑白、暖调/冷调胶片、哑光、受支持 API 上的自定义 3D LUT；仅预览）、可选 DNG Look 元数据、校准手动 WB + 灰卡采样、AWB-L、AE-L、独立测光、最低快门、半自动 ETTR 高光保护、陀螺仪防抖提醒、三脚架稳态快门、包围对焦和计算 RAW。已实现的控制项并非都在最终 R8 包上逐项重新验收；参见限制。 | `10` |
 | **预设与 SAF** | C1–C3 保存具名参数预设。Pro 设置可通过 Android 系统文档选择器将它们导出为严格的 `schemaVersion=1` JSON，并可重新导入。Phase 5A 在重置后往返验证了一个真实 C3；导入参数与导出的 JSON 匹配，且当前相机状态保持不变。备份是普通 JSON，并非经过签名或加密的秘密数据。 | `03`, `10`（入口） |
 | **Root 实验室工具** | 仅有两个可选启用的开关：**曝光窗口关背光**与**低温限流充电**。每次开启都需要主题化确认框，说明用途、精确 sysfs 节点和恢复方式；取消/失败则保持 OFF。关闭时无需 UI 确认。 | `11` |
@@ -209,7 +272,7 @@ Thyme108 会写入 RAW 处理软件解释这次拍摄所需的数据，并清楚
 
 ### 环境要求
 
-- **JDK 17+**。经验证的 Phase 5A 构建使用 **Eclipse Temurin JDK 21.0.13**。Java/Kotlin 字节码目标为 Java 17。
+- **JDK 17+**。v1.2.0-beta 发布前构建使用 **Eclipse Temurin JDK 21.0.13**。Java/Kotlin 字节码目标为 Java 17。
 - **Android SDK**，配置为 **compileSdk 37.1**、`minSdk 29`、`targetSdk 33`。Gradle 会在首次构建时联网解析 AndroidX/Compose 依赖。
 - **Android NDK r28+**，并导出为 `ANDROID_NDK_HOME`。验证过的本地 NDK 是 **r28.0.13004108**。任务 `buildThymeSof3` 会调用 NDK 的 `aarch64-linux-android29-clang`，使用 `-O3 -pthread` 与 16 KB 页大小对齐来生成 arm64-v8a 库。
 - 工具链版本已固定：Gradle wrapper **9.6.0**、Android Gradle Plugin **9.5.3**（内置 Kotlin；不要应用旧的 `org.jetbrains.kotlin.android` 插件）、Kotlin Compose 插件 **2.5.0**、Compose BOM **2026.12.00**。参见 [`gradle/libs.versions.toml`](gradle/libs.versions.toml) 和 [`app/build.gradle.kts`](app/build.gradle.kts)。
@@ -239,31 +302,47 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 
 成功的 Debug 构建会报告 `BUILD SUCCESSFUL` 并写出 `app/build/outputs/apk/debug/app-debug.apk`；启动后会显示冷启动开屏，随后进入取景器。在原厂硬件上 UI 可以运行，但真正的 RAW 拍摄还额外需要上述设备前提。POSIX 包装脚本等价（`./gradlew assembleDebug --stacktrace`）。`buildThymeSof3` 会在 debug/release JNI 合并任务之前自动运行，也可用 `.\gradlew.bat buildThymeSof3` 单独调用。生成的 native 输出位于 `app/build/generated/jniLibs/arm64-v8a/libthyme_sof3.so`；APK 位于 `app/build/outputs/apk/` 下。Gradle 缓存、APK、`.so` 文件和 `local.properties` 均被忽略，不得提交。
 
-上一次本地 Phase 5A 构建使用：
+v1.2.0-beta 发布前正式签名构建使用：
 
 ```powershell
-.\gradlew.bat clean assembleRelease assembleDebug --no-build-cache --stacktrace
+.\gradlew.bat clean assembleRelease --console=plain
 ```
 
-它以退出码 0 完成，并从同一源码修订生成了 3,847,944-byte 的 R8 Release APK。本 Beta 没有宣称运行过托管 CI。
+构建以退出码 0 完成，R8、资源收缩与 `buildThymeSof3 -O3` 均生效；正式签名 APK 保存在 Git 外。本 Pre-release 未宣称运行托管 CI。
 
-### 可选外部签名
+### 正式本地签名（仅环境变量）
 
-直接运行 `assembleRelease` 得到的是未签名包。要生成可安装的 Release 供**本地测试**，Gradle 脚本只从进程环境或外部 Gradle 属性读取可选的 `releaseTest` 配置；仓库中没有硬编码路径、keystore 文件或密码：
+没有完整签名环境时，直接 `assembleRelease` 仍回退 unsigned。正式本地签名只从**临时进程环境变量**读取，不读取仓库内属性，不含硬编码 keystore 路径、alias 或密码：
 
 ```powershell
-# Example values only. Put the real keystore outside the repository.
-$env:THYME_RELEASE_TEST_STORE_FILE = "C:\keys\thyme-release.jks"
-$env:THYME_RELEASE_TEST_STORE_PASSWORD = "<store-password>"
-$env:THYME_RELEASE_TEST_KEY_ALIAS = "<key-alias>"
-$env:THYME_RELEASE_TEST_KEY_PASSWORD = "<key-password>"
+# 仅占位符；请将正式 keystore 放在仓库外。
+$env:THYME_KEYSTORE_PATH = "<path-to-external-release-jks>"
+$env:THYME_KEYSTORE_PASS = "<store-password>"
+$env:THYME_KEY_ALIAS = "<key-alias>"
+$env:THYME_KEY_PASS = "<key-password>"
 
 .\gradlew.bat clean assembleRelease --stacktrace
 ```
 
-等价的 project properties 为 `thyme.releaseTest.storeFile`、`thyme.releaseTest.storePassword`、`thyme.releaseTest.keyAlias`、`thyme.releaseTest.keyPassword`。名称 `releaseTest` 沿自 QA：Phase 5A 使用临时本地测试证书验证 R8，并证明 `adb install -r` 可覆盖已安装的测试构建。该测试签名**不是**生产分发身份。维护者必须用自己的正式发布密钥为任何公开发布的 APK 签名，并重新验证签名产物；绝不要提交密钥、密码、`local.properties` 或 APK。
+四个变量齐全时在内存中创建 `officialRelease` 配置并优先使用。v1.2.0-beta 的 Gradle 配置启用 v2/v3；本次发布前实测产物由维护者外部 4096-bit RSA 证书签名并用 `apksigner verify --verbose --print-certs` 核验。旧 `releaseTest` 仅保留作 QA 临时证书通道，不是生产身份。绝不要提交密钥、密码、`local.properties`、APK/AAB 或编译 `.so`。
 
 ## 已测得的 Release 证据
+
+### v1.2.0-beta 发布前正式包
+
+| 项目 | 实测结果 |
+|---|---|
+| 正式本地签名 APK | **3,998,136 bytes**，SHA-256 `f3c0744968415f64cda2160709cd191dcf3ed51a8f7fa0fbf85d2a87f6e2fa7e`。由源码执行 `clean assembleRelease`，含 R8、资源收缩与 NDK `-O3`，由外部正式 keystore 签名；文件保存在 Git 外。 |
+| 签名 | `apksigner verify --verbose --print-certs`：**Verifies**，v3=true，v2=false，v1=false，v3.1/v4=false；单签名者 `CN=L1daye`，RSA 4096-bit，证书 SHA-256 `021f5f7ec2d801cbb0b46fb175cbcf09b34fed6cd50a7e2dc3cfa537ad0cd9a7`。`zipalign -c -P 16 -v 4` 通过。 |
+| Badging | `app.thyme108.compose`，versionCode 21，versionName `1.2.0-beta`，minSdk 29 / targetSdk 33，无 `debuggable`。 |
+| Release 隔离 | 单 `classes.dex`；`V110DebugHarness`、各 suite 方法、`debug.thyme`、MCP bridge/job、SOF3 调试 latch 在 Release DEX 均 0 命中；既有未引用 JNI 名 `nativeDebugProp` 按 keep 规则保留 1 处。 |
+| v1.1 JPEG 烘焙 | 真机 108MP Java 堆增量 **5.035–8.805 MB**，原生变换+JPEG 编码约 **2.84–4.06 s**；烘焙后 DNG RAW16 payload 与保留 RAW16 临时文件逐字节相同，IFD0 预览未调色。 |
+| v1.2 mono108 | 五份真机 DNG；原生工作集 **18,701,888 bytes**；未压缩合成 2.63 s，SOF3 合成+编码 4.04–5.88 s，堆增量 3.49–10.09 MB；payload 省 **33.19%–35.98%**；LibRaw 全部单通道，darktable 5/5。 |
+| 最终小修验证边界 | mono108 系统 Toast 缩短为 `计算 RAW · 黑白 · 108MP`，完整声明仍在面板/设置/snapshot；瞬时 `PreviewHint` 跟随四向最短路径旋转。最终源码清理与签名改动经 Debug/Release 构建、R8、DEX 与代码路径核查；本次未连接手机，未在最终签名 APK 上重拍四向。 |
+
+### 历史基线：v1.0.0-beta（versionCode 18）
+
+以下 Phase 5A 证据保留为历史实测，不代表 v1.2 正式包重新逐项测试。
 
 Phase 5A 验收在 **`v1.0.0-beta` / versionCode 18**、application id `app.thyme108.compose` 上执行。以下列出关键实测事实，便于审计本 README 中的声明，并同时标明其限制。
 
@@ -283,13 +362,16 @@ Phase 5A 验收在 **`v1.0.0-beta` / versionCode 18**、application id `app.thym
 ## 设备范围与 Beta 限制
 
 - **仅限一款手机。** Xiaomi Mi 10S（`thyme`，S5KHMX）是唯一目标。传感器校准表、GRBG 相位、B2 remosaic 交接、RAW16 尺寸和 root 节点名称都与硬件绑定。`minSdk 29` 只是构建清单事实，并非对其他 Android 手机的兼容性承诺。受测设备运行 Android 13。
-- **Beta 品质。** `v1.0.0-beta` 是 Pre-release。在稳定版之前，API、文件格式和设置可能改变。此前没有公开发布的稳定版，也不提供迁移保证。
+- **Beta 品质。** `v1.2.0-beta` 是 Pre-release。在稳定版之前，API、文件格式和设置可能改变；尚无公开发布的稳定版或迁移保证。
 - **RAW 环境必须刷入模块。** 真正的 108MP DNG 需要 KernelSU，加上已启用的 **Thyme108 B2 Proxy `v0.3-dma-sync-integrity`** 模块，以及为已安装应用 UID 授予的超级用户请求。使用新签名证书重新安装会改变该 UID，因此您可能需要在 KernelSU Manager 中再次授权。本仓库既不包含 root 安装器，也不包含模块二进制。缺少模块/授权时应用会回退到普通 JPEG；在未修改或未安装模块的手机上，不得把它呈现为 RAW 拍摄。
 - **Root 开关可选且范围很窄。** 只有两个功能开关会调用 Root：曝光窗口关背光与低温限流充电。二者默认关闭且需要确认。其保护措施见下文。这项“仅两个可选开关”的说明并不取消上文的 B2 前提。
 - **覆盖范围是明确的。** 最终 R8 包重新验证了完整开屏、钩子隔离、SOF3、BIN 2×2、真实双存/Quick Review 以及整段录制演示。更广泛的交互覆盖（三种模式、LSC 配合 SOF3、主题/动效、Root 授权、SAF 往返、对焦放大镜、假色、测光叠加层）主要来自修复开屏资源 keep 之前的 R8 候选。正因如此，`01–12` 截图标为候选构建。没有任何说法称最终包重跑过每一个较早的子测试。
 - **未在 Release 中实测的项目。** STACK 3/5 帧与三曝光 HDR 未在 Release 验证中重拍，因为未确认固定三脚架。BIN 2×2 已实测；3×3、包围对焦、每条自定义 LUT 分支以及每种可能的旧版预设/恶意输入，没有在最终包上逐项重新认证。可选琥珀色陀螺仪警告图未拍摄。
 - **RAW 计算不保证画质。** Linear DNG 各模式以空间分辨率或采集时间换取不同的 RGB16 输出。它们是工具，并不声称某种算法适合所有场景。性能数字来自对一台已预热手机、单个时间窗口的观测，不是通用的电池或热工保证。
 - **发布二进制留在 Git 之外。** 归档的 Phase 5A QA APK 使用了一次性本地证书。正式发行签名的 APK 使用维护者的外部密钥另行构建/交付，并在发布前验证。签名 APK、可刷入模块 ZIP 和 31 MB MP4 都不被追踪；它们属于 GitHub Release 资产，校验和记录在 `SHA256SUMS.txt`。
+- **mono108 证据边界。** Neutral、Red、Green 各自完成真机实拍；Yellow、Orange 已在同一加权合成路径实现，但**未各自单拍**。红/绿 ROI 数字来自不同顺序帧经同帧墙面 ROI 归一化，不是认证灰卡或绝对色度测量。SOF3 与未压缩 neutral 标板也是两次独立拍摄，不声称同帧 bit-exact 编解码比较。
+- **mono108 不是硬件黑白传感器。** 它由 Bayer CFA 在线性域合成单通道；普通 CFA DNG 路径不变，27MP/12MP BIN、STACK、HDR 仍是彩色三通道 RGB16 LinearRaw。
+- **滤镜覆盖与 Pre-release。** v1.1 JPEG 烘焙实测覆盖真机 108MP 暖调、自定义 LUT、黑白与故障回退，不代表最终 v1.2 包逐一认证所有 LUT/旧预设；新增可选 `rawMonoFilter` 后未单独重跑 C1–C3 导入导出交互。正式签名包仍须维护者装机检查后再决定 push/tag/发布。
 
 ## 安全与隐私
 

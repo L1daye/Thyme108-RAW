@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.0.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="バージョン v1.0.0-beta"></a>
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.2.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="バージョン v1.2.0-beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="ライセンス GPL-3.0"></a>
   <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="スタック: Kotlin + Jetpack Compose M3E">
   <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="デバイス: Xiaomi thyme / S5KHMX">
@@ -15,12 +15,14 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong></p>
 
-**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、そこに可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ RGB16 演算出力を加えます。汎用カメラアプリではなく、特定のデバイスに特化した **v1.0.0-beta プレリリース**です。
+**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ演算出力を加えます。本 **v1.2.0-beta / versionCode 21 プレリリース**は、v1.1 のフィルタープリセット、マルチ LUT ライブラリ、ライブサムネイルストリップ、JPEG 専用ネイティブベイクに加え、v1.2 の 108MP 単チャンネルモノクロ Linear DNG を追加します。特定デバイス向けであり、汎用カメラではありません。
 
 ## 目次
 
 - [Thyme108 RAW が存在する理由](#thyme108-raw-が存在する理由)
 - [RAW と画像処理パイプライン](#raw-と画像処理パイプライン)
+- [フィルタープリセットと LUT ライブラリ（v1.1.0-beta）](#フィルタープリセットと-lut-ライブラリv110beta)
+- [108MP モノクロ Linear DNG（v1.2.0-beta）](#108mp-モノクロ-linear-dngv120beta)
 - [アーキテクチャ](#アーキテクチャ)
 - [この Beta でできること](#この-beta-でできること)
 - [スクリーンショットツアー](#スクリーンショットツアー)
@@ -131,6 +133,67 @@ Thyme108 は RAW 現像側が撮影を解釈するために必要なデータを
   - **DNG のみ：** シングル IFD 用のプロフェッショナル向けプレースホルダー。埋め込み JPEG プレビューがないため 100% は無効ですが、DNG には引き続き真の RAW 統計が含まれます。
 - **連動削除は明示的です。** 撮影を削除すると再確認のうえ、モードに応じて対応する MediaStore 行とプライベート作業コピーを削除します（DNG + JPEG + プライベートコピー、または JPEG のみの行とそのプライベートなフル解像度ファイル）。ペアのもう片方を知らないうちに消すことはありません。
 
+## フィルタープリセットと LUT ライブラリ（v1.1.0-beta）
+
+v1.1 はクリエイティブなグレーディングを独立した 3 番目の設定ページ「フィルタープリセット」に集約し、ビューファインダー上に任意のライブフィルターストリップを追加しました。プレビューは GPU で処理され、明示的に有効化した JPEG ベイクだけが JPEG 画素を変更します。DNG RAW16 は決してベイクされません。
+
+<p align="center">
+  <img src="docs/media/13_live_filter_strip.png" width="300" alt="実際にグレーディングされたサムネイル、強度スライダー、JPEG ベイクトグルを備えた展開状態のライブフィルターストリップ">
+  <img src="docs/media/14_settings_look_presets.png" width="300" alt="オリジナルと 8 種の内蔵フィルムプリセット、強度スライダー、プライベート 3D LUT ライブラリを表示する 3 番目の設定ページ">
+</p>
+
+- **オリジナル + 8 種の内蔵フィルムルック**：オリジナル（`off`）、ビビッド、ハイコントラスト白黒、ブラックゴールド、ウォームフィルム、クールシアンネガ、フェードマット、ジャパニーズフレッシュ、ティール＆オレンジ。従来の 4 マトリクス係数はバイト単位で不変、新しいルックは控えめなキャリブレーション追加で、`ThymeLooks` が単一ソースです。
+- **0–100% 強度**：内蔵ルックは恒等行列からキャリブレーション済みルックへ補間し、カスタム `.cube` は AGSL 内でオリジナルと三線形サンプリング結果を強度で混合します。0% は原画と同一。GPU プレビューと保存強度が連動し、強度変更でキューブテクスチャを再構築しません。偽色、波形、ヒストグラム、ETTR、グレーカード、真 RAW 診断は未グレーディング経路を読みます。
+- **マルチ `.cube` LUT ライブラリ**：アプリ専用 `files/luts/` に保存し、原子的 `manifest.json` で管理、内部ファイル名は表示名ではなく ID から生成。システムドキュメントピッカーは複数選択とファイル単位の拒否に対応します。UTF-8、有限小数、`LUT_3D_SIZE` **2–33**、ファイル **≤4 MB**、増加する DOMAIN と `[0,1]` 内の出力を厳密に検査。**お気に入り、上下並べ替え、名前変更、再確認付き削除、選択**に対応し、選択中の LUT を削除すると即座に原画へ戻ります。旧 `files/looks/imported.cube` は一度だけ移行し元ファイルを残します。解析済みキューブ LRU は最大 16。
+- **固定席のライブサムネイルストリップ**：全姿勢でビューファインダー右下に固定し、アイコンと方形カード内容だけをその場で回転。展開すると実際に色処理されたサムネイル、強度スライダー、ベイクカプセルを表示します。オフスクリーンの多段マスクで**左右両端をソフトにフェード**し、内側パディングを保持します。可視カードだけをオフメインで、オンデマンドの単一未処理プレビューから描画。ネイティブ間隔 140 ms、UI は可視バッチを最短 180 ms 間隔で受理します。各カードは最新の不変ビットマップを表示する 1 つの `Image` のみを持ち、退出層のディゾルブ、透明度リセット、毎フレームのスケールパルスはありません。置換された公開済みビットマップは GC が安全に回収し、タイマーによる `recycle` は行いません。折り畳み・一時停止中はサンプリングせず、撮影/結果ヒントや非正向き偽色はストリップを閉じます。ジャイロ警告はロックしません。mono108 がプレビューを所有する間はカラーストリップのサンプリングを止め、RAW 制御中と案内します。
+- **JPEG 専用ネイティブ C `-O3` インプレースベイク**：`jpeg_only` または `dng_jpeg` のペア JPEG だけに、撮影時スナップショットのルック・強度・LUT を適用します。`look_bake_jni.c` は同じ `libthyme_sof3.so` に **`-O3`** で組み込まれ、最大 8 スレッドが 2×2 クロマブロック単位で呼び出し側所有の 12032×9024 NV21 をインプレース更新。フルフレーム ARGB もフレームサイズのネイティブスクラッチもありません。実機 108MP で Java ヒープ増分 **5.035–8.805 MB（約 5–9 MB）**、ネイティブ変換+JPEG エンコード約 **2.84–4.06 s**。DNG RAW16 と埋め込み IFD0 プレビューは独立した未グレーディングバッファから書かれ、ベイク済み DNG の RAW16 payload は保持 RAW16 一時ファイルとバイト単位で一致、埋め込みプレビューは原色のままペア JPEG だけがウォーム調を持ちました。ベイク失敗時は原色 JPEG にフォールバックし DNG を破棄しません。
+
+v1.1.0-beta の追補では、横画面の optical R/P 読み取り板を **111u** へ内側に移動して raw-stack マーカーとの正のクリアランスを確保し、実 `gyroWarn` がフィルターストリップを塞いだり強制収納したりしないよう修正し、上記の単一画像・GC 回収方式でサムネイルのちらつきを除去しました。7.4 s の実機 screenrecord で黒フレームや輝度崩壊はなく、修正後の新規 RenderThread クラッシュもありません。
+
+## 108MP モノクロ Linear DNG（v1.2.0-beta）
+
+> **これは S5KHMX Bayer CFA から線形領域で合成した単チャンネル・モノクロ Linear DNG であり、CFA を持たないハードウェア・モノクロセンサーの出力ではありません。** 物理センサーは従来どおり 12032×9024 GRBG RAW16 モザイクを取得します。mono108 は計算 RAW の第 5 モードで、通常の CFA DNG 経路を置き換えず、**27MP/12MP の BIN・STACK・HDR は引き続き 3 チャンネル・カラー RGB16 LinearRaw**です。
+
+<p align="center">
+  <img src="docs/media/15_mono108_panel.png" width="300" alt="中性・イエロー・オレンジ・レッド・グリーンの 5 種光学フィルターと完全な合成声明を表示する計算 RAW の mono108 パネル">
+</p>
+
+### 線形合成と 5 種の光学フィルター重み
+
+mono108 は単一フレームです。ネイティブコアは重なり合う **256 行バンド**、上下 2 行の補間ハロー、左右クランプ、`pread` 行ウィンドウ、最大 8 スレッドで元の RAW16 を読みます。各 Bayer サイトから実際の `linearBlackR/G/B` を差し引き、線形領域で厳密な **5×5 Malvar-He-Cutler デモザイク**を行い、実行時 CFA（実測 GRBG）に従いチャンネルを選択。`AsShotNeutral` の逆数ゲインと正規化した光学フィルター重みを混合し、`scaleK=64` で `uint16` に量子化、`scaledWhite=61376`。同時に存在するのは補正済み float バンド 1 本、モノ `uint16` バンド 1 本、1 行スクラッチのみで、実測作業セット **18,701,888 bytes**。全画面 float×3/RGB アキュムレータはなく、Java ヒープに全 RAW フレームを保持しません。
+
+| フィルター | 意味 | 正規化 R/G/B 重み |
+|---|---|---|
+| `neutral` | Rec.709 系の全色中性 | 0.2126 / 0.7152 / 0.0722 |
+| `yellow` | イエローフィルター | 0.42 / 0.55 / 0.03 |
+| `orange` | オレンジフィルター | 0.65 / 0.34 / 0.01 |
+| `red` | 赤フィルターのドラマチックな暗空モノクロ | 0.85 / 0.14 / 0.01 |
+| `green` | 緑フィルターのポートレートモノクロ | 0.12 / 0.80 / 0.08 |
+
+選択した重みは GPU モノクロプレビューと合成 DNG の両方を駆動し、ペア JPEG と IFD0 プレビューは正確な中性グレーに固定されます。カラーフィルター/Look メタデータはこの経路に入らず、mono108 を離れると以前のカラー事前表示ルックへ戻ります。
+
+### DNG コンテナ、タグ、SOF3
+
+出力は 12032×9024 の単体 DNG 1.4 LinearRaw です。**`SamplesPerPixel=1`、`BitsPerSample=16`（スカラー）、`PhotometricInterpretation=34892 (LinearRaw)`、`PlanarConfiguration=1`、`BlackLevel=0` スカラー、`WhiteLevel=61376` スカラー**、圧縮は 1（非圧縮）または 7（SOF3）。**CFA/Bayer メタデータは書かず、OpcodeList2、ColorMatrix、AsShotNeutral、ForwardMatrix、ProfileLook/ProfileName を含みません**。Orientation、クロップ、任意で有効化した EXIF/Artist/Copyright/GPS は保持します。Bayer LSC opcode や色マトリクスも書きません。
+
+SOF3 は **1692 個の単成分 256×256、16-bit predictor-1 タイル**（47×36、右/下パディング）で、コーデック設計上ロスレスです。217,153,536 B の非圧縮ペイロードに対し、実撮影の neutral チャートはペイロード **145,073,481 B で 33.19% 減**、カラー卓上シーンの neutral/red/green は **139,012,893 / 139,761,495 / 139,244,724 B で 35.98% / 35.64% / 35.88% 減**。DNG ファイルは neutral チャート 145,259,033 B、カラーシーン 139.17–139.92 MB。実機で非圧縮合成 2.63 s、SOF3 合成+エンコード 4.04–5.88 s、Java ヒープ増分 3.49–10.09 MB、いずれもネイティブ 8 スレッドです。
+
+### 独立デコードと実測フィルター応答
+
+実撮影 5 件は neutral 非圧縮チャート、neutral SOF3 チャート、カラー卓上シーンの neutral/red/green SOF3。**LibRaw 0.22.2（rawpy 0.28.0）**はすべて `RawType.Flat`、`num_colors=1`、raw 形状 `(9024,12032) uint16`、postprocess 後 `(9024,12032,1)` の真の単チャンネル。**darktable 5.6.2 は 5/5 すべて書き出し成功**。darktable の PNG は RGB コンテナですが、チャンネル差は最大 1/255（平均範囲約 2.7e-5、1/255 を超える画素 0）で、出力丸めによるもので原データに色はありません。ペア JPEG と埋め込み IFD0 プレビューはすべて正確な `R==G==B`、最大チャンネル範囲 0、Orientation は RAW と一致。100% チャートクロップは実センサー粒状と連続したエッジを示し、Bayer チェッカーボードはありません。
+
+<p align="center">
+  <img src="docs/media/16_mono108_filters_compare.png" width="100%" alt="同じカラー卓上シーンを LibRaw でデコードした mono108 の中性・赤・緑の比較。赤は青い模型を暗くし暖かいピンクのヘッドホンを明るくし、緑は青の階調を保つ">
+</p>
+
+neutral/red/green は別々の実撮影フレームなので、各フレームを同じフレーム内の中性壁 ROI で正規化して比較しました。neutral に対し、赤フィルターは青い模型 ROI **−31.30%**、ピンクのヘッドホン **+14.22%**、緑フィルターは青い ROI **+5.57%**、黄色いマウスは小さな変化でした。これは順次撮影フレームの壁正規化した相対 ROI 傾向であり、**認定グレーカードによる絶対色度測定ではありません**。
+
+<p align="center">
+  <img src="docs/media/17_mono108_detail_100pct.png" width="520" alt="neutral SOF3 モノクロ撮影の中心 1000×1000 ネイティブ画素を無縮小で切り出し、連続するチャートエッジと実粒状を示し Bayer チェッカーボードはない">
+</p>
+
+上の 100% チャートクロップは **1000×1000 ネイティブ画素をリサンプルせず**表示しています。リポジトリ容量のため文書用コピーは 128 階調グレーパレットに圧縮しています。非圧縮と SOF3 の neutral チャートは同じターゲットの別撮影であり（Pearson r 0.9997367、MAE 0.729/255）、同一フレームの bit-exact コーデック比較ではありません。
+
 ## アーキテクチャ
 
 | レイヤー | 主なパス | 責務 |
@@ -138,7 +201,7 @@ Thyme108 は RAW 現像側が撮影を解釈するために必要なデータを
 | **ホストとエントリー** | `app/src/main/AndroidManifest.xml`、`ComposeCameraActivity.java` | エクスポートされた縦向きランチャー `app.thyme108.compose`。Camera2 プレビュー上の透過ネイティブ Compose View、Java のスプラッシュ View、ライフサイクル、ジャイロスコープ、レビューホスト。 |
 | **カメラエンジン** | `app.camprobe.LegacyActivity`、`ThymeExposureController`、`ThymeB2Bridge`、`ThymeDngWriter`、`ThymeDngMetadata`、`ThymeRawStats`、`ThymeSof3`、`ThymeLinearRaw`、`ThymeWbCalib`、`ThymeLsc` | プレビューと静止画撮影、手動／自動露出の監視、保護された sysfs スーパーバイザー、RAW ブリッジ、DNG パッケージング、キャリブレーション、ネイティブコーデック、診断。 |
 | **安定した Java 契約** | `app/src/main/java/app/thyme108/compose/bridge/CameraBridge.java`、`NativeCameraBridge.java` | 48 メソッドの純 Java カメラ契約と、その 193 キーの `poll()` スナップショット互換サーフェス。Kotlin UI は Camera2 を所有せず、この契約を観測します。 |
-| **Compose UI と状態** | `app/src/main/kotlin/app/thyme108/compose/`（`CameraShellHost`、`bridge/CameraState`、`ui/camera`、`ui/settings`、`ui/review`、`ui/theme`） | Material 3 Expressive のカメラ画面、パラメータールーラー、オーバーレイ、ドロワー、2 ページ設定、Quick Review、状態のシリアライズ、6 テーマ、モーション。 |
+| **Compose UI と状態** | `app/src/main/kotlin/app/thyme108/compose/`（`CameraShellHost`、`bridge/CameraState`、`ui/camera`、`ui/settings`、`ui/review`、`ui/theme`） | Material 3 Expressive のカメラ画面、パラメータールーラー、オーバーレイ、ドロワー、ライブフィルターストリップ、3 ページ設定（カメラ／Pro／フィルタープリセット）、Quick Review、6 テーマ、モーション。`CameraState` は `CameraBridge.poll()` の読み取り専用型付きビュー。 |
 | **ネイティブコーデック** | `app/src/main/jni/sof3_jni.c`、`sof3_k2_core.h`、`linear_raw_jni.c` | Gradle 時に `buildThymeSof3` が `libthyme_sof3.so` へビルド。SOF3 タイルエンコーダー、LinearRaw のストリーミング bin／stack／HDR、RAW 解析。ビルド済み `.so` は追跡されません。 |
 | **Release ガードレール** | `app/build.gradle.kts`、`app/proguard-rules.pro`、`res/raw/keep.xml`、`res/xml/network_security_config.xml` | バージョン、任意の外部署名、R8 のコード／リソース縮小、JNI／リフレクションの keep ルール、動的スプラッシュの keep ルール、ループバック限定の平文通信ポリシー。 |
 
@@ -160,7 +223,7 @@ Thyme108 は RAW 現像側が撮影を解釈するために必要なデータを
 | **マニュアルフォーカスツール** | `F` ルーラーをドラッグすると、リースで保護されたプレビュー ROI から取り出した **見かけ倍率 3.33× の中央拡大ルーペ**を表示でき、指を離すとほどなく引っ込みます。保存 RAW をクロップするのではなく、表示の補助です。全幅フォーカスルーラーは被写界深度を推定し、無限遠でのスクリーンショット状態では琥珀色のダイヤモンドが `景深 3.21m–∞ · ◆超焦距3.21m · 估CoC≈0.0083mm` とインラインで表示されます。DOF は光学上の推定値であり、シーンの実測値ではありません。 | `05`、`06` |
 | **計算 RAW パネル** | その場でモーフするパネルから OFF／BIN／STACK／HDR、BIN 係数 2×2·27MP または 3×3·12MP、スタックフレーム数を選べます。前述のネイティブ LinearRaw への入口です。最終 Release の実測は BIN 2×2 のみで、STACK3／HDR は再撮影していません。 | `02` |
 | **Quick Review** | 実際のサムネイル矩形から全画面へ広がるネイティブ Compose オーバーレイ。FIT プレビュー、読み込み状態、その後の 100% 領域検査とフル解像度 JPEG のパン。出力モードを認識する 3 種の情報カードと連動削除を備えます。最終 Release の動画では、開く → FIT → 100% 読み込み／パン → 閉じるの一連の流れを再実演しました。 | `07`、`08`、`12` |
-| **外観設定** | 2 ページ構成の設定（`相机设置`／`专业控制`）。6 つのダークパレット — **Iris 鸢尾、Lagoon 潮汐、Graphite 石墨、Pine 松针、Ember 赤陶、Blueprint 蓝图** — が UI 全体を染め替えます。モーションは `expressive ↔ standard` のリズムと `fast / medium / slow` の速度を持ち、永続化されてグローバルに適用されます。スプラッシュ速度は別設定です。 | `09` |
+| **外観と 3 ページ設定** | カメラ設定／プロ制御／フィルタープリセットの 3 タブ。6 つのダークパレット — **Iris 鸢尾、Lagoon 潮汐、Graphite 石墨、Pine 松针、Ember 赤陶、Blueprint 蓝图** — が UI 全体を染め替えます。モーションは `expressive ↔ standard` と `fast / medium / slow` を永続化し、スプラッシュ速度は別設定です。 | `09`, `14` |
 | **プロ仕様コントロール** | Blueprint テーマの Pro ページには、フレームマーク、偽色／波形、プレビュー Look（B&W、暖色／寒色フィルム、マット、対応 API でのカスタム 3D LUT。いずれもプレビュー専用）、オプトインの DNG Look メタデータ、手動キャリブレーション WB＋グレーカードサンプリング、AWB-L、AE-L、独立測光、最低シャッター速度、セミオート ETTR ハイライト保護、ジャイロ手ぶれ注意、三脚安定判定シャッター、フォーカスブラケット、計算 RAW があります。実装済みの全コントロールが最終 R8 パッケージで個別に再検収されたわけではありません。制限を参照してください。 | `10` |
 | **プリセットと SAF** | C1–C3 に名前付きパラメータープリセットを保存します。Pro 設定では Android のシステムドキュメントピッカーを通じて厳格な `schemaVersion=1` JSON として書き出し、再び読み込めます。Phase 5A ではリセット後の実 C3 を往復させ、取り込んだパラメーターが書き出した JSON と一致し、現在のカメラ状態が変わらないことを確認しました。バックアップは平文 JSON で、署名や暗号化された秘密情報ではありません。 | `03`、`10`（入口） |
 | **Root 実験ツール** | オプトインスイッチは 2 つだけです。**露光中のバックライトオフ**と**低温時の充電制限**。それぞれ ON にするには、目的、正確な sysfs ノード、復旧方法を説明するテーマ付き確認ダイアログが必要です。キャンセルや失敗時は OFF のままです。OFF にするのに UI 確認は不要です。 | `11` |
@@ -209,7 +272,7 @@ Thyme108 は RAW 現像側が撮影を解釈するために必要なデータを
 
 ### 要件
 
-- **JDK 17 以上**。検証済みの Phase 5A ビルドは **Eclipse Temurin JDK 21.0.13** を使用しました。Java／Kotlin バイトコードのターゲットは Java 17 です。
+- **JDK 17 以上**。v1.2.0-beta リリース準備ビルドは **Eclipse Temurin JDK 21.0.13** を使用しました。Java／Kotlin バイトコードのターゲットは Java 17 です。
 - **Android SDK**：設定済みの **compileSdk 37.1**、`minSdk 29`、`targetSdk 33`。初回ビルドでは Gradle が AndroidX／Compose の依存関係をオンラインで解決します。
 - **Android NDK r28 以上**を `ANDROID_NDK_HOME` にエクスポートしていること。検証したローカル NDK は **r28.0.13004108** です。`buildThymeSof3` タスクは NDK の `aarch64-linux-android29-clang` を `-O3 -pthread` と 16 KB ページサイズのアライメント付きで呼び出し、arm64-v8a ライブラリーを生成します。
 - ツールチェーンのバージョンは固定されています。Gradle wrapper **9.6.0**、Android Gradle Plugin **9.5.3**（Kotlin 組み込み。古い `org.jetbrains.kotlin.android` プラグインは適用しないこと）、Kotlin Compose プラグイン **2.5.0**、Compose BOM **2026.12.00**。[`gradle/libs.versions.toml`](gradle/libs.versions.toml) と [`app/build.gradle.kts`](app/build.gradle.kts) を参照してください。
@@ -239,31 +302,47 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 
 Debug ビルドが成功すると `BUILD SUCCESSFUL` と表示され、`app/build/outputs/apk/debug/app-debug.apk` が書き出されます。起動するとコールドスタートのスプラッシュに続いてファインダーが表示されます。純正のハードウェアでも UI は動作しますが、真の RAW 撮影には前述のデバイス側の前提がさらに必要です。POSIX wrapper も同等です（`./gradlew assembleDebug --stacktrace`）。`buildThymeSof3` は debug／release の JNI マージ前に自動で配線され、`.\gradlew.bat buildThymeSof3` としても呼び出せます。生成されるネイティブ出力は `app/build/generated/jniLibs/arm64-v8a/libthyme_sof3.so`、APK は `app/build/outputs/apk/` の下に置かれます。Gradle のキャッシュ、APK、`.so` ファイル、`local.properties` は無視され、コミットしてはなりません。
 
-直近のローカル Phase 5A ビルドでは次を実行しました：
+v1.2.0-beta リリース準備の公式署名ビルドでは次を実行しました：
 
 ```powershell
-.\gradlew.bat clean assembleRelease assembleDebug --no-build-cache --stacktrace
+.\gradlew.bat clean assembleRelease --console=plain
 ```
 
-終了コード 0 で完了し、同じソースリビジョンから 3,847,944 バイトの R8 Release APK を生成しました。この Beta について、ホスト型 CI の実行実績はありません。
+終了コード 0 で完了し、R8、リソース縮小、`buildThymeSof3 -O3` が有効でした。公式署名 APK は Git 外に保存します。このプレリリースについてホスト型 CI の実行実績はありません。
 
-### 任意の外部署名
+### 公式ローカル署名（環境変数のみ）
 
-引数なしの `assembleRelease` は未署名です。**ローカルテスト用**にインストール可能な Release を作るため、Gradle スクリプトは任意の `releaseTest` 設定をプロセス環境か外部 Gradle プロパティーからだけ読み取ります。リポジトリ内にハードコードされたパス、keystore ファイル、パスワードはありません：
+完全な署名環境がない場合、`assembleRelease` は未署名のままです。公式ローカル署名は**一時的なプロセス環境変数だけ**から読み、リポジトリ内プロパティーは使いません。ハードコードされた keystore パス、エイリアス、パスワードはありません：
 
 ```powershell
-# Example values only. Put the real keystore outside the repository.
-$env:THYME_RELEASE_TEST_STORE_FILE = "C:\keys\thyme-release.jks"
-$env:THYME_RELEASE_TEST_STORE_PASSWORD = "<store-password>"
-$env:THYME_RELEASE_TEST_KEY_ALIAS = "<key-alias>"
-$env:THYME_RELEASE_TEST_KEY_PASSWORD = "<key-password>"
+# プレースホルダーのみ。正式 keystore はリポジトリ外に置いてください。
+$env:THYME_KEYSTORE_PATH = "<path-to-external-release-jks>"
+$env:THYME_KEYSTORE_PASS = "<store-password>"
+$env:THYME_KEY_ALIAS = "<key-alias>"
+$env:THYME_KEY_PASS = "<key-password>"
 
 .\gradlew.bat clean assembleRelease --stacktrace
 ```
 
-同等のプロジェクトプロパティーは `thyme.releaseTest.storeFile`、`thyme.releaseTest.storePassword`、`thyme.releaseTest.keyAlias`、`thyme.releaseTest.keyPassword` です。`releaseTest` という名前は QA から引き継いだものです。Phase 5A は一時的なローカルテスト証明書を使い、R8 を検証し、インストール済みテストビルドの上へ `adb install -r` でアップグレードできることを実証しました。そのテスト署名は**本番配布に使う署名証明書ではありません**。メンテナーは公開する APK を自身の公式リリース鍵で署名し、署名済み成果物を再検証しなければなりません。鍵、パスワード、`local.properties`、APK をコミットしないでください。
+4 変数が揃うとメモリ内にだけ `officialRelease` 設定が作られ、優先使用されます。v1.2.0-beta の Gradle 設定は v2/v3 を有効化し、今回の実測成果物はメンテナー外部の 4096-bit RSA 証明書で署名後、`apksigner verify --verbose --print-certs` で確認しました。旧 `releaseTest` は QA 用の一時証明書経路としてのみ残り、本番署名ではありません。鍵、パスワード、`local.properties`、APK/AAB、コンパイル済み `.so` をコミットしないでください。
 
 ## 実測された Release エビデンス
+
+### v1.2.0-beta リリース準備用の公式署名パッケージ
+
+| 項目 | 実測結果 |
+|---|---|
+| 公式ローカル署名 APK | **3,998,136 bytes**、SHA-256 `f3c0744968415f64cda2160709cd191dcf3ed51a8f7fa0fbf85d2a87f6e2fa7e`。ソースから `clean assembleRelease`、R8・リソース縮小・NDK `-O3` を含み、外部公式 keystore で署名。ファイルは Git 外に保持。 |
+| 署名検証 | `apksigner verify --verbose --print-certs`：**Verifies**、v3=true、v2=false、v1=false、v3.1/v4=false。署名者 1、`CN=L1daye`、RSA 4096-bit、証明書 SHA-256 `021f5f7ec2d801cbb0b46fb175cbcf09b34fed6cd50a7e2dc3cfa537ad0cd9a7`。`zipalign -c -P 16 -v 4` 成功。 |
+| Badging | `app.thyme108.compose`、versionCode 21、versionName `1.2.0-beta`、minSdk 29 / targetSdk 33、`debuggable` なし。 |
+| Release 分離 | `classes.dex` 1 個。`V110DebugHarness`、各 suite 名、`debug.thyme`、MCP bridge/job、SOF3 デバッグ latch は Release DEX で 0 ヒット。既存の未参照 JNI 名 `nativeDebugProp` は keep 規則により 1 箇所のみ。 |
+| v1.1 JPEG ベイク | 実機 108MP で Java ヒープ増分 **5.035–8.805 MB**、ネイティブ変換+JPEG エンコード約 **2.84–4.06 s**。ベイク後 DNG RAW16 payload は保持 RAW16 一時ファイルとバイト一致、IFD0 プレビューは未グレーディング。 |
+| v1.2 mono108 | 実撮影 DNG 5 件。ネイティブ作業セット **18,701,888 bytes**、非圧縮合成 2.63 s、SOF3 合成+エンコード 4.04–5.88 s、ヒープ増分 3.49–10.09 MB、payload 削減 **33.19%–35.98%**。LibRaw は全件単チャンネル、darktable 5/5。 |
+| 最終小修正の検証範囲 | mono108 システム Toast を `计算 RAW · 黑白 · 108MP` に短縮し、完全な声明はパネル/設定/snapshot に保持。一時 `PreviewHint` は四方向の最短回転に追従。最終ソース整理と署名変更は Debug/Release ビルド、R8、DEX、コード経路で検証し、今回スマートフォン未接続のため最終署名 APK で四方向を再撮影していません。 |
+
+### 歴史的ベースライン：v1.0.0-beta（versionCode 18）
+
+以下の Phase 5A 証拠は歴史的実測として保持し、v1.2 公式パッケージで全項目を再試験したとは主張しません。
 
 Phase 5A の受け入れは **`v1.0.0-beta`／versionCode 18**、application id `app.thyme108.compose` で実施されました。主要な実測事実を、付随する限界とともに以下へ列挙します。これにより、この README の主張を監査できます。
 
@@ -283,13 +362,16 @@ Phase 5A の受け入れは **`v1.0.0-beta`／versionCode 18**、application id 
 ## 対象デバイスと Beta の制限
 
 - **対応端末は 1 機種のみ。** Xiaomi Mi 10S（`thyme`、S5KHMX）だけを対象とします。センサーキャリブレーションテーブル、GRBG 位相、B2 リモザイクの受け渡し、RAW16 の寸法、root ノード名はハードウェア固有です。`minSdk 29` はビルドマニフェスト上の事実であって、他の Android 端末との互換性を約束するものではありません。検証端末は Android 13 を実行していました。
-- **Beta 品質。** `v1.0.0-beta` はプレリリースです。安定版になる前に API、ファイル形式、設定が変わる可能性があります。以前の公開安定版や移行の保証はありません。
+- **Beta 品質。** `v1.2.0-beta` はプレリリースです。安定版になる前に API、ファイル形式、設定が変わる可能性があり、公開安定版や移行保証はまだありません。
 - **RAW 環境にはフラッシュ済みモジュールが必須。** 真の 108MP DNG には KernelSU、有効化された **Thyme108 B2 Proxy `v0.3-dma-sync-integrity`** モジュール、そしてインストール済みアプリの UID に対するスーパーユーザー要求の許可が必要です。新しい署名証明書で再インストールすると UID が変わるため、KernelSU Manager で再認可が必要になる場合があります。リポジトリには root インストーラーもモジュールバイナリーも含まれません。モジュールや許可がなければ通常の JPEG にフォールバックし、未改造またはモジュールのない端末での RAW 撮影として提示してはなりません。
 - **Root トグルは任意かつ限定的。** Root を呼び出す機能スイッチは、露光中のバックライトオフと低温時の充電制限の 2 つだけです。どちらも既定はオフで確認が必要です。保護機構はこの後で説明します。この「2 つのみが任意」という記述は、上記の B2 前提を取り除くものではありません。
 - **検証範囲は明示的です。** 最終 R8 パッケージでは、スプラッシュ全体、フック分離、SOF3、BIN 2×2、実際のデュアル保存／Quick Review、収録デモ全体を再検証しました。より広い操作マトリクス（3 モード、SOF3 と併用した LSC、テーマ／モーション、Root 認可、SAF 往復、フォーカスルーペ、偽色、測光オーバーレイ）は、主にスプラッシュリソースの keep 修正前の R8 候補から得たものです。そのためスクリーンショット `01–12` は候補由来と明記しています。最終パッケージが以前のすべてのサブテストを再実行したという主張はしていません。
 - **Release では未計測の項目。** STACK の 3／5 フレームと 3 露光 HDR は、固定三脚を確認できなかったため Release 検証で再撮影していません。BIN 2×2 は計測済みですが、3×3、フォーカスブラケット、すべてのカスタム LUT 分岐、あらゆる旧プリセット／悪意ある入力は、最終パッケージで個別に再認証されていません。任意の琥珀色ジャイロ警告の画像は撮影していません。
 - **RAW 計算は画質の保証ではありません。** Linear DNG モードは、異なる RGB16 出力のために空間解像度や取得時間を引き換えにします。これらはツールであり、一つのアルゴリズムがすべてのシーンに適するという主張ではありません。性能値は 1 台の暖まった端末／1 回の計測窓から得たもので、バッテリーや熱に関する普遍的な保証ではありません。
 - **Release バイナリーは Git の外に置きます。** アーカイブ済みの Phase 5A QA APK は使い捨てのローカル証明書で署名されていました。公式リリース署名済みの APK は、メンテナーの外部鍵で別途ビルド／配布され、公開前に検証されます。署名済み APK、フラッシュ可能なモジュール ZIP、31 MB の MP4 は追跡されず、GitHub Release 資産に属します。チェックサムは `SHA256SUMS.txt` にあります。
+- **mono108 証拠の境界。** Neutral、Red、Green はそれぞれ実機撮影しましたが、Yellow、Orange は同じ重み付き合成経路に実装済みでも**個別撮影していません**。赤/緑の ROI 数値は別々の順次フレームを同じフレームの壁 ROI で正規化した相対傾向で、認定グレーカードによる絶対色度測定ではありません。SOF3 と非圧縮 neutral チャートも別撮影であり、同一フレームの bit-exact コーデック比較ではありません。
+- **mono108 はハードウェア・モノクロセンサーではありません。** Bayer CFA から線形領域で単チャンネル合成した派生 Linear DNG です。通常の CFA DNG 経路は不変で、27MP/12MP の BIN、STACK、HDR は引き続きカラー 3 チャンネル RGB16 LinearRaw です。
+- **フィルター検証範囲とプレリリース。** v1.1 JPEG ベイクは実機 108MP のウォーム、カスタム、白黒、故障フォールバックを測定しましたが、最終 v1.2 パッケージですべての LUT/旧プリセットを個別認定したものではありません。任意 `rawMonoFilter` 追加後の C1–C3 入出力対話は個別再試験していません。公式署名パッケージはメンテナーが端末で確認し、push/tag/公開を決めるまでプレリリースです。
 
 ## セキュリティとプライバシー
 
