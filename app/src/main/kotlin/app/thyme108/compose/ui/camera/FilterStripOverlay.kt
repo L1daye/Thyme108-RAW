@@ -3,9 +3,9 @@ package app.thyme108.compose.ui.camera
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -107,9 +108,10 @@ import org.json.JSONObject
  * on the same horizontal footprint (180-degree poses may rotate the row in place).
  *
  * Coordinates are design units in the fixed 430 x 573.333u viewfinder framebuffer. Collision
- * handling for the rotated sibling overlays is intentionally state-aware in CameraMainScreen:
- * capture/outcome + handshake collapse the expanded strip; false-color in 90/180/270 collapses
- * it; RawStatsToast is suppressed in the 90-degree pose where its corner equals this button.
+ * handling for rotated sibling overlays is state-aware in CameraMainScreen: capture/outcome
+ * and non-portrait false-color collapse the expanded strip; the portrait handshake pill alone
+ * yields to the expanded slider and returns on collapse; other poses show it alongside the
+ * strip. RawStatsToast is suppressed in the 90-degree pose where its corner equals this button.
  */
 internal data class FilterStripSeat(
     val readingW: Float,
@@ -156,6 +158,9 @@ internal data class FilterStripItem(
 )
 
 internal data class StripRenderSpec(val mode: Int, val value: String, val intensity: Int)
+
+/** Native strip sampling stays at 140 ms; the UI accepts a new visible batch no faster than 180 ms. */
+private const val STRIP_UI_REFRESH_MIN_MS = 180L
 
 private val STRIP_BUILTINS: List<Pair<String, String>> = listOf(
     "vivid" to "生动",
@@ -212,14 +217,14 @@ private fun readStripLuts(activity: ComposeCameraActivity): List<StripLut> = run
 
 /**
  * Bounded, visible-item-only renderer. Each composed thumbnail owns one cache entry; off-screen
- * items release theirs. Work runs on two daemon worker threads, stale generations are dropped
- * and recycled, and replaced bitmaps are retired after 360 ms so the 120 ms UI cross-dissolve
- * and RenderThread never touch a recycled bitmap. No camera, TextureView or getBitmap() access
- * happens here.
+ * items release theirs. Work runs on two daemon worker threads; only a result that was never
+ * published is recycled. Published frames are wrapped as ImageBitmap once on the main thread
+ * and the previous small 144x144 frame is simply unreferenced for GC after replacement — no
+ * timed recycle can race Compose/RenderThread. No camera, TextureView or getBitmap() here.
  */
 private class FilterStripPreviewCache(private val activity: ComposeCameraActivity) {
     private class Entry(val key: String) {
-        val state: androidx.compose.runtime.MutableState<Bitmap?> = mutableStateOf(null)
+        val state: androidx.compose.runtime.MutableState<ImageBitmap?> = mutableStateOf(null)
         var requestId = 0
         var pendingSig: String? = null
         var displayedSig: String? = null
@@ -234,18 +239,12 @@ private class FilterStripPreviewCache(private val activity: ComposeCameraActivit
     }
     private var closed = false
 
-    fun holder(key: String): State<Bitmap?> = synchronized(lock) {
+    fun holder(key: String): State<ImageBitmap?> = synchronized(lock) {
         entries.getOrPut(key) { Entry(key) }.state
     }
 
     private fun isCurrent(e: Entry, rid: Int): Boolean = synchronized(lock) {
         !closed && !e.disposed && e.requestId == rid && entries[e.key] === e
-    }
-
-    private fun retireLater(old: Bitmap?) {
-        if (old == null || old.isRecycled) return
-        // Long enough for the 120 ms cross-dissolve plus a jank margin; callers never recycle.
-        main.postDelayed({ runCatching { if (!old.isRecycled) old.recycle() } }, 360L)
     }
 
     fun request(key: String, seq: Int, spec: StripRenderSpec) {
@@ -276,17 +275,23 @@ private class FilterStripPreviewCache(private val activity: ComposeCameraActivit
                     return@task
                 }
                 main.post publish@{
-                    var old: Bitmap? = null
+                    val wrapped = try { bmp.asImageBitmap() } catch (_: Throwable) { null }
+                    if (wrapped == null) {
+                        synchronized(lock) { if (entry.requestId == rid) entry.pendingSig = null }
+                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                        return@publish
+                    }
                     val accepted = synchronized(lock) {
                         if (!closed && !entry.disposed && entry.requestId == rid && entries[key] === entry) {
-                            old = entry.state.value
-                            entry.state.value = bmp
+                            entry.state.value = wrapped
                             entry.displayedSig = sig
                             entry.pendingSig = null
                             true
                         } else false
                     }
-                    if (accepted) retireLater(old) else runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    // Accepted: the previous wrapper is just dropped and GC retires its tiny bitmap.
+                    // Rejected: never published to Compose, so immediate recycle is safe.
+                    if (!accepted) runCatching { if (!bmp.isRecycled) bmp.recycle() }
                 }
             }
         } catch (_: Throwable) {
@@ -295,20 +300,16 @@ private class FilterStripPreviewCache(private val activity: ComposeCameraActivit
     }
 
     fun release(key: String) {
-        val old: Bitmap?
         synchronized(lock) {
             val e = entries.remove(key) ?: return
             e.disposed = true
             e.requestId++
             e.pendingSig = null
-            old = e.state.value
             e.state.value = null
         }
-        retireLater(old)
     }
 
     fun close() {
-        val old = ArrayList<Bitmap?>()
         synchronized(lock) {
             if (closed) return
             closed = true
@@ -316,13 +317,11 @@ private class FilterStripPreviewCache(private val activity: ComposeCameraActivit
                 e.disposed = true
                 e.requestId++
                 e.pendingSig = null
-                old.add(e.state.value)
                 e.state.value = null
             }
             entries.clear()
         }
         runCatching { executor.shutdownNow() }
-        old.forEach { retireLater(it) }
     }
 }
 
@@ -339,7 +338,7 @@ private fun StripThumbnailCard(
     onClick: () -> Unit,
 ) {
     val u = unit.value
-    val bitmap by cache.holder(item.key)
+    val frame by cache.holder(item.key)
     LaunchedEffect(item.key, active, seq, spec) {
         if (active && seq > 0) cache.request(item.key, seq, spec)
     }
@@ -357,25 +356,6 @@ private fun StripThumbnailCard(
     val shape = RoundedCornerShape((11f * u).dp)
     val borderColor = if (selected) Color.White else Color.White.copy(alpha = .18f)
     val borderWidth = if (selected) 2.dp else (.8f * u).dp
-    // Refined live-frame dissolve: the previous rendered frame stays as a full backdrop while
-    // the new frame eases in over 120 ms with a tiny settle from 98.5% to 100%. No brightness
-    // dip, no hard bitmap pop; cache retirement is delayed to 360 ms so both layers stay valid.
-    var displayed by remember(item.key) { mutableStateOf<Bitmap?>(null) }
-    var outgoing by remember(item.key) { mutableStateOf<Bitmap?>(null) }
-    val dissolve = remember(item.key) { Animatable(1f) }
-    val dissolveEase = remember { CubicBezierEasing(.22f, .61f, .36f, 1f) }
-    LaunchedEffect(bitmap) {
-        val next = bitmap
-        if (next == null || next.isRecycled || next === displayed) return@LaunchedEffect
-        val prior = displayed
-        // If a previous dissolve is still in flight, keep its opaque backdrop rather than
-        // stacking a partially faded layer under the next frame.
-        if (dissolve.value >= .999f || outgoing == null) outgoing = prior
-        displayed = next
-        dissolve.snapTo(0f)
-        dissolve.animateTo(1f, tween(durationMillis = 120, easing = dissolveEase))
-        outgoing = null
-    }
     Box(
         Modifier
             .size((FILTER_CARD_SIZE_U * u).dp)
@@ -390,11 +370,12 @@ private fun StripThumbnailCard(
                 stateDescription = if (selected) "已选中" else "未选中"
             },
     ) {
-        val frame = displayed
-        val backdrop = outgoing
-        if (backdrop != null && !backdrop.isRecycled && backdrop !== frame) {
+        // Live frames arrive continuously: publish the newest ImageBitmap straight into this
+        // single Image node. No second layer, no snap-to-zero opacity, no scale pulse and no
+        // timed bitmap recycle — the old frame can never jump back over a newer one.
+        if (frame != null) {
             Image(
-                bitmap = backdrop.asImageBitmap(),
+                bitmap = frame!!,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -402,22 +383,6 @@ private fun StripThumbnailCard(
                     .graphicsLayer {
                         scaleX = breath.value
                         scaleY = breath.value
-                    },
-            )
-        }
-        if (frame != null && !frame.isRecycled) {
-            val p = dissolve.value
-            Image(
-                bitmap = frame.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = p
-                        val settle = .985f + .015f * p
-                        scaleX = breath.value * settle
-                        scaleY = breath.value * settle
                     },
             )
         } else {
@@ -741,6 +706,7 @@ fun FilterStripOverlay(
 
     var stripSeq by remember { mutableIntStateOf(0) }
     var stripActive by remember { mutableStateOf(false) }
+    var lastStripUiAcceptAt = 0L
     LaunchedEffect(expanded, activity) {
         if (!expanded) {
             stripActive = false
@@ -751,7 +717,11 @@ fun FilterStripOverlay(
                 val o = JSONObject(activity.filterStripState())
                 stripActive = o.optBoolean("active", false)
                 val s = o.optInt("seq", 0)
-                if (s != stripSeq) stripSeq = s
+                val now = SystemClock.uptimeMillis()
+                if (s != stripSeq && (stripSeq == 0 || now - lastStripUiAcceptAt >= STRIP_UI_REFRESH_MIN_MS)) {
+                    stripSeq = s
+                    lastStripUiAcceptAt = now
+                }
             } catch (_: Throwable) {}
             delay(70L)
         }

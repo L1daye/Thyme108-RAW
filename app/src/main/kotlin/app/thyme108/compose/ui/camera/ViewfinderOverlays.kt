@@ -115,6 +115,7 @@ fun ViewfinderOverlays(
     onCancelTripod: () -> Unit,
     hideRawStackMarker: Boolean = false,
     suppressTransientFocus: Boolean = false,
+    suppressHandshakeWarning: Boolean = false,
     onTapFocus: (Float, Float) -> Unit = { _, _ -> },
 ) {
     // Actual-tap camera-style 3x3 matrix focus indicator. It is owned here (not by a
@@ -130,7 +131,7 @@ fun ViewfinderOverlays(
     // every appearance (clipped mid-rotation). Hoisting it here means it is born already upright.
     val overlayRotation = rememberShortestRotation(state.rotation)
     val handshakeAlpha by animateFloatAsState(
-        targetValue = if (state.handshakeWarningEnabled && state.gyroWarn) 1f else 0f,
+        targetValue = if (state.handshakeWarningEnabled && state.gyroWarn && !suppressHandshakeWarning) 1f else 0f,
         animationSpec = ThymeSlowEffectsSpring,
         label = "handshakeWarningAlpha",
     )
@@ -188,7 +189,9 @@ fun ViewfinderOverlays(
         CropFrame(state.cropAspect)
         if (state.falseColorEnabled) FalseColorLegend(unit, state.rotation)
         if (state.grayProbePending) GraySampleFrame(state.grayFramesDone, state.grayFramesTarget)
-        if (handshakeAlpha > .001f) {
+        // Only the portrait strip slider shares the centre-bottom handshake seat. Its host
+        // suppresses this warning while expanded; 90/180/270 keep it visible alongside the strip.
+        if (!suppressHandshakeWarning && handshakeAlpha > .001f) {
             val centre = handshakeWarningCentre(state.rotation)
             HandshakeWarning(
                 animatedRotation = overlayRotation,

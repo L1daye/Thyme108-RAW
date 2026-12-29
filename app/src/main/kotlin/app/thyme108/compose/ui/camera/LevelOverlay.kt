@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
@@ -218,6 +220,18 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
     }
 
     val uiAngle = rememberShortestRotation(state.rotation)
+    // Optical readout plate: portrait/inverted keep the original local +175.5u seat. In the
+    // two landscape poses local +Y maps onto the narrow radial corridor toward RawStackMarker
+    // and HandshakeWarning. Device pixel measurement showed the actual green RawStackMarker
+    // pill starts at radial 125u (not 130u), so the provisional +114u seat touched it.
+    // Final seat is +111u: 22u plate => 100..122u (+0.4u centred stroke => 99.6..122.4u),
+    // clearing the 90u needle tip, MF loupe at <=79.63u, marker from ~125u and warning at 167u+.
+    val landscapeReadout = normalizedRotation(state.rotation).let { it == 90 || it == 270 }
+    val opticalReadoutLocalY by animateFloatAsState(
+        targetValue = if (landscapeReadout) 111f else 175.5f,
+        animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
+        label = "opticalReadoutLocalY",
+    )
     val ink = Color(0xFFF5F5F7)
     val green = Color(0xFF8FE3A7)
     // v0.5.3: lock latches are read in the Canvas draw lambda only (goodState / tdLatchState /
@@ -337,9 +351,10 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                         coreBlend(levelArt.bracketsAll, 1.25f, .95f)
                         val w = readoutOptical.size.width
                         val plateH = (2 * 3.4f + 15.2f) * s
-                        drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 10f * s, 175.5f * s - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s))
-                        drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 10f * s, 175.5f * s - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s), style = Stroke(.8f * s))
-                        drawText(readoutOptical, color = (if (n > .5f) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, 175.5f * s - readoutOptical.size.height / 2f))
+                        val plateY = opticalReadoutLocalY * s
+                        drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 10f * s, plateY - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s))
+                        drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 10f * s, plateY - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s), style = Stroke(.8f * s))
+                        drawText(readoutOptical, color = (if (n > .5f) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, plateY - readoutOptical.size.height / 2f))
                     }
                     // First thin horizon wing follows the real horizon (uiAngle + roll).
                     withTransform({ translate(cx, cy); rotate(drawAngle, Offset.Zero) }) {

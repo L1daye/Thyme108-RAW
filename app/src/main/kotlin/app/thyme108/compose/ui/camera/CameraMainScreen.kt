@@ -182,13 +182,12 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
         }
     }
     val captureCollision = isCaptureActive(state) || captureOutcomeHold
-    val handshakeCollision = state.handshakeWarningEnabled && state.gyroWarn
     // The filter strip now keeps one fixed bottom-right framebuffer seat in every pose.
     // Rotated diagnostic overlays that would share that pocket collapse the expanded strip
     // (the circular button itself remains clear of them); rot90 RawStatsToast is suppressed.
     val falseColorStripCollision = state.falseColorEnabled && normalizedRotation(state.rotation) != 0
-    LaunchedEffect(captureCollision, handshakeCollision, falseColorStripCollision) {
-        if ((captureCollision || handshakeCollision || falseColorStripCollision) && filterStripExpanded) filterStripExpanded = false
+    LaunchedEffect(captureCollision, falseColorStripCollision) {
+        if ((captureCollision || falseColorStripCollision) && filterStripExpanded) filterStripExpanded = false
     }
 
     // Back closing order: filter strip -> settings -> drawer -> raw menu -> ruler.
@@ -256,6 +255,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onCancelTripod = { activity.tripodCancel() },
                     hideRawStackMarker = rawMenuOpen,
                     suppressTransientFocus = filterStripExpanded,
+                    suppressHandshakeWarning = filterStripExpanded && normalizedRotation(state.rotation) == 0,
                     onTapFocus = { nx, ny -> activity.focus(nx * 430f, 48f + ny * 573.333f) },
                 )
                 LevelOverlay(state, unit, onHaptic = { activity.hapticDial(0) }, activity = activity)
@@ -308,8 +308,10 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onExpandedChange = { want ->
                         if (!want) {
                             filterStripExpanded = false
-                        } else if (captureCollision || handshakeCollision || falseColorStripCollision) {
-                            hint = "当前监看或拍摄中，暂不可展开滤镜"
+                        } else if (captureCollision) {
+                            hint = "拍摄或保存提示期间，暂不可展开滤镜"
+                        } else if (falseColorStripCollision) {
+                            hint = "当前角度开启假色曝光时，暂不可展开滤镜"
                         } else {
                             rawMenuOpen = false
                             filterStripExpanded = true
