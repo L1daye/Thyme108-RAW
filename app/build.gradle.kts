@@ -23,11 +23,32 @@ android {
         versionName = "1.2.0-beta"
     }
 
-    // Release validation uses a local, throwaway signing key injected from outside the repository.
-    // No key path or credential is checked in; a plain release build stays unsigned if none is supplied.
+    // Official release signing is supplied only by ephemeral process environment variables.
+    // No path, alias or password is checked in or read from a tracked properties file.
+    val officialStoreFile = System.getenv("THYME_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    val officialStorePassword = System.getenv("THYME_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
+    val officialKeyAlias = System.getenv("THYME_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val officialKeyPassword = System.getenv("THYME_KEY_PASS")?.takeIf { it.isNotBlank() }
+    val hasOfficialReleaseSigning = officialStoreFile != null && officialStorePassword != null &&
+        officialKeyAlias != null && officialKeyPassword != null
+
+    // Release validation may still use a local, throwaway key injected from outside the repository.
+    // A plain release build stays unsigned if neither complete signing configuration is supplied.
     val releaseTestStoreFile = providers.gradleProperty("thyme.releaseTest.storeFile").orNull
         ?: System.getenv("THYME_RELEASE_TEST_STORE_FILE")
     signingConfigs {
+        if (hasOfficialReleaseSigning) {
+            create("officialRelease") {
+                storeFile = file(officialStoreFile!!)
+                storePassword = officialStorePassword
+                keyAlias = officialKeyAlias
+                keyPassword = officialKeyPassword
+                // Official local delivery requires both APK Signature Scheme v2 and v3.
+                // v1/JAR is unnecessary for minSdk 29; v4 is a separate sidecar, not requested.
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
         if (!releaseTestStoreFile.isNullOrBlank()) {
             create("releaseTest") {
                 storeFile = file(releaseTestStoreFile)
@@ -46,8 +67,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (!releaseTestStoreFile.isNullOrBlank()) {
-                signingConfig = signingConfigs.getByName("releaseTest")
+            when {
+                hasOfficialReleaseSigning -> signingConfig = signingConfigs.getByName("officialRelease")
+                !releaseTestStoreFile.isNullOrBlank() -> signingConfig = signingConfigs.getByName("releaseTest")
             }
         }
     }
