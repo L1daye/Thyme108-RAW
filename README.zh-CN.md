@@ -338,7 +338,7 @@ $env:THYME_KEY_PASS = "<key-password>"
 | Release 隔离 | 单 `classes.dex`；`V110DebugHarness`、各 suite 方法、`debug.thyme`、MCP bridge/job、SOF3 调试 latch 在 Release DEX 均 0 命中；既有未引用 JNI 名 `nativeDebugProp` 按 keep 规则保留 1 处。 |
 | v1.1 JPEG 烘焙 | 真机 108MP Java 堆增量 **5.035–8.805 MB**，原生变换+JPEG 编码约 **2.84–4.06 s**；烘焙后 DNG RAW16 payload 与保留 RAW16 临时文件逐字节相同，IFD0 预览未调色。 |
 | v1.2 mono108 | 五份真机 DNG；原生工作集 **18,701,888 bytes**；未压缩合成 2.63 s，SOF3 合成+编码 4.04–5.88 s，堆增量 3.49–10.09 MB；payload 省 **33.19%–35.98%**；LibRaw 全部单通道，darktable 5/5。 |
-| 最终小修验证边界 | mono108 系统 Toast 缩短为 `计算 RAW · 黑白 · 108MP`，完整声明仍在面板/设置/snapshot；瞬时 `PreviewHint` 跟随四向最短路径旋转。最终源码清理与签名改动经 Debug/Release 构建、R8、DEX 与代码路径核查；本次未连接手机，未在最终签名 APK 上重拍四向。 |
+| 最终小修与启动冒烟 | mono108 系统 Toast 缩短为 `计算 RAW · 黑白 · 108MP`，完整声明仍在面板/设置/snapshot；瞬时 `PreviewHint` 跟随四向最短路径旋转。经授权卸载 Debug 后，该正式签名 APK 已在 Mi 10S 实机安装并冷启动到 Compose 实时取景器，日志 `CAMERA_PREVIEW_READY`（recoveryAttempts=0），近期 crash buffer 无命中；本次未在最终包上重拍四向。 |
 
 ### 历史基线：v1.0.0-beta（versionCode 18）
 
@@ -371,7 +371,7 @@ Phase 5A 验收在 **`v1.0.0-beta` / versionCode 18**、application id `app.thym
 - **发布二进制留在 Git 之外。** 归档的 Phase 5A QA APK 使用了一次性本地证书。正式发行签名的 APK 使用维护者的外部密钥另行构建/交付，并在发布前验证。签名 APK、可刷入模块 ZIP 和 31 MB MP4 都不被追踪；它们属于 GitHub Release 资产，校验和记录在 `SHA256SUMS.txt`。
 - **mono108 证据边界。** Neutral、Red、Green 各自完成真机实拍；Yellow、Orange 已在同一加权合成路径实现，但**未各自单拍**。红/绿 ROI 数字来自不同顺序帧经同帧墙面 ROI 归一化，不是认证灰卡或绝对色度测量。SOF3 与未压缩 neutral 标板也是两次独立拍摄，不声称同帧 bit-exact 编解码比较。
 - **mono108 不是硬件黑白传感器。** 它由 Bayer CFA 在线性域合成单通道；普通 CFA DNG 路径不变，27MP/12MP BIN、STACK、HDR 仍是彩色三通道 RGB16 LinearRaw。
-- **滤镜覆盖与 Pre-release。** v1.1 JPEG 烘焙实测覆盖真机 108MP 暖调、自定义 LUT、黑白与故障回退，不代表最终 v1.2 包逐一认证所有 LUT/旧预设；新增可选 `rawMonoFilter` 后未单独重跑 C1–C3 导入导出交互。正式签名包仍须维护者装机检查后再决定 push/tag/发布。
+- **滤镜覆盖与 Pre-release。** v1.1 JPEG 烘焙实测覆盖真机 108MP 暖调、自定义 LUT、黑白与故障回退，不代表最终 v1.2 包逐一认证所有 LUT/旧预设；新增可选 `rawMonoFilter` 后未单独重跑 C1–C3 导入导出交互。正式签名包已通过安装与启动/取景预览冒烟；更完整的上手体验与是否 push/tag/发布仍由维护者决定。
 
 ## 安全与隐私
 

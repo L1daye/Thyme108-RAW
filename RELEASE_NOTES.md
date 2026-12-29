@@ -2,7 +2,7 @@
 
 ## Thyme108 RAW — v1.2.0-beta · Pre-release (Beta) · versionCode 21
 
-**Status:** locally built, officially signed and awaiting maintainer device installation. This document update does not push Git, create a tag or publish a GitHub Release.
+**Status:** locally built, officially signed, installed on the Mi 10S with the maintainer's authorization, and passed a cold-launch/live-camera-preview smoke. Fuller hands-on review and any publication decision remain with the maintainer. This document update does not push Git, create a tag or publish a GitHub Release.
 
 The v1.2 line is cumulative over `v1.0.0-beta`: it adds the complete v1.1 filter/LUT/JPEG-bake feature set and its three field fixes, then adds the v1.2 108MP single-channel monochrome Linear DNG as a new Compute RAW mode. The camera still targets only Xiaomi Mi 10S (`thyme`, S5KHMX).
 
@@ -51,9 +51,9 @@ The v1.2 line is cumulative over `v1.0.0-beta`: it adds the complete v1.1 filter
 
 - Yellow and Orange mono108 filters are implemented on the same weighted path but were **not individually photographed**; Neutral, Red and Green were captured. Filter ROI figures are wall-normalized sequential-frame evidence, not certified grey-card absolute chroma.
 - SOF3 and uncompressed neutral chart images were separate real captures of the same target (Pearson r 0.9997367, MAE 0.729/255), not a same-frame bit-exact codec comparison.
-- The release-prep source cleanup and two UI polish edits were verified by Debug/Release compile, R8, Release DEX scans and code-path review. No phone was attached in this release-prep turn, so the exact final signed APK was **not** installed or re-photographed on device. The prior v1.2 captures and four-pose UI checks remain the device evidence for the immediately preceding source state.
+- The release-prep source cleanup and two UI polish edits were verified by Debug/Release compile, R8, Release DEX scans and code-path review. After explicit authorization to uninstall the Debug build, the exact official signed APK was installed on the Mi 10S and cold-launched to the live Compose camera viewfinder: `CAMERA_PREVIEW_READY` with `recoveryAttempts=0`, process alive, no recent crash-buffer match, and a real-viewfinder screenshot recorded. This was a launch smoke, not a repeat of the full four-pose or RAW capture matrix; prior v1.2 captures remain evidence for the immediately preceding source state.
 - v1.1 JPEG bake was measured across warm/custom/B&W full-resolution samples and fault fallback, not every LUT/preset combination on this final package. C1–C3 preset export/import interactions were not individually re-tested after adding optional `rawMonoFilter`.
-- `v1.2.0-beta` is a Pre-release for one phone/firmware/sensor. Publication still requires the maintainer's installation check and explicit decision to push/tag/release.
+- `v1.2.0-beta` is a Pre-release for one phone/firmware/sensor. The signed package passed the local launch smoke; fuller hands-on device review and an explicit decision to push/tag/release remain with the maintainer.
 
 ---
 
