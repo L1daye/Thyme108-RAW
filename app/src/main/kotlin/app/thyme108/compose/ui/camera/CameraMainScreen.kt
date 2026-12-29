@@ -288,7 +288,12 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onStop = { activity.rawComputeCancel() },
                     modifier = Modifier.align(Alignment.TopStart),
                 )
-                PreviewHint(hint, hint.isNotEmpty() && !filterStripExpanded, Modifier.align(Alignment.BottomCenter).padding(bottom = (10f * u).dp))
+                PreviewHint(
+                    hint,
+                    hint.isNotEmpty() && !filterStripExpanded,
+                    rotation = state.rotation,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = (10f * u).dp),
+                )
                 RawStatsToast(
                     rawStatsJson,
                     state.rawStatsSeq,

@@ -1566,6 +1566,32 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
 
     // DEBUG-only Phase 2 verification channel: a command file in the app's own external files dir.
     private String lastDebugCommand = "";
+    /**
+     * v1.2.0 release prep: the acceptance harness is compiled only from src/debug. The main
+     * source set keeps no compile-time reference; this reflection path is itself unreachable
+     * after R8 folds BuildConfig.DEBUG=false in Release.
+     */
+    private void runV110DebugHarness(String suite) throws Exception {
+        if (!BuildConfig.DEBUG) return;
+        String method;
+        if ("lut".equals(suite)) method = "runLutSuite";
+        else if ("native".equals(suite)) method = "runNativeSuite";
+        else if ("stripdump".equals(suite)) method = "runStripDump";
+        else if ("cache".equals(suite)) method = "runCacheSuite";
+        else return;
+        Class<?> harness = Class.forName("app.camprobe.V110DebugHarness");
+        java.lang.reflect.Method entry = harness.getDeclaredMethod(method, ComposeCameraActivity.class);
+        entry.setAccessible(true);
+        try {
+            entry.invoke(null, this);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw e;
+        }
+    }
+
     private void pollDebugCommand() {
         if (!BuildConfig.DEBUG) return;
         try {
@@ -1589,10 +1615,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             else if ("splashShimmer".equals(p[0]) && p.length >= 2) { setSplashShimmerEnabledForTest("on".equals(p[1]) || "1".equals(p[1])); res = "splashShimmer " + p[1]; }
             else if ("burst".equals(p[0])) { burstAction(); res = "burst"; }
             else if ("v110test".equals(p[0]) && p.length >= 2) {
-                if ("lut".equals(p[1])) V110DebugHarness.runLutSuite(this);
-                else if ("native".equals(p[1])) V110DebugHarness.runNativeSuite(this);
-                else if ("stripdump".equals(p[1])) V110DebugHarness.runStripDump(this);
-                else if ("cache".equals(p[1])) V110DebugHarness.runCacheSuite(this);
+                runV110DebugHarness(p[1]);
                 res = "v110test " + p[1];
             }
             else if ("levelFake".equals(p[0]) && p.length >= 2) {

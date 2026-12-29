@@ -808,15 +808,19 @@ internal fun isCaptureOutcomeStatus(status: String): Boolean {
 }
 
 @Composable
-fun PreviewHint(text: String, visible: Boolean, modifier: Modifier = Modifier) {
+fun PreviewHint(text: String, visible: Boolean, rotation: Int = 0, modifier: Modifier = Modifier) {
     // Keep the last non-empty caption for the exit fade. CameraMainScreen clears hint to "" at
     // timeout; feeding that empty string straight into the exiting Text collapsed its measured
     // width to just the horizontal padding (the "small round pill then fade" bug).
     var retainedText by remember { mutableStateOf(text) }
     if (text.isNotEmpty() && retainedText != text) retainedText = text
+    // v1.2.0 release prep: transient hints use the same shortest-path four-way rotation as the
+    // camera chrome. The pill stays centred on its seat and reads upright in 0/90/180/270 poses;
+    // without this it lay sideways in the 90/270 reading views and upside down at 180.
+    val hintRotation = rememberShortestRotation(rotation)
     AnimatedVisibility(
         visible = visible && text.isNotEmpty(),
-        modifier = modifier,
+        modifier = modifier.graphicsLayer { rotationZ = hintRotation },
         // Calm fade only; the measured text bounds stay identical through the whole exit.
         enter = fadeIn(animationSpec = ThymeSlowEffectsSpring),
         exit = fadeOut(animationSpec = ThymeSlowEffectsSpring),

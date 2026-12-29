@@ -6948,7 +6948,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             ThymeLogger.event("RAW_COMPUTE", "HINT mode=" + mode + " text=\"" + hint + "\"");
             systemHint(hint);
         } else if (mono) {
-            String hint = "计算 RAW · 黑白 · 108MP · 单通道线性黑白 DNG（由 S5KHMX CFA 线性合成）";
+            // Short window-level Toast only; the panel, settings page and snapshot disclaimer
+            // keep the full S5KHMX CFA synthesis wording. A long parenthetical was clipped in portrait.
+            String hint = "计算 RAW · 黑白 · 108MP";
             ThymeLogger.event("RAW_COMPUTE", "HINT mode=mono108 text=\"" + hint + "\" filter=" + rawMonoFilter + " requiresStatic=false sequential=false");
             systemHint(hint);
         } else {
