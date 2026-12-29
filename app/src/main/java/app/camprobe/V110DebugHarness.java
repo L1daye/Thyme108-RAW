@@ -1,0 +1,354 @@
+package app.camprobe;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.net.Uri;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+/** DEBUG-only Batch A acceptance harness. Referenced solely from BuildConfig.DEBUG branches. */
+final class V110DebugHarness {
+    private static final String TAG = "V110_DEBUG_HARNESS";
+
+    private V110DebugHarness() {}
+
+    private static void writeResult(Context ctx, String name, JSONObject result) {
+        try {
+            File ext = ctx.getExternalFilesDir(null);
+            File dir = new File(ext, "v110_test");
+            if (!dir.isDirectory()) dir.mkdirs();
+            File f = new File(dir, name);
+            byte[] b = result.toString(2).getBytes(StandardCharsets.UTF_8);
+            FileOutputStream out = new FileOutputStream(f);
+            try { out.write(b); out.flush(); } finally { out.close(); }
+            android.util.Log.i(TAG, "RESULT " + name + " bytes=" + b.length);
+        } catch (Throwable t) { android.util.Log.w(TAG, "writeResult " + t); }
+    }
+
+    private static void check(JSONArray checks, String name, boolean ok, String detail) {
+        try {
+            JSONObject o = new JSONObject(); o.put("check", name); o.put("ok", ok); o.put("detail", detail == null ? "" : detail);
+            checks.put(o);
+        } catch (Throwable ignored) {}
+    }
+
+    private static String warmCube(int n) {
+        StringBuilder sb = new StringBuilder(16384);
+        sb.append("TITLE \"V110 warm verification cube\"\n# generated in DEBUG harness\nLUT_3D_SIZE ").append(n)
+                .append("\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n");
+        for (int b = 0; b < n; b++) for (int g = 0; g < n; g++) for (int r = 0; r < n; r++) {
+            double rr = r / (double) (n - 1), gg = g / (double) (n - 1), bb = b / (double) (n - 1);
+            double ro = Math.min(1.0, 0.92 * rr + 0.08);
+            double go = Math.min(1.0, 0.88 * gg + 0.03);
+            double bo = Math.min(1.0, 0.62 * bb);
+            sb.append(String.format(Locale.US, "%.7f %.7f %.7f\n", ro, go, bo));
+        }
+        return sb.toString();
+    }
+
+    private static String identityCube(int n) {
+        StringBuilder sb = new StringBuilder(16384);
+        sb.append("LUT_3D_SIZE ").append(n).append('\n');
+        for (int b = 0; b < n; b++) for (int g = 0; g < n; g++) for (int r = 0; r < n; r++)
+            sb.append(String.format(Locale.US, "%.7f %.7f %.7f\n", r / (double) (n - 1), g / (double) (n - 1), b / (double) (n - 1)));
+        return sb.toString();
+    }
+
+    private static String simpleCube(int n, String rgb) {
+        StringBuilder sb = new StringBuilder("LUT_3D_SIZE ").append(n).append('\n');
+        int count = n * n * n;
+        for (int i = 0; i < count; i++) sb.append(rgb).append('\n');
+        return sb.toString();
+    }
+
+    private static File fixture(File dir, String name, byte[] bytes) throws Exception {
+        File f = new File(dir, name);
+        FileOutputStream out = new FileOutputStream(f);
+        try { out.write(bytes); } finally { out.close(); }
+        return f;
+    }
+
+    static void runLutSuite(final ComposeCameraActivity host) {
+        JSONArray checks = new JSONArray();
+        JSONObject result = new JSONObject();
+        try {
+            File ext = host.getExternalFilesDir(null);
+            File fixtures = new File(ext, "v110_fixtures");
+            if (!fixtures.isDirectory()) fixtures.mkdirs();
+            File warmFile = fixture(fixtures, "valid_warm.cube", warmCube(17).getBytes(StandardCharsets.UTF_8));
+            File size33File = fixture(fixtures, "valid_size33.cube", identityCube(33).getBytes(StandardCharsets.UTF_8));
+            File over = fixture(fixtures, "invalid_over4mb.cube", new byte[4 * 1024 * 1024 + 1]);
+            File range = fixture(fixtures, "invalid_range.cube", ("LUT_3D_SIZE 2\n" + "0 0 0\n1.01 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").getBytes(StandardCharsets.UTF_8));
+            File nan = fixture(fixtures, "invalid_nan.cube", ("LUT_3D_SIZE 2\n" + "0 0 0\nNaN 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").getBytes(StandardCharsets.UTF_8));
+            File trunc = fixture(fixtures, "invalid_truncated.cube", ("LUT_3D_SIZE 2\n" + "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n").getBytes(StandardCharsets.UTF_8));
+            File size34 = fixture(fixtures, "invalid_size34.cube", "LUT_3D_SIZE 34\n".getBytes(StandardCharsets.UTF_8));
+            File size1 = fixture(fixtures, "invalid_size1.cube", "LUT_3D_SIZE 1\n0 0 0\n".getBytes(StandardCharsets.UTF_8));
+            File domain = fixture(fixtures, "invalid_domain.cube", ("LUT_3D_SIZE 2\nDOMAIN_MIN 0.8 0 0\nDOMAIN_MAX 0.2 1 1\n" + "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").getBytes(StandardCharsets.UTF_8));
+            File extra = fixture(fixtures, "invalid_extra_rows.cube", ("LUT_3D_SIZE 2\n" + "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n1 1 1\n").getBytes(StandardCharsets.UTF_8));
+            File hex = fixture(fixtures, "invalid_hex.cube", ("LUT_3D_SIZE 2\n" + "0x1p-1 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").getBytes(StandardCharsets.UTF_8));
+            File utf8 = fixture(fixtures, "invalid_utf8.cube", new byte[]{(byte)0xFF, (byte)0xFE, 0x00, 0x01});
+
+            JSONObject init = new JSONObject(host.listLuts());
+            result.put("initial", init);
+            ThymeLutLibrary.Entry legacy = null;
+            for (int i = 0; i < init.getJSONArray("luts").length(); i++) {
+                JSONObject e = init.getJSONArray("luts").getJSONObject(i);
+                if ("lut_legacy_imported".equals(e.optString("id"))) legacy = host.lutLibrary.get(e.getString("id"));
+            }
+            boolean migrated = legacy != null && init.optBoolean("legacyMigrated") && "looks/imported.cube".equals(legacy.migratedFrom);
+            check(checks, "legacy_migration_entry", migrated, migrated ? "id=" + legacy.id + " size=" + legacy.size + " bytes=" + legacy.bytes : "missing");
+            File legacyOriginal = new File(new File(host.getFilesDir(), "looks"), "imported.cube");
+            check(checks, "legacy_original_retained", !legacyOriginal.exists() || legacyOriginal.isFile(), "originalStillPresent=" + legacyOriginal.isFile());
+            if (migrated) {
+                byte[] a = java.nio.file.Files.readAllBytes(legacyOriginal.toPath());
+                byte[] b = java.nio.file.Files.readAllBytes(new File(new File(host.getFilesDir(), "luts"), legacy.fileName).toPath());
+                check(checks, "legacy_copy_identical", Arrays.equals(a, b), "bytes=" + b.length);
+            }
+
+            int baseCount = host.lutLibrary.size();
+            String special = "测试 #1 [暖] \"quoted\" 😀.cube";
+            JSONObject r1 = new JSONObject(host.importLutFromUri(Uri.fromFile(warmFile), special));
+            JSONObject r2 = new JSONObject(host.importLutFromUri(Uri.fromFile(warmFile), special));
+            String id1 = r1.optString("id"), id2 = r2.optString("id");
+            result.put("warmLutId", id1); result.put("secondLutId", id2);
+            check(checks, "import_special_name", r1.optBoolean("ok") && special.equals(r1.optString("name")), r1.toString());
+            check(checks, "import_duplicate_name", r2.optBoolean("ok") && !id1.equals(id2) && r2.optString("name").endsWith(" (2)"), r2.toString());
+            check(checks, "import_count", host.lutLibrary.size() == baseCount + 2, "before=" + baseCount + " after=" + host.lutLibrary.size());
+            check(checks, "import_auto_selected", id2.equals(new JSONObject(host.pollSnapshotJson()).optString("activeLutId"))
+                    && ThymeSettings.LOOK_CUSTOM.equals(new JSONObject(host.pollSnapshotJson()).optString("previewLook")), r2.optString("renderMode"));
+
+            String renamed = "重命名 & <gold> 'x'";
+            JSONObject rr = new JSONObject(host.renameLut(id1, renamed));
+            check(checks, "rename_special", rr.optBoolean("ok") && renamed.equals(rr.getJSONObject("lut").optString("displayName")), rr.toString());
+            JSONObject badRename = new JSONObject(host.renameLut(id1, "bad\nname"));
+            check(checks, "rename_reject_control", !badRename.optBoolean("ok"), badRename.toString());
+            JSONObject rf = new JSONObject(host.toggleFavoriteLut(id1));
+            check(checks, "favorite_on", rf.optBoolean("ok") && rf.getJSONObject("lut").optBoolean("favorite"), rf.toString());
+            JSONObject rf2 = new JSONObject(host.toggleFavoriteLut(id1));
+            check(checks, "favorite_off", rf2.optBoolean("ok") && !rf2.getJSONObject("lut").optBoolean("favorite"), rf2.toString());
+
+            JSONObject mv = new JSONObject(host.moveLutOrder(id1, 0));
+            check(checks, "move_order_zero", mv.optBoolean("ok") && mv.getJSONObject("lut").optInt("order") == 0, mv.toString());
+            JSONObject listBefore = new JSONObject(host.listLuts());
+            JSONArray order = new JSONArray();
+            for (int i = listBefore.getJSONArray("luts").length() - 1; i >= 0; i--) order.put(listBefore.getJSONArray("luts").getJSONObject(i).getString("id"));
+            JSONObject re = new JSONObject(host.reorderLuts(order.toString()));
+            JSONObject listAfter = new JSONObject(host.listLuts());
+            boolean orderOk = re.optBoolean("ok") && listAfter.getJSONArray("luts").length() == order.length();
+            for (int i = 0; orderOk && i < order.length(); i++) orderOk = order.getString(i).equals(listAfter.getJSONArray("luts").getJSONObject(i).getString("id"))
+                    && listAfter.getJSONArray("luts").getJSONObject(i).getInt("order") == i;
+            check(checks, "reorder_full_permutation", orderOk, re.toString());
+            JSONObject badOrder = new JSONObject(host.reorderLuts("[\"unknown\"]"));
+            check(checks, "reorder_reject_invalid", !badOrder.optBoolean("ok"), badOrder.toString());
+
+            JSONObject sel = new JSONObject(host.selectLut(id1));
+            JSONObject snapSel = new JSONObject(host.pollSnapshotJson());
+            check(checks, "select_custom_active", sel.optBoolean("ok") && ThymeSettings.LOOK_CUSTOM.equals(snapSel.optString("previewLook"))
+                    && id1.equals(snapSel.optString("activeLutId")) && snapSel.optInt("lookIntensity") == 100, snapSel.optString("lookRenderMode"));
+            JSONObject s50 = new JSONObject(host.lookProbeJson().toString());
+            host.configureLookIntensity(50, "debug_suite");
+            JSONObject snap50 = new JSONObject(host.pollSnapshotJson());
+            check(checks, "intensity_persist_50", snap50.optInt("lookIntensity") == 50 && "agsl_runtime_shader".equals(snap50.optString("lookRenderMode")), snap50.optString("lookRenderMode"));
+            host.configureLookIntensity(0, "debug_suite");
+            JSONObject snap0 = new JSONObject(host.pollSnapshotJson());
+            check(checks, "intensity_zero_identity_preview", "identity_intensity_zero".equals(snap0.optString("lookRenderMode")), snap0.optString("lookRenderMode"));
+            host.configureLookIntensity(100, "debug_suite");
+            host.configureLookBakeJpeg(true, "debug_suite");
+            JSONObject snapBake = new JSONObject(host.pollSnapshotJson());
+            check(checks, "bake_flag_persist", snapBake.optBoolean("lookBakeJpeg"), "lookBakeJpeg=" + snapBake.optBoolean("lookBakeJpeg"));
+            result.put("lookProbe50", s50);
+
+            int beforeDelete = host.lutLibrary.size();
+            JSONObject delActive = new JSONObject(host.deleteLut(id1));
+            JSONObject snapDel = new JSONObject(host.pollSnapshotJson());
+            check(checks, "delete_active_fallback_off", delActive.optBoolean("ok") && delActive.optBoolean("activeCleared")
+                    && ThymeSettings.LOOK_OFF.equals(snapDel.optString("previewLook")) && snapDel.optString("activeLutId").isEmpty()
+                    && "off".equals(snapDel.optString("lookRenderMode")) && host.lutLibrary.size() == beforeDelete - 1, delActive.toString());
+            JSONObject delInactive = new JSONObject(host.deleteLut(id2));
+            check(checks, "delete_inactive", delInactive.optBoolean("ok") && host.lutLibrary.size() == beforeDelete - 2, delInactive.toString());
+            check(checks, "delete_active_file_removed", !new File(new File(host.getFilesDir(), "luts"), id1 + ".cube").exists(), id1 + ".cube");
+
+            JSONObject s33 = new JSONObject(host.importLutFromUri(Uri.fromFile(size33File), "边界 33³"));
+            check(checks, "valid_size33_import", s33.optBoolean("ok") && s33.optInt("size") == 33, s33.toString());
+            if (s33.optBoolean("ok")) host.deleteLut(s33.optString("id"));
+
+            int stableCount = host.lutLibrary.size();
+            File[] invalid = {over, range, nan, trunc, size34, size1, domain, extra, hex, utf8};
+            for (File f : invalid) {
+                JSONObject bad = new JSONObject(host.importLutFromUri(Uri.fromFile(f), f.getName()));
+                check(checks, "reject_" + f.getName(), !bad.optBoolean("ok") && host.lutLibrary.size() == stableCount, bad.optString("message"));
+            }
+            JSONObject manifest = new JSONObject(new String(java.nio.file.Files.readAllBytes(new File(new File(host.getFilesDir(), "luts"), "manifest.json").toPath()), StandardCharsets.UTF_8));
+            boolean fieldsOk = manifest.getJSONArray("luts").length() == stableCount;
+            for (int i = 0; i < manifest.getJSONArray("luts").length(); i++) {
+                JSONObject e = manifest.getJSONArray("luts").getJSONObject(i);
+                for (String key : new String[]{"id", "displayName", "fileName", "size", "bytes", "favorite", "order", "createdAt"}) if (!e.has(key)) fieldsOk = false;
+                File data = new File(new File(host.getFilesDir(), "luts"), e.getString("fileName"));
+                if (!data.isFile() || data.length() != e.getLong("bytes")) fieldsOk = false;
+            }
+            check(checks, "manifest_fields_and_files", fieldsOk, "count=" + stableCount);
+            int passed = 0, total = 0;
+            for (int i = 0; i < checks.length(); i++) { total++; if (checks.getJSONObject(i).getBoolean("ok")) passed++; }
+            result.put("ok", passed == total); result.put("passed", passed); result.put("total", total); result.put("checks", checks);
+            result.put("finalList", new JSONObject(host.listLuts()));
+        } catch (Throwable t) {
+            try { result.put("ok", false); result.put("error", t.toString()); result.put("checks", checks); } catch (Throwable ignored) {}
+            android.util.Log.e(TAG, "LUT_SUITE_FAIL", t);
+        }
+        writeResult(host, "lut_result.json", result);
+    }
+
+    private static byte[] syntheticNv21(int w, int h) {
+        byte[] nv = new byte[w * h * 3 / 2];
+        int cw = w / 2, ch = h / 2;
+        // In-gamut RGB blocks converted with full-range BT.601, so an identity transform is a true round trip.
+        for (int cy = 0; cy < ch; cy++) for (int cx = 0; cx < cw; cx++) {
+            double rr = 24.0 + 207.0 * cx / Math.max(1, cw - 1);
+            double gg = 24.0 + 207.0 * cy / Math.max(1, ch - 1);
+            double bb = 32.0 + 180.0 * (1.0 - (cx + cy) / (double) Math.max(1, cw + ch - 2));
+            int yy = (int) Math.round(0.299 * rr + 0.587 * gg + 0.114 * bb);
+            int uu = (int) Math.round(-0.168736 * rr - 0.331264 * gg + 0.5 * bb + 128.0);
+            int vv = (int) Math.round(0.5 * rr - 0.418688 * gg - 0.081312 * bb + 128.0);
+            for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) nv[(cy * 2 + dy) * w + cx * 2 + dx] = (byte) yy;
+            nv[w * h + cy * w + cx * 2] = (byte) vv;
+            nv[w * h + cy * w + cx * 2 + 1] = (byte) uu;
+        }
+        return nv;
+    }
+
+    private static double meanChromaDeviation(byte[] nv, int w, int h) {
+        long sum = 0; int pairs = w * h / 4;
+        for (int i = w * h; i + 1 < nv.length; i += 2) {
+            sum += Math.abs((nv[i] & 255) - 128) + Math.abs((nv[i + 1] & 255) - 128);
+        }
+        return sum / (double) Math.max(1, pairs * 2);
+    }
+
+    private static int maxDiff(byte[] a, byte[] b) {
+        int m = 0; for (int i = 0; i < a.length; i++) m = Math.max(m, Math.abs((a[i] & 255) - (b[i] & 255))); return m;
+    }
+
+    private static double meanChromaDelta(byte[] graded, byte[] base, int w, int h) {
+        long sum = 0; int pairs = w * h / 4;
+        for (int i = w * h; i + 1 < graded.length; i += 2) {
+            sum += Math.abs((graded[i] & 255) - (base[i] & 255)) + Math.abs((graded[i + 1] & 255) - (base[i + 1] & 255));
+        }
+        return sum / (double) Math.max(1, pairs * 2);
+    }
+
+    static void runNativeSuite(final LegacyActivity host) {
+        new Thread(new Runnable() { public void run() {
+            JSONArray checks = new JSONArray(); JSONObject result = new JSONObject();
+            try {
+                final int w = 64, h = 32;
+                byte[] base = syntheticNv21(w, h);
+                byte[] work = Arrays.copyOf(base, base.length);
+                long ns0 = ThymeLookBaker.nativeBakeMatrix(work, w, h, ThymeLooks.IDENTITY);
+                int diffIdentity = maxDiff(base, work);
+                check(checks, "matrix_intensity0_identity", ns0 >= 0 && diffIdentity <= 1, "ns=" + ns0 + " maxByteDiff=" + diffIdentity);
+
+                float[] bw100 = ThymeLooks.interpolateMatrix(ThymeLooks.lookColorMatrix(ThymeSettings.LOOK_BW_HC), 100);
+                work = Arrays.copyOf(base, base.length);
+                long nsBw = ThymeLookBaker.nativeBakeMatrix(work, w, h, bw100);
+                double bwChroma = meanChromaDeviation(work, w, h);
+                check(checks, "matrix_bw_hc_100_grayscale", nsBw >= 0 && bwChroma < 1.0 && !Arrays.equals(base, work), "ns=" + nsBw + " meanChromaDev=" + bwChroma);
+
+                float[] warm100 = ThymeLooks.interpolateMatrix(ThymeLooks.lookColorMatrix(ThymeSettings.LOOK_FILM_WARM), 100);
+                float[] warm50 = ThymeLooks.interpolateMatrix(ThymeLooks.lookColorMatrix(ThymeSettings.LOOK_FILM_WARM), 50);
+                work = Arrays.copyOf(base, base.length);
+                long nsW100 = ThymeLookBaker.nativeBakeMatrix(work, w, h, warm100);
+                double d100 = meanChromaDelta(work, base, w, h);
+                byte[] w100 = Arrays.copyOf(work, work.length);
+                work = Arrays.copyOf(base, base.length);
+                long nsW50 = ThymeLookBaker.nativeBakeMatrix(work, w, h, warm50);
+                double d50 = meanChromaDelta(work, base, w, h);
+                check(checks, "matrix_intensity_50_between_0_and_100", nsW100 >= 0 && nsW50 >= 0 && d50 > 0.05 && d50 < d100 && d100 > 0.1,
+                        "delta0=0.0 delta50=" + d50 + " delta100=" + d100);
+
+                ThymeCube cube = ThymeCube.parse(warmCube(17).getBytes(StandardCharsets.UTF_8), "warm");
+                byte[] c0 = Arrays.copyOf(base, base.length);
+                long c0ns = ThymeLookBaker.nativeBakeCube(c0, w, h, cube.values, cube.size, cube.domainMin, cube.domainMax, 0f);
+                check(checks, "cube_intensity0_identity", c0ns >= 0 && maxDiff(base, c0) <= 1, "ns=" + c0ns + " maxByteDiff=" + maxDiff(base, c0));
+                byte[] c100 = Arrays.copyOf(base, base.length);
+                long c100ns = ThymeLookBaker.nativeBakeCube(c100, w, h, cube.values, cube.size, cube.domainMin, cube.domainMax, 1f);
+                double cd100 = meanChromaDelta(c100, base, w, h);
+                byte[] c50 = Arrays.copyOf(base, base.length);
+                long c50ns = ThymeLookBaker.nativeBakeCube(c50, w, h, cube.values, cube.size, cube.domainMin, cube.domainMax, 0.5f);
+                double cd50 = meanChromaDelta(c50, base, w, h);
+                check(checks, "cube_trilinear_intensity_50_between", c100ns >= 0 && c50ns >= 0 && cd50 > 0.05 && cd50 < cd100 && cd100 > 0.1,
+                        "delta0=0.0 delta50=" + cd50 + " delta100=" + cd100);
+                int passed = 0, total = 0;
+                for (int i = 0; i < checks.length(); i++) { total++; if (checks.getJSONObject(i).getBoolean("ok")) passed++; }
+                result.put("ok", passed == total); result.put("passed", passed); result.put("total", total); result.put("checks", checks);
+            } catch (Throwable t) {
+                try { result.put("ok", false); result.put("error", t.toString()); result.put("checks", checks); } catch (Throwable ignored) {}
+                android.util.Log.e(TAG, "NATIVE_SUITE_FAIL", t);
+            }
+            writeResult(host, "native_result.json", result);
+        } }, "v110-native-test").start();
+    }
+
+    private static JSONObject bitmapStats(Bitmap bm) throws Exception {
+        int w = bm.getWidth(), h = bm.getHeight();
+        int[] px = new int[w * h];
+        bm.getPixels(px, 0, w, 0, 0, w, h);
+        long r = 0, g = 0, b = 0, chroma = 0;
+        for (int c : px) {
+            int rr = (c >> 16) & 255, gg = (c >> 8) & 255, bb = c & 255;
+            r += rr; g += gg; b += bb; chroma += Math.max(rr, Math.max(gg, bb)) - Math.min(rr, Math.min(gg, bb));
+        }
+        int n = Math.max(1, px.length);
+        JSONObject o = new JSONObject();
+        o.put("width", w); o.put("height", h);
+        o.put("meanR", r / (double) n); o.put("meanG", g / (double) n); o.put("meanB", b / (double) n);
+        o.put("meanChromaRange", chroma / (double) n);
+        return o;
+    }
+
+    private static void savePng(Bitmap bm, File f) throws Exception {
+        FileOutputStream out = new FileOutputStream(f);
+        try { bm.compress(Bitmap.CompressFormat.PNG, 100, out); out.flush(); } finally { out.close(); }
+    }
+
+    /** DEBUG-only proof of the Batch B-facing thumbnail and reusable small-preview renderer. */
+    static void runStripDump(ComposeCameraActivity host) {
+        JSONObject result = new JSONObject();
+        try {
+            File ext = host.getExternalFilesDir(null);
+            File dir = new File(ext, "v110_test");
+            if (!dir.isDirectory()) dir.mkdirs();
+            Bitmap base = host.filterStripBaseBitmap();
+            if (base == null) throw new IllegalStateException("filter strip snapshot unavailable (active/seq=" + host.filterStripState() + ")");
+            JSONObject baseStats = bitmapStats(base);
+            savePng(base, new File(dir, "strip_base.png"));
+            result.put("state", new JSONObject(host.filterStripState()));
+            result.put("base", baseStats);
+            JSONObject previews = new JSONObject();
+            String[][] cases = {{"film_warm", "50"}, {"film_warm", "100"}, {"bw_hc", "100"}, {"vivid", "100"}, {"bw_gold", "100"}, {"jp_fresh", "100"}, {"cinematic", "100"}, {"custom", "100"}};
+            for (String[] c : cases) {
+                Bitmap p = host.renderFilterStripPreview(c[0], Integer.parseInt(c[1]));
+                if (p == null) throw new IllegalStateException("renderFilterStripPreview null for " + c[0]);
+                String name = c[0] + "_" + c[1];
+                JSONObject s = bitmapStats(p);
+                previews.put(name, s);
+                savePng(p, new File(dir, "strip_" + name + ".png"));
+                p.recycle();
+            }
+            result.put("previews", previews);
+            result.put("ok", true);
+        } catch (Throwable t) {
+            try { result.put("ok", false); result.put("error", t.toString()); } catch (Throwable ignored) {}
+            android.util.Log.e(TAG, "STRIP_DUMP_FAIL", t);
+        }
+        writeResult(host, "strip_result.json", result);
+    }
+}

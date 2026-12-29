@@ -183,12 +183,16 @@ public final class ThymeDngWriter {
     }
     private static E findE(List<E> a,int tag){for(E e:a)if(e.tag==tag)return e;return null;}
 
-    /** DNG ProfileName for the four built-in DNG-writable Looks; null for off/custom preview-only. */
+    /** DNG ProfileName for the built-in DNG-writable Looks; null for off/custom preview-only. */
     public static String lookProfileName(String look) {
         if ("bw_hc".equals(look)) return "Thyme108 High Contrast BW";
         if ("film_warm".equals(look)) return "Thyme108 Film Warm";
         if ("film_cool".equals(look)) return "Thyme108 Film Cool";
         if ("fade_matte".equals(look)) return "Thyme108 Fade Matte";
+        if ("vivid".equals(look)) return "Thyme108 Vivid";
+        if ("bw_gold".equals(look)) return "Thyme108 Black Gold";
+        if ("jp_fresh".equals(look)) return "Thyme108 JP Fresh";
+        if ("cinematic".equals(look)) return "Thyme108 Cinematic";
         return null;
     }
 
@@ -226,6 +230,22 @@ public final class ThymeDngWriter {
                         hs=-3.0*c+2.0*sn;
                         ss=1.0-0.07*c+0.03*(0.5-s);
                         vs=1.0-0.035*c+0.025*(v-0.5);
+                    } else if ("vivid".equals(look)){
+                        hs=1.5*sn;
+                        ss=1.055+0.045*c;
+                        vs=1.0+0.018*(v-0.5);
+                    } else if ("bw_gold".equals(look)){
+                        hs=14.0+4.0*c;
+                        ss=0.10+0.08*(1.0-v);
+                        vs=0.90+0.24*v;
+                    } else if ("jp_fresh".equals(look)){
+                        hs=2.0*sn;
+                        ss=0.88+0.035*c+0.02*(0.5-s);
+                        vs=1.025+0.035*v;
+                    } else if ("cinematic".equals(look)){
+                        hs=-8.0+5.0*c+2.0*sn;
+                        ss=0.96+0.045*c+0.035*(s-0.5);
+                        vs=1.0-0.025*(v-0.5)+0.02*c;
                     } else { // fade_matte: restrained desaturation and highlight roll-in; no additive black lift in multiplicative table
                         hs=0.0;
                         ss=0.78+0.035*(1.0-v)+0.02*(s-0.5);

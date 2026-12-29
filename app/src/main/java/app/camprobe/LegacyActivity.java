@@ -211,6 +211,27 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private volatile boolean dngLookMetadataEnabled = false, autoQuickReview = false;
     private volatile String captureLook = ThymeSettings.LOOK_OFF;
     private volatile boolean captureDngLookMetadata = false;
+    private volatile int lookIntensity = ThymeSettings.DEFAULT_LOOK_INTENSITY;
+    private volatile boolean lookBakeJpeg = false;
+    private volatile String activeLutId = "";
+    private String loadedCubeId = "";
+    private ThymeCube activeCubeData = null;
+    ThymeLutLibrary lutLibrary = null;
+    private volatile int captureLookIntensity = ThymeSettings.DEFAULT_LOOK_INTENSITY;
+    private volatile boolean captureLookBakeJpeg = false;
+    private volatile String captureActiveLutId = "";
+    private volatile ThymeCube captureCubeData = null;
+    private volatile boolean lastPairedJpegBaked = false;
+    // v1.1.0 Batch A: on-demand single-source ungraded filter-strip thumbnail. No buffers are
+    // allocated or sampled until setFilterStripActive(true); cadence is capped at ~7.14 fps.
+    private static final long FILTER_STRIP_INTERVAL_MS = 140L;
+    private volatile boolean filterStripActive = false;
+    private Bitmap filterStripA = null, filterStripB = null;
+    private volatile Bitmap filterStripFront = null;
+    private int[] filterStripPixelsA = null, filterStripPixelsB = null;
+    private volatile int filterStripSeq = 0, filterStripBuilds = 0, filterStripWidth = 0, filterStripHeight = 0;
+    private volatile long filterStripLastBuildAt = 0L, filterStripLastMs = 0L;
+    private long lastFilterStripSampleAt = 0L;
     protected volatile boolean quickReviewActive = false;
     private volatile String lookRenderMode = "off", lookLastError = "";
     private volatile String cubeName = "";
@@ -238,11 +259,13 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "uniform shader inputShader;\n" +
             "uniform shader lutTexture;\n" +
             "uniform float lutSize;\n" +
+            "uniform float intensity;\n" +
             "uniform float3 domainMin;\n" +
             "uniform float3 domainMax;\n" +
             "half4 main(float2 coord) {\n" +
             "  half4 src = inputShader.eval(coord);\n" +
-            "  float3 c = clamp(float3(src.rgb), 0.0, 1.0);\n" +
+            "  float3 original = clamp(float3(src.rgb), 0.0, 1.0);\n" +
+            "  float3 c = original;\n" +
             "  float3 span = max(domainMax - domainMin, float3(0.000001));\n" +
             "  float3 t = clamp((c - domainMin) / span, 0.0, 1.0);\n" +
             "  float n = lutSize;\n" +
@@ -260,7 +283,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "  float3 c111 = float3(lutTexture.eval(float2(b1 * n + r1 + 0.5, g1 + 0.5)).rgb);\n" +
             "  float3 c00 = mix(c000, c100, fr); float3 c10 = mix(c010, c110, fr);\n" +
             "  float3 c01 = mix(c001, c101, fr); float3 c11 = mix(c011, c111, fr);\n" +
-            "  float3 outColor = mix(mix(c00, c10, fg), mix(c01, c11, fg), fb);\n" +
+            "  float3 graded = clamp(mix(mix(c00, c10, fg), mix(c01, c11, fg), fb), 0.0, 1.0);\n" +
+            "  float3 outColor = mix(original, graded, clamp(intensity, 0.0, 1.0));\n" +
             "  return half4(half3(clamp(outColor, 0.0, 1.0)), src.a);\n" +
             "}\n";
     private volatile float ettrP995 = -1f, ettrP990 = -1f, ettrMeanLin = -1f;
@@ -515,9 +539,6 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         String mode = "none";
         int bytes = 0;
         double downsampleMs = 0.0, encodeMs = 0.0, totalMs = 0.0;
-    }
-    private static final class CubeData {
-        int size; float[] domainMin, domainMax, values;
     }
     private final Object previewStageLock = new Object();
     private StagedPreviewNv21 stagedPreviewNv21 = null;
@@ -1408,6 +1429,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         previewLook = ThymeSettings.normalizePreviewLook(prefs.getString(ThymeSettings.PREF_PREVIEW_LOOK, ThymeSettings.LOOK_OFF));
         dngLookMetadataEnabled = prefs.getBoolean(ThymeSettings.PREF_DNG_LOOK_METADATA_ENABLED, false);
         autoQuickReview = prefs.getBoolean(ThymeSettings.PREF_AUTO_QUICK_REVIEW, false);
+        initializeLookLibrary();
         focusBracketShots = ThymeSettings.normalizeFocusBracketShots(prefs.getInt(ThymeSettings.PREF_FOCUS_BRACKET_SHOTS, ThymeSettings.DEFAULT_FOCUS_BRACKET_SHOTS));
         focusBracketStep = (float) ThymeSettings.normalizeFocusBracketStep(
                 Double.parseDouble(Float.toString(prefs.getFloat(ThymeSettings.PREF_FOCUS_BRACKET_STEP, (float) ThymeSettings.DEFAULT_FOCUS_BRACKET_STEP))));
@@ -1473,12 +1495,6 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 + " zoom=1.0(full active)");
         ThymeLogger.i(TAG, "MODE=" + RAW_MODES[rawMode]);
         buildUi();
-        boolean cubeAvailable = cubePrivateFile(this).isFile() && loadCubeFromPrivate();
-        if (ThymeSettings.LOOK_CUSTOM.equals(previewLook) && !cubeAvailable) {
-            lookLastError = "持久化的自定义 cube 缺失或非法，已回退 off";
-            previewLook = ThymeSettings.LOOK_OFF;
-            prefs.edit().putString(ThymeSettings.PREF_PREVIEW_LOOK, ThymeSettings.LOOK_OFF).apply();
-        }
         applyPreviewEffect("restore");
         getWindow().getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -2385,39 +2401,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     // ===================== v0.9.14 batch 3: GPU preview Looks =====================
 
     private static float[] lookColorMatrix(String look) {
-        if (ThymeSettings.LOOK_BW_HC.equals(look)) {
-            float c = 1.32f, lr = 0.2126f, lg = 0.7152f, lb = 0.0722f;
-            float off = 255f * (0.5f * (1f - c) + 0.008f);
-            return new float[]{
-                    c * lr, c * lg, c * lb, 0f, off,
-                    c * lr, c * lg, c * lb, 0f, off,
-                    c * lr, c * lg, c * lb, 0f, off,
-                    0f, 0f, 0f, 1f, 0f};
-        }
-        if (ThymeSettings.LOOK_FILM_WARM.equals(look)) {
-            return new float[]{
-                    1.055f, 0.025f, -0.005f, 0f, 3.0f,
-                    0.005f, 0.985f, 0.015f, 0f, 1.0f,
-                    -0.010f, 0.020f, 0.875f, 0f, -1.5f,
-                    0f, 0f, 0f, 1f, 0f};
-        }
-        if (ThymeSettings.LOOK_FILM_COOL.equals(look)) {
-            return new float[]{
-                    0.895f, 0.010f, 0.015f, 0f, -0.5f,
-                    0.015f, 0.985f, 0.035f, 0f, 1.0f,
-                    0.0f, 0.035f, 1.075f, 0f, 3.0f,
-                    0f, 0f, 0f, 1f, 0f};
-        }
-        if (ThymeSettings.LOOK_FADE_MATTE.equals(look)) {
-            float sat = 0.82f, c = 0.82f, lr = 0.2126f, lg = 0.7152f, lb = 0.0722f;
-            float off = 255f * (0.5f * (1f - c) + 0.065f);
-            return new float[]{
-                    c * (sat + (1f - sat) * lr), c * ((1f - sat) * lg), c * ((1f - sat) * lb), 0f, off,
-                    c * ((1f - sat) * lr), c * (sat + (1f - sat) * lg), c * ((1f - sat) * lb), 0f, off,
-                    c * ((1f - sat) * lr), c * ((1f - sat) * lg), c * (sat + (1f - sat) * lb), 0f, off,
-                    0f, 0f, 0f, 1f, 0f};
-        }
-        return null;
+        return ThymeLooks.lookColorMatrix(look);
     }
 
     private void resetLookFpsWindow() {
@@ -2434,25 +2418,39 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         String effective = requested;
         RenderEffect fx = null;
         String mode = "off";
+        int strength = ThymeSettings.normalizeLookIntensity(lookIntensity);
+        float mix = strength / 100f;
         try {
             if (!ThymeSettings.LOOK_OFF.equals(requested)) {
                 if (android.os.Build.VERSION.SDK_INT >= 31) {
-                    float[] m = lookColorMatrix(requested);
-                    if (m != null) {
-                        fx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(m));
-                        mode = "color_matrix_render_effect";
-                    } else if (ThymeSettings.LOOK_CUSTOM.equals(requested)) {
-                        if (cubeRenderEffect == null && !loadCubeFromPrivate()) {
+                    if (ThymeSettings.LOOK_CUSTOM.equals(requested)) {
+                        if (!ensureActiveCubeLoaded()) {
                             effective = ThymeSettings.LOOK_OFF;
-                            lookLastError = "自定义 .cube 不可用，已回退 off";
-                        } else if (cubeRenderEffect != null) {
-                            fx = cubeRenderEffect;
-                            mode = "agsl_runtime_shader";
+                            mode = "fallback_none";
+                            if (lookLastError.isEmpty()) lookLastError = "自定义 .cube 不可用，已回退 off";
+                        } else {
+                            cubeRuntimeShader.setFloatUniform("intensity", mix);
+                            if (strength > 0) {
+                                fx = cubeRenderEffect;
+                                mode = "agsl_runtime_shader";
+                            } else {
+                                mode = "identity_intensity_zero";
+                            }
                         }
-                    }
-                    if (fx == null && !ThymeSettings.LOOK_OFF.equals(effective)) {
-                        effective = ThymeSettings.LOOK_OFF;
-                        mode = "fallback_none";
+                    } else {
+                        float[] m = lookColorMatrix(requested);
+                        if (m != null) {
+                            if (strength > 0) {
+                                float[] finalMatrix = ThymeLooks.interpolateMatrix(m, strength);
+                                fx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(finalMatrix));
+                                mode = "color_matrix_render_effect";
+                            } else {
+                                mode = "identity_intensity_zero";
+                            }
+                        } else {
+                            effective = ThymeSettings.LOOK_OFF;
+                            mode = "fallback_none";
+                        }
                     }
                     previewView.setRenderEffect(fx);
                 } else {
@@ -2464,7 +2462,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 if (android.os.Build.VERSION.SDK_INT >= 31) previewView.setRenderEffect(null);
             }
             lookRenderMode = mode;
-            if (fx != null) lookLastError = "";
+            if (fx != null || "identity_intensity_zero".equals(mode)) lookLastError = "";
         } catch (Throwable t) {
             lookLastError = t.toString();
             lookRenderMode = "fallback_none";
@@ -2474,6 +2472,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         resetLookFpsWindow();
         ThymeLogger.i(TAG, "LOOK_CONFIG requested=" + requested + " effective=" + effective + " renderMode=" + lookRenderMode
                 + " cube=" + (cubeName == null || cubeName.isEmpty() ? "none" : cubeName) + " cubeSize=" + cubeSize
+                + " intensity=" + strength + " activeLutId=" + (activeLutId == null || activeLutId.isEmpty() ? "none" : activeLutId)
                 + " reason=" + reason + " gpuOnly=true bitmapPathUntouched=true"
                 + (lookLastError.isEmpty() ? "" : " error=" + lookLastError));
     }
@@ -2481,8 +2480,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     protected synchronized boolean configurePreviewLook(String value, String reason) {
         String v = ThymeSettings.normalizePreviewLook(value);
         if (ThymeSettings.LOOK_CUSTOM.equals(v)) {
-            if (cubeRenderEffect == null && !loadCubeFromPrivate()) {
-                lookLastError = "未导入可用的 .cube；保留当前风格";
+            if (!ensureActiveCubeLoaded()) {
+                lookLastError = "未选择可用的 .cube；保留当前风格";
                 ThymeLogger.i(TAG, "LOOK_CONFIG_REJECT requested=custom reason=" + reason + " current=" + previewLook + " error=" + lookLastError);
                 return false;
             }
@@ -2491,6 +2490,97 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         prefs.edit().putString(ThymeSettings.PREF_PREVIEW_LOOK, v).apply();
         applyPreviewEffect(reason);
         return true;
+    }
+
+    protected synchronized boolean configureLookIntensity(int value, String reason) {
+        int v = ThymeSettings.normalizeLookIntensity(value);
+        lookIntensity = v;
+        prefs.edit().putInt(ThymeSettings.PREF_LOOK_INTENSITY, v).apply();
+        if (cubeRuntimeShader != null) {
+            try { cubeRuntimeShader.setFloatUniform("intensity", v / 100f); } catch (Throwable ignored) {}
+        }
+        ThymeLogger.i(TAG, "LOOK_INTENSITY value=" + v + " look=" + previewLook + " reason=" + reason + " previewOnlyAffected=true");
+        applyPreviewEffect(reason);
+        return true;
+    }
+
+    protected void configureLookBakeJpeg(boolean on, String reason) {
+        lookBakeJpeg = on;
+        prefs.edit().putBoolean(ThymeSettings.PREF_LOOK_BAKE_JPEG, on).apply();
+        ThymeLogger.i(TAG, "LOOK_BAKE_CONFIG enabled=" + on + " look=" + previewLook + " intensity=" + lookIntensity
+                + " policy=direct_jpeg_only_dng_raw_untouched reason=" + reason);
+    }
+
+    private final Object filterStripLock = new Object();
+
+    /** Enables the Batch B consumer. Off is the default and costs no extra sampling, polling or allocation. */
+    protected void setFilterStripActive(boolean active, String reason) {
+        synchronized (filterStripLock) {
+            if (filterStripActive == active) return;
+            filterStripActive = active;
+            lastFilterStripSampleAt = 0L;
+            if (active) {
+                try {
+                    if (filterStripA == null) filterStripA = Bitmap.createBitmap(ThymeFilterStrip.THUMB_SIZE, ThymeFilterStrip.THUMB_SIZE, Bitmap.Config.ARGB_8888);
+                    if (filterStripB == null) filterStripB = Bitmap.createBitmap(ThymeFilterStrip.THUMB_SIZE, ThymeFilterStrip.THUMB_SIZE, Bitmap.Config.ARGB_8888);
+                    if (filterStripPixelsA == null) filterStripPixelsA = new int[ThymeFilterStrip.THUMB_SIZE * ThymeFilterStrip.THUMB_SIZE];
+                    if (filterStripPixelsB == null) filterStripPixelsB = new int[ThymeFilterStrip.THUMB_SIZE * ThymeFilterStrip.THUMB_SIZE];
+                } catch (Throwable t) {
+                    filterStripActive = false;
+                    ThymeLogger.w(TAG, "FILTER_STRIP alloc_fail reason=" + t);
+                }
+            } else {
+                filterStripFront = null;
+            }
+            ThymeLogger.event(TAG, "FILTER_STRIP active=" + filterStripActive + " reason=" + reason
+                    + " cadenceMs=" + FILTER_STRIP_INTERVAL_MS + " targetFps=" + String.format(Locale.US, "%.2f", 1000f / FILTER_STRIP_INTERVAL_MS)
+                    + " seq=" + filterStripSeq + " builds=" + filterStripBuilds + " bitmapPathUntouched=true extraReadbacks=0");
+        }
+    }
+
+    /** Called only from the existing sampler tick, reusing the pixels from its single readPreviewBitmapOnMain() readback. */
+    private void publishFilterStripFrame(int[] sourcePixels) {
+        synchronized (filterStripLock) {
+            if (!filterStripActive || filterStripA == null || filterStripB == null) return;
+            long t0 = System.nanoTime();
+            Bitmap back = filterStripFront == filterStripA ? filterStripB : filterStripA;
+            int[] dst = back == filterStripA ? filterStripPixelsA : filterStripPixelsB;
+            ThymeFilterStrip.downsampleCenterSquare(sourcePixels, PREVIEW_AN_SW, PREVIEW_AN_SH, dst);
+            back.setPixels(dst, 0, ThymeFilterStrip.THUMB_SIZE, 0, 0, ThymeFilterStrip.THUMB_SIZE, ThymeFilterStrip.THUMB_SIZE);
+            filterStripFront = back;
+            filterStripWidth = ThymeFilterStrip.THUMB_SIZE; filterStripHeight = ThymeFilterStrip.THUMB_SIZE;
+            filterStripSeq++; filterStripBuilds++;
+            filterStripLastBuildAt = SystemClock.uptimeMillis();
+            filterStripLastMs = (System.nanoTime() - t0) / 1000000L;
+        }
+    }
+
+    /** Latest ungraded 144x144 centre-cropped snapshot; null while inactive or before the first sampled frame. */
+    protected Bitmap filterStripBaseBitmap() { return filterStripFront; }
+
+    protected String filterStripSnapshotJson() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("active", filterStripActive); o.put("seq", filterStripSeq); o.put("builds", filterStripBuilds);
+            o.put("width", filterStripWidth); o.put("height", filterStripHeight);
+            o.put("cadenceMs", FILTER_STRIP_INTERVAL_MS); o.put("targetFps", 1000.0 / FILTER_STRIP_INTERVAL_MS);
+            o.put("lastBuildAt", filterStripLastBuildAt); o.put("lastMs", filterStripLastMs);
+            o.put("bitmapPathUntouched", true); o.put("samplingSource", "shared_single_readback");
+            o.put("extraReadbacks", 0); o.put("extraPolling", 0);
+            return o.toString();
+        } catch (Throwable t) { return "{\"active\":false}"; }
+    }
+
+    /** Batch B reusable preview helper: renders built-in ColorMatrix or the current .cube from the ungraded thumbnail. */
+    protected Bitmap renderFilterStripPreview(String look, int intensity) {
+        Bitmap base = filterStripFront;
+        if (base == null) return null;
+        ThymeCube cube = null;
+        if (ThymeSettings.LOOK_CUSTOM.equals(look)) {
+            if (activeCubeData == null && activeLutId != null && !activeLutId.isEmpty()) ensureActiveCubeLoaded();
+            cube = activeCubeData;
+        }
+        return ThymeFilterStrip.renderPreview(base, look, intensity, cube);
     }
 
     protected void configureDngLookMetadata(boolean on, String reason) {
@@ -2511,74 +2601,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     protected void quickWakeAssist() { wakeAssistUi(); }
     protected void quickRefreshThumbnail() { refreshLatestThumbnail(); }
 
-    private static CubeData parseCube(byte[] bytes, String name) {
-        if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("空文件");
-        if (bytes.length > CUBE_MAX_BYTES) throw new IllegalArgumentException(".cube 超过 4 MB 上限");
-        final String text;
-        try {
-            CharsetDecoder dec = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
-            text = dec.decode(ByteBuffer.wrap(bytes)).toString();
-        } catch (Throwable t) { throw new IllegalArgumentException("不是合法 UTF-8 文本"); }
-        int n = -1, triples = 0;
-        float[] min = new float[]{0f, 0f, 0f}, max = new float[]{1f, 1f, 1f};
-        boolean gotMin = false, gotMax = false, dataSeen = false;
-        float[] vals = new float[CUBE_MAX_SIZE * CUBE_MAX_SIZE * CUBE_MAX_SIZE * 3];
-        String[] lines = text.split("\\r?\\n", -1);
-        for (int ln = 0; ln < lines.length; ln++) {
-            String s = lines[ln].trim();
-            if (s.isEmpty() || s.startsWith("#")) continue;
-            String[] tok = s.split("\\s+");
-            String k = tok[0];
-            if ("TITLE".equals(k)) { continue; }
-            if ("LUT_3D_SIZE".equals(k)) {
-                if (tok.length != 2 || n >= 0 || dataSeen) throw new IllegalArgumentException("LUT_3D_SIZE 格式/位置非法");
-                try { n = Integer.parseInt(tok[1]); } catch (Throwable t) { throw new IllegalArgumentException("LUT_3D_SIZE 非整数"); }
-                if (n < 2 || n > CUBE_MAX_SIZE) throw new IllegalArgumentException("LUT_3D_SIZE 必须在 2..33");
-                continue;
-            }
-            if ("DOMAIN_MIN".equals(k) || "DOMAIN_MAX".equals(k)) {
-                if (tok.length != 4 || dataSeen) throw new IllegalArgumentException(k + " 需要 3 个数值且位于数据之前");
-                boolean isMin = "DOMAIN_MIN".equals(k);
-                if (isMin ? gotMin : gotMax) throw new IllegalArgumentException(k + " 重复");
-                float[] dst = isMin ? min : max;
-                for (int i = 0; i < 3; i++) {
-                    try { dst[i] = Float.parseFloat(tok[i + 1]); } catch (Throwable t) { throw new IllegalArgumentException(k + " 非数值"); }
-                    if (Float.isNaN(dst[i]) || Float.isInfinite(dst[i])) throw new IllegalArgumentException(k + " 非有限值");
-                }
-                if (isMin) gotMin = true; else gotMax = true;
-                continue;
-            }
-            if (Character.isLetter(k.charAt(0))) throw new IllegalArgumentException("不支持的指令或 1D LUT: " + k);
-            if (n < 0) throw new IllegalArgumentException("数据出现在 LUT_3D_SIZE 之前");
-            if (tok.length != 3) throw new IllegalArgumentException("第 " + (ln + 1) + " 行不是 RGB 三元组");
-            dataSeen = true;
-            int maxTriples = n * n * n;
-            if (triples >= maxTriples) throw new IllegalArgumentException("数据行多于 LUT_3D_SIZE³");
-            for (int i = 0; i < 3; i++) {
-                float v;
-                try { v = Float.parseFloat(tok[i]); } catch (Throwable t) { throw new IllegalArgumentException("第 " + (ln + 1) + " 行含非数值"); }
-                if (Float.isNaN(v) || Float.isInfinite(v)) throw new IllegalArgumentException("LUT 输出含 NaN/Inf");
-                if (v < 0f || v > 1f) throw new IllegalArgumentException("LUT 输出超出 [0,1]");
-                vals[triples * 3 + i] = v;
-            }
-            triples++;
-        }
-        if (n < 0) throw new IllegalArgumentException("缺少 LUT_3D_SIZE");
-        int want = n * n * n;
-        if (triples != want) throw new IllegalArgumentException("数据行数 " + triples + " != " + want);
-        for (int i = 0; i < 3; i++) {
-            if (!(max[i] > min[i]) || max[i] - min[i] < 1e-6f) throw new IllegalArgumentException("DOMAIN_MIN/MAX 非法");
-        }
-        CubeData d = new CubeData();
-        d.size = n; d.domainMin = min; d.domainMax = max; d.values = Arrays.copyOf(vals, want * 3);
-        return d;
-    }
-
     private static final class CubeBundle {
         Bitmap bitmap; RuntimeShader shader; RenderEffect effect;
     }
 
-    private static CubeBundle createCubeBundle(CubeData d) {
+    private static CubeBundle createCubeBundle(ThymeCube d, int intensity) {
         int n = d.size;
         Bitmap bm = Bitmap.createBitmap(n * n, n, Bitmap.Config.ARGB_8888);
         int[] px = new int[n * n * n];
@@ -2594,6 +2621,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             RuntimeShader sh = new RuntimeShader(CUBE_AGSL);
             sh.setInputBuffer("lutTexture", new BitmapShader(bm, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
             sh.setFloatUniform("lutSize", (float) n);
+            sh.setFloatUniform("intensity", ThymeSettings.normalizeLookIntensity(intensity) / 100f);
             sh.setFloatUniform("domainMin", d.domainMin[0], d.domainMin[1], d.domainMin[2]);
             sh.setFloatUniform("domainMax", d.domainMax[0], d.domainMax[1], d.domainMax[2]);
             CubeBundle cb = new CubeBundle();
@@ -2606,80 +2634,268 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         }
     }
 
-    private static File cubePrivateFile(Context c) { return new File(new File(c.getFilesDir(), "looks"), "imported.cube"); }
+    /** Restores look persistence and migrates the legacy single cube before the first effect is applied. */
+    private void initializeLookLibrary() {
+        lutLibrary = new ThymeLutLibrary(this);
+        boolean ok = lutLibrary.initialize();
+        lookIntensity = ThymeSettings.getLookIntensity(prefs);
+        lookBakeJpeg = ThymeSettings.getLookBakeJpeg(prefs);
+        boolean hadStoredActiveId = prefs.contains(ThymeSettings.PREF_ACTIVE_LUT_ID);
+        String storedId = prefs.getString(ThymeSettings.PREF_ACTIVE_LUT_ID, "");
+        activeLutId = storedId == null ? "" : storedId.trim();
+        String migrated = lutLibrary.legacyMigratedId();
+        // Only an actual legacy custom-look install gets the migrated cube selected implicitly.
+        // An explicit deletion clears active_lut_id and removes the key, so it must stay cleared.
+        if (activeLutId.isEmpty() && !hadStoredActiveId && ThymeSettings.LOOK_CUSTOM.equals(previewLook)
+                && migrated != null && !migrated.isEmpty()) activeLutId = migrated;
+        if (activeLutId.isEmpty() && !hadStoredActiveId && ThymeSettings.LOOK_CUSTOM.equals(previewLook) && lutLibrary.loadError().isEmpty()) {
+            List<ThymeLutLibrary.Entry> all = lutLibrary.list();
+            if (all.size() == 1) activeLutId = all.get(0).id;
+        }
+        if (!activeLutId.isEmpty() && !lutLibrary.exists(activeLutId)) activeLutId = "";
+        if (ThymeSettings.LOOK_CUSTOM.equals(previewLook)) {
+            if (activeLutId.isEmpty()) {
+                previewLook = ThymeSettings.LOOK_OFF;
+                lookLastError = "持久化的自定义 LUT 缺失，已回退 off";
+                prefs.edit().putString(ThymeSettings.PREF_PREVIEW_LOOK, ThymeSettings.LOOK_OFF).remove(ThymeSettings.PREF_ACTIVE_LUT_ID).apply();
+            } else {
+                prefs.edit().putString(ThymeSettings.PREF_ACTIVE_LUT_ID, activeLutId).apply();
+                if (!ensureActiveCubeLoaded()) {
+                    previewLook = ThymeSettings.LOOK_OFF;
+                    prefs.edit().putString(ThymeSettings.PREF_PREVIEW_LOOK, ThymeSettings.LOOK_OFF).remove(ThymeSettings.PREF_ACTIVE_LUT_ID).apply();
+                }
+            }
+        } else if (!activeLutId.isEmpty()) {
+            prefs.edit().putString(ThymeSettings.PREF_ACTIVE_LUT_ID, activeLutId).apply();
+        } else if (prefs.contains(ThymeSettings.PREF_ACTIVE_LUT_ID)) {
+            prefs.edit().remove(ThymeSettings.PREF_ACTIVE_LUT_ID).apply();
+        }
+        ThymeLogger.event("LOOK_LUT_INIT", "ok=" + ok + " count=" + (lutLibrary.loadError().isEmpty() ? lutLibrary.size() : -1)
+                + " legacyMigrated=" + lutLibrary.legacyMigrated() + " legacyMigratedId=" + (migrated == null || migrated.isEmpty() ? "none" : migrated)
+                + " activeLutId=" + (activeLutId.isEmpty() ? "none" : activeLutId) + " previewLook=" + previewLook
+                + " intensity=" + lookIntensity + " bakeJpeg=" + lookBakeJpeg + " error=" + (lutLibrary.loadError().isEmpty() ? "none" : lutLibrary.loadError()));
+    }
 
-    /** Loads the private imported cube only; the actual table never enters the 32 KiB preset JSON. */
-    private synchronized boolean loadCubeFromPrivate() {
-        File f = cubePrivateFile(this);
-        if (!f.isFile() || f.length() <= 0 || f.length() > CUBE_MAX_BYTES) return false;
+    /** Loads the selected library item once; changing only intensity reuses this bundle and updates its uniform. */
+    protected synchronized boolean ensureActiveCubeLoaded() {
+        if (activeLutId == null || activeLutId.isEmpty()) {
+            lookLastError = "未选择 .cube LUT";
+            return false;
+        }
+        if (cubeRenderEffect != null && cubeRuntimeShader != null && cubeLutBitmap != null
+                && activeCubeData != null && activeLutId.equals(loadedCubeId)) {
+            cubeRuntimeShader.setFloatUniform("intensity", ThymeSettings.normalizeLookIntensity(lookIntensity) / 100f);
+            return true;
+        }
+        if (lutLibrary == null) return false;
         try {
-            byte[] bytes = java.nio.file.Files.readAllBytes(f.toPath());
-            CubeData d = parseCube(bytes, f.getName());
-            CubeBundle nb = createCubeBundle(d);
+            ThymeLutLibrary.Entry e = lutLibrary.get(activeLutId);
+            if (e == null) throw new IllegalArgumentException("active_lut_id 不在 LUT 库中");
+            ThymeCube d = lutLibrary.readCube(activeLutId);
+            CubeBundle nb = createCubeBundle(d, lookIntensity);
             Bitmap oldBmp = cubeLutBitmap;
             cubeLutBitmap = nb.bitmap; cubeRuntimeShader = nb.shader; cubeRenderEffect = nb.effect;
-            cubeSize = d.size;
-            String savedName = prefs.getString(ThymeSettings.PREF_CUBE_NAME, "imported.cube");
-            cubeName = savedName == null || savedName.isEmpty() ? "imported.cube" : savedName;
+            cubeSize = d.size; cubeName = e.displayName; activeCubeData = d; loadedCubeId = activeLutId;
+            prefs.edit().putString(ThymeSettings.PREF_CUBE_NAME, cubeName).putInt(ThymeSettings.PREF_CUBE_SIZE, cubeSize).apply();
             if (oldBmp != null && oldBmp != nb.bitmap) try { oldBmp.recycle(); } catch (Throwable ignored) {}
+            lookLastError = "";
             return true;
         } catch (Throwable t) {
-            lookLastError = "加载私有 cube 失败: " + t;
+            lookLastError = "加载 .cube 失败: " + t.getMessage();
+            ThymeLogger.w(TAG, "LOOK_LUT_LOAD_FAIL id=" + activeLutId + " reason=" + t);
             return false;
         }
     }
 
-    /** Strict SAF cube import. Invalid/oversize input never touches the currently active effect or private cube. */
-    protected synchronized String importCubeFromBytes(byte[] bytes, String displayName) {
-        String name = displayName == null || displayName.trim().isEmpty() ? "custom.cube" : displayName.trim();
-        if (name.length() > 96) name = name.substring(0, 96);
+    /** Backward-compatible private entry used by older call sites: now always resolves the active library item. */
+    private synchronized boolean loadCubeFromPrivate() { return ensureActiveCubeLoaded(); }
+
+    private static byte[] readBoundedUri(Context ctx, Uri uri, int maxBytes) throws java.io.IOException {
+        InputStream in = ctx.getContentResolver().openInputStream(uri);
+        if (in == null) throw new java.io.IOException("无法打开 LUT 文档");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(16384);
+        byte[] buf = new byte[8192];
+        int total = 0, n;
         try {
-            CubeData d = parseCube(bytes, name);
-            CubeBundle nb = createCubeBundle(d);
-            CubeBundle old = new CubeBundle();
-            old.bitmap = cubeLutBitmap; old.shader = cubeRuntimeShader; old.effect = cubeRenderEffect;
-            String oldName = cubeName; int oldSize = cubeSize;
-            cubeLutBitmap = nb.bitmap; cubeRuntimeShader = nb.shader; cubeRenderEffect = nb.effect; cubeName = name; cubeSize = d.size;
-            File dst = cubePrivateFile(this);
-            File dir = dst.getParentFile();
-            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("mkdir looks failed");
-            File tmp = new File(dir, "imported.cube.tmp");
-            FileOutputStream out = new FileOutputStream(tmp);
-            try { out.write(bytes); out.flush(); out.getFD().sync(); } finally { out.close(); }
-            if (dst.exists() && !dst.delete()) throw new java.io.IOException("replace private cube failed");
-            if (!tmp.renameTo(dst)) throw new java.io.IOException("rename private cube failed");
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > maxBytes) throw new IllegalArgumentException(".cube 超过 4 MB 上限");
+                bos.write(buf, 0, n);
+            }
+        } finally { try { in.close(); } catch (Throwable ignored) {} }
+        return bos.toByteArray();
+    }
+
+    private String lutResult(boolean ok, String op, String message, ThymeLutLibrary.Entry e) {
+        try {
+            JSONObject r = new JSONObject();
+            r.put("ok", ok); r.put("op", op); r.put("message", message == null ? "" : message);
+            r.put("activeLutId", activeLutId == null ? "" : activeLutId);
+            r.put("count", lutLibrary != null && lutLibrary.loadError().isEmpty() ? lutLibrary.size() : 0);
+            if (e != null) r.put("lut", e.toPublicJson(e.id.equals(activeLutId)));
+            ThymeLogger.event("LOOK_LUT_OP", "op=" + op + " ok=" + ok + " id=" + (e == null ? "none" : e.id)
+                    + " activeLutId=" + (activeLutId == null || activeLutId.isEmpty() ? "none" : activeLutId)
+                    + " message=" + message);
+            return r.toString();
+        } catch (Throwable t) { return "{\"ok\":false,\"message\":\"json_error\"}"; }
+    }
+
+    private String lutFail(String op, String message) { return lutResult(false, op, message, null); }
+
+    /** Strict bounded import from any content/file URI; invalid data never changes the active look or library. */
+    protected synchronized String importLutFromUri(Uri uri, String optionalName) {
+        if (uri == null) return lutFail("import", "缺少 LUT URI");
+        try {
+            byte[] bytes = readBoundedUri(this, uri, ThymeCube.MAX_BYTES);
+            String name = optionalName;
+            if (name == null || name.trim().isEmpty()) {
+                name = uri.getLastPathSegment();
+                if (name == null || name.trim().isEmpty()) name = "custom.cube";
+                else { name = Uri.decode(name); int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')); if (slash >= 0) name = name.substring(slash + 1); }
+            }
+            return importCubeFromBytes(bytes, name);
+        } catch (Throwable t) {
+            lookLastError = String.valueOf(t.getMessage());
+            ThymeLogger.event("LOOK_CUBE_IMPORT", "ok=false uriImport=true reason=" + t.getMessage() + " preservedLook=" + previewLook);
+            return lutFail("import", "导入被拒绝：" + t.getMessage() + " · 当前风格保持不变");
+        }
+    }
+
+    protected String importLutFromUriString(String uri, String optionalName) {
+        try { return importLutFromUri(Uri.parse(uri), optionalName); }
+        catch (Throwable t) { return lutFail("import", "导入被拒绝：" + t.getMessage()); }
+    }
+
+    /** Strict bounded import from bytes; success adds a library entry, selects it and activates custom preview. */
+    protected synchronized String importCubeFromBytes(byte[] bytes, String displayName) {
+        String requested = displayName == null || displayName.trim().isEmpty() ? "custom.cube" : displayName.trim();
+        String oldLook = previewLook, oldActive = activeLutId;
+        try {
+            ThymeLutLibrary.Entry e = lutLibrary.importBytes(bytes, requested);
+            activeLutId = e.id;
+            if (!ensureActiveCubeLoaded()) {
+                activeLutId = oldActive;
+                try { lutLibrary.delete(e.id); } catch (Throwable ignored) {}
+                throw new IllegalStateException(lookLastError.isEmpty() ? "LUT 激活失败" : lookLastError);
+            }
             previewLook = ThymeSettings.LOOK_CUSTOM;
             prefs.edit().putString(ThymeSettings.PREF_PREVIEW_LOOK, ThymeSettings.LOOK_CUSTOM)
-                    .putString(ThymeSettings.PREF_CUBE_NAME, name).putInt(ThymeSettings.PREF_CUBE_SIZE, d.size).apply();
+                    .putString(ThymeSettings.PREF_ACTIVE_LUT_ID, activeLutId)
+                    .putString(ThymeSettings.PREF_CUBE_NAME, e.displayName).putInt(ThymeSettings.PREF_CUBE_SIZE, e.size).apply();
             applyPreviewEffect("cube_import");
-            if (!"agsl_runtime_shader".equals(lookRenderMode)) throw new IllegalStateException("AGSL 未激活: " + lookRenderMode + " " + lookLastError);
-            if (old.bitmap != null && old.bitmap != nb.bitmap) try { old.bitmap.recycle(); } catch (Throwable ignored) {}
-            JSONObject r = new JSONObject();
-            r.put("ok", true); r.put("name", name); r.put("size", d.size); r.put("triples", d.size * d.size * d.size);
-            r.put("bytes", bytes.length); r.put("tableBytes", d.values.length * 4); r.put("packedBitmap", (d.size * d.size) + "x" + d.size);
+            if (!"agsl_runtime_shader".equals(lookRenderMode) && !"identity_intensity_zero".equals(lookRenderMode)) {
+                throw new IllegalStateException("AGSL 未激活: " + lookRenderMode + " " + lookLastError);
+            }
+            JSONObject r = new JSONObject(lutResult(true, "import", "已导入 " + e.displayName + " · " + e.size + "³ · AGSL 预览生效", e));
+            r.put("id", e.id); r.put("name", e.displayName); r.put("size", e.size); r.put("triples", e.size * e.size * e.size);
+            r.put("bytes", e.bytes); r.put("tableBytes", e.bytes); r.put("packedBitmap", (e.size * e.size) + "x" + e.size);
             r.put("renderMode", lookRenderMode); r.put("quantization", "RGBA8888 8-bit texel preview"); r.put("previewLook", previewLook);
-            r.put("message", "已导入 " + name + " · " + d.size + "³ · AGSL 预览生效");
-            ThymeLogger.i(TAG, "LOOK_CUBE_IMPORT ok=true name=" + name + " size=" + d.size + " triples=" + (d.size * d.size * d.size)
-                    + " bytes=" + bytes.length + " renderMode=" + lookRenderMode + " packed=" + (d.size * d.size) + "x" + d.size);
+            r.put("lut", e.toPublicJson(true));
+            ThymeLogger.i(TAG, "LOOK_CUBE_IMPORT ok=true id=" + e.id + " name=" + e.displayName + " size=" + e.size + " triples=" + (e.size * e.size * e.size)
+                    + " bytes=" + e.bytes + " renderMode=" + lookRenderMode + " packed=" + (e.size * e.size) + "x" + e.size + " libraryCount=" + lutLibrary.size());
             return r.toString();
         } catch (Throwable t) {
-            // A failure before commit leaves old fields untouched. If AGSL activation failed after commit, restore the old bundle.
             lookLastError = String.valueOf(t.getMessage());
-            ThymeLogger.i(TAG, "LOOK_CUBE_IMPORT ok=false name=" + name + " reason=" + t.getMessage() + " preservedLook=" + previewLook);
+            ThymeLogger.event("LOOK_CUBE_IMPORT", "ok=false name=" + requested + " reason=" + t.getMessage() + " preservedLook=" + previewLook);
+            if (!oldActive.equals(activeLutId)) activeLutId = oldActive;
             try {
                 JSONObject r = new JSONObject();
-                r.put("ok", false); r.put("name", name); r.put("message", "导入被拒绝：" + t.getMessage() + " · 当前风格保持不变");
-                r.put("preservedLook", previewLook); r.put("renderMode", lookRenderMode);
+                r.put("ok", false); r.put("name", requested); r.put("message", "导入被拒绝：" + t.getMessage() + " · 当前风格保持不变");
+                r.put("preservedLook", previewLook); r.put("renderMode", lookRenderMode); r.put("activeLutId", activeLutId);
                 return r.toString();
             } catch (Throwable ignored) { return "{\"ok\":false}"; }
         }
     }
 
+    protected String listLutsInternal() {
+        try { return lutLibrary.listJson(activeLutId).toString(); }
+        catch (Throwable t) { return lutFail("list", t.getMessage()); }
+    }
+
+    protected synchronized String renameLutInternal(String id, String name) {
+        try {
+            ThymeLutLibrary.Entry e = lutLibrary.rename(id, name);
+            if (e.id.equals(activeLutId)) { cubeName = e.displayName; prefs.edit().putString(ThymeSettings.PREF_CUBE_NAME, cubeName).apply(); }
+            return lutResult(true, "rename", "已重命名为 " + e.displayName, e);
+        } catch (Throwable t) { return lutFail("rename", t.getMessage()); }
+    }
+
+    protected synchronized String toggleFavoriteLutInternal(String id) {
+        try {
+            ThymeLutLibrary.Entry e = lutLibrary.toggleFavorite(id);
+            return lutResult(true, "favorite", e.displayName + (e.favorite ? " 已收藏" : " 已取消收藏"), e);
+        } catch (Throwable t) { return lutFail("favorite", t.getMessage()); }
+    }
+
+    protected synchronized String moveLutOrderInternal(String id, int newIndex) {
+        try {
+            ThymeLutLibrary.Entry e = lutLibrary.move(id, newIndex);
+            return lutResult(true, "move", e.displayName + " 已移至 #" + (e.order + 1), e);
+        } catch (Throwable t) { return lutFail("move", t.getMessage()); }
+    }
+
+    protected synchronized String reorderLutsInternal(String orderedIdsJson) {
+        try {
+            List<String> ids = new ArrayList<>();
+            String raw = orderedIdsJson == null ? "" : orderedIdsJson.trim();
+            if (raw.startsWith("[")) {
+                JSONArray a = new JSONArray(raw);
+                for (int i = 0; i < a.length(); i++) ids.add(a.getString(i));
+            } else if (!raw.isEmpty()) {
+                for (String s : raw.split(",")) ids.add(s.trim());
+            }
+            lutLibrary.reorder(ids);
+            JSONObject r = new JSONObject(lutResult(true, "reorder", "已更新 LUT 顺序", null));
+            JSONArray arr = new JSONArray();
+            for (ThymeLutLibrary.Entry e : lutLibrary.list()) arr.put(e.toPublicJson(e.id.equals(activeLutId)));
+            r.put("luts", arr);
+            return r.toString();
+        } catch (Throwable t) { return lutFail("reorder", t.getMessage()); }
+    }
+
+    protected synchronized String selectLutInternal(String id) {
+        String previous = activeLutId;
+        try {
+            ThymeLutLibrary.Entry e = lutLibrary.get(id);
+            if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
+            activeLutId = id;
+            if (!ensureActiveCubeLoaded()) { activeLutId = previous; throw new IllegalStateException(lookLastError); }
+            previewLook = ThymeSettings.LOOK_CUSTOM;
+            prefs.edit().putString(ThymeSettings.PREF_PREVIEW_LOOK, ThymeSettings.LOOK_CUSTOM)
+                    .putString(ThymeSettings.PREF_ACTIVE_LUT_ID, id).apply();
+            applyPreviewEffect("lut_select");
+            return lutResult(true, "select", "已选择 " + e.displayName, e);
+        } catch (Throwable t) { activeLutId = previous; return lutFail("select", t.getMessage()); }
+    }
+
+    protected synchronized String deleteLutInternal(String id) {
+        try {
+            boolean wasActive = id != null && id.equals(activeLutId);
+            ThymeLutLibrary.Entry e = lutLibrary.delete(id);
+            if (wasActive) {
+                Bitmap old = cubeLutBitmap;
+                activeLutId = ""; loadedCubeId = ""; activeCubeData = null; cubeName = ""; cubeSize = 0;
+                cubeLutBitmap = null; cubeRuntimeShader = null; cubeRenderEffect = null;
+                previewLook = ThymeSettings.LOOK_OFF;
+                prefs.edit().putString(ThymeSettings.PREF_PREVIEW_LOOK, ThymeSettings.LOOK_OFF)
+                        .remove(ThymeSettings.PREF_ACTIVE_LUT_ID).remove(ThymeSettings.PREF_CUBE_NAME).remove(ThymeSettings.PREF_CUBE_SIZE).apply();
+                applyPreviewEffect("lut_delete_active");
+                if (old != null) try { old.recycle(); } catch (Throwable ignored) {}
+                JSONObject r = new JSONObject(lutResult(true, "delete", "已删除当前 LUT，已回退原图并清空 active_lut_id", e));
+                r.put("fallbackLook", ThymeSettings.LOOK_OFF); r.put("activeCleared", true);
+                return r.toString();
+            }
+            return lutResult(true, "delete", "已删除 " + e.displayName, e);
+        } catch (Throwable t) { return lutFail("delete", t.getMessage()); }
+    }
     protected JSONObject lookProbeJson() {
         JSONObject o = new JSONObject();
         try {
             o.put("seq", lookProbeSeq); o.put("requestedLook", previewLook); o.put("renderMode", lookRenderMode);
             o.put("surfaceFps", (double) lookSurfaceFps); o.put("cubeName", cubeName); o.put("cubeSize", cubeSize);
+            o.put("intensity", ThymeSettings.normalizeLookIntensity(lookIntensity));
+            o.put("activeLutId", activeLutId == null ? "" : activeLutId);
+            o.put("bitmapPathUntouched", true); o.put("analysisPathUngraded", true);
             o.put("meanR", (double) lookProbeMeanR); o.put("meanG", (double) lookProbeMeanG); o.put("meanB", (double) lookProbeMeanB); o.put("meanLuma", (double) lookProbeMeanLuma);
             JSONArray r = new JSONArray(), g = new JSONArray(), b = new JSONArray();
             synchronized (lookProbeHistR) { for (int i = 0; i < 64; i++) { r.put(lookProbeHistR[i]); g.put(lookProbeHistG[i]); b.put(lookProbeHistB[i]); } }
@@ -4170,6 +4386,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         p.put("minShutter", minShutter); p.put("ettrEnabled", ettrEnabled); p.put("handshakeWarningEnabled", handshakeWarningEnabled);
         p.put("grayFrames", grayFrames); p.put("grayZonePct", grayZonePct);
         p.put("previewLook", previewLook); p.put("dngLookMetadataEnabled", dngLookMetadataEnabled); p.put("autoQuickReview", autoQuickReview);
+        p.put("lookIntensity", ThymeSettings.normalizeLookIntensity(lookIntensity)); p.put("lookBakeJpeg", lookBakeJpeg);
+        p.put("activeLutId", activeLutId == null ? "" : activeLutId);
         p.put("focusBracketShots", focusBracketShots); p.put("focusBracketStep", (double) focusBracketStep); p.put("focusBracketDirection", focusBracketDirection);
         p.put("rawComputeMode", rawComputeMode); p.put("rawStackFrames", rawStackFrames);
         p.put("outputMode", outputMode);
@@ -4233,7 +4451,19 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             int presetGrayFrames = ThymeSettings.normalizeGrayFrames(p.optInt("grayFrames", 5));
             int presetGrayZone = ThymeSettings.normalizeGrayZonePct(p.optInt("grayZonePct", 16));
             String presetLook = ThymeSettings.normalizePreviewLook(p.optString("previewLook", ThymeSettings.LOOK_OFF));
-            if (ThymeSettings.LOOK_CUSTOM.equals(presetLook) && cubeRenderEffect == null && !loadCubeFromPrivate()) presetLook = ThymeSettings.LOOK_OFF;
+            int presetLookIntensity = ThymeSettings.normalizeLookIntensity(p.optInt("lookIntensity", ThymeSettings.DEFAULT_LOOK_INTENSITY));
+            boolean presetLookBake = p.optBoolean("lookBakeJpeg", false);
+            String presetActiveLut = p.optString("activeLutId", "");
+            if (presetActiveLut == null) presetActiveLut = "";
+            if (presetActiveLut.isEmpty()) presetActiveLut = activeLutId == null ? "" : activeLutId;
+            if (!presetActiveLut.isEmpty() && !lutLibrary.exists(presetActiveLut)) presetActiveLut = "";
+            if (ThymeSettings.LOOK_CUSTOM.equals(presetLook)) {
+                boolean usable = false;
+                if (!presetActiveLut.isEmpty()) {
+                    try { usable = lutLibrary.readCube(presetActiveLut) != null; } catch (Throwable ignored) { usable = false; }
+                }
+                if (!usable) { presetLook = ThymeSettings.LOOK_OFF; presetActiveLut = ""; }
+            }
             boolean presetDngMeta = p.optBoolean("dngLookMetadataEnabled", false);
             boolean presetAutoQuickReview = p.optBoolean("autoQuickReview", false);
             int presetFocusBracketShots = ThymeSettings.normalizeFocusBracketShots(p.optInt("focusBracketShots", ThymeSettings.DEFAULT_FOCUS_BRACKET_SHOTS));
@@ -4258,6 +4488,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     .putBoolean(ThymeSettings.PREF_HANDSHAKE_WARNING, presetHandshake).putInt(ThymeSettings.PREF_GRAY_FRAMES, presetGrayFrames)
                     .putInt(ThymeSettings.PREF_GRAY_ZONE_PCT, presetGrayZone)
                     .putString(ThymeSettings.PREF_PREVIEW_LOOK, presetLook).putBoolean(ThymeSettings.PREF_DNG_LOOK_METADATA_ENABLED, presetDngMeta)
+                    .putInt(ThymeSettings.PREF_LOOK_INTENSITY, presetLookIntensity).putBoolean(ThymeSettings.PREF_LOOK_BAKE_JPEG, presetLookBake)
+                    .putString(ThymeSettings.PREF_ACTIVE_LUT_ID, presetActiveLut)
                     .putBoolean(ThymeSettings.PREF_AUTO_QUICK_REVIEW, presetAutoQuickReview)
                     .putInt(ThymeSettings.PREF_FOCUS_BRACKET_SHOTS, presetFocusBracketShots)
                     .putFloat(ThymeSettings.PREF_FOCUS_BRACKET_STEP, (float) presetFocusBracketStep)
@@ -4270,6 +4502,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             minShutter = presetMinShutter; ettrEnabled = presetEttr; handshakeWarningEnabled = presetHandshake;
             grayFrames = presetGrayFrames; grayZonePct = presetGrayZone;
             previewLook = presetLook; dngLookMetadataEnabled = presetDngMeta; autoQuickReview = presetAutoQuickReview;
+            lookIntensity = presetLookIntensity; lookBakeJpeg = presetLookBake;
+            if (!presetActiveLut.equals(activeLutId)) loadedCubeId = "";
+            activeLutId = presetActiveLut;
             focusBracketShots = presetFocusBracketShots; focusBracketStep = (float) presetFocusBracketStep; focusBracketDirection = presetFocusBracketDirection;
             focusBracketArmed = false;
             outputMode = presetOutputMode;
@@ -4416,6 +4651,16 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     }
                     if (got != null) {
                         got.getPixels(sharedPreviewPixels, 0, PREVIEW_AN_SW, 0, 0, PREVIEW_AN_SW, PREVIEW_AN_SH);
+                        // v1.1.0 Batch A: opt-in strip consumer, same single ungraded readback. The
+                        // disabled path does no allocation, no polling and no extra getBitmap call.
+                        if (filterStripActive) {
+                            long fsNow = SystemClock.uptimeMillis();
+                            if (lastFilterStripSampleAt == 0L || fsNow - lastFilterStripSampleAt >= FILTER_STRIP_INTERVAL_MS) {
+                                lastFilterStripSampleAt = fsNow;
+                                try { publishFilterStripFrame(sharedPreviewPixels); }
+                                catch (Throwable fsErr) { ThymeLogger.w(TAG, "FILTER_STRIP_FRAME_FAIL " + fsErr); }
+                            }
+                        }
                         int write = publishedLuma == 0 ? 1 : 0;
                         float[] dst = sharedLuma[write];
                         long pr = 0L, pg = 0L, pb = 0L; double pl = 0.0;
@@ -7125,6 +7370,26 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         } else if (burstActive) startCapture();
     }
 
+    /** Immutable per-shutter look snapshot shared by the paired/JPEG-only writer and DNG metadata path. */
+    private void snapshotCaptureLook() {
+        captureLook = previewLook;
+        captureDngLookMetadata = dngLookMetadataEnabled;
+        captureLookIntensity = ThymeSettings.normalizeLookIntensity(lookIntensity);
+        captureLookBakeJpeg = lookBakeJpeg;
+        captureActiveLutId = activeLutId == null ? "" : activeLutId;
+        ThymeCube cube = null;
+        if (ThymeSettings.LOOK_CUSTOM.equals(captureLook) && !captureActiveLutId.isEmpty()) {
+            if (activeCubeData != null && captureActiveLutId.equals(loadedCubeId)) cube = activeCubeData;
+            else if (lutLibrary != null) {
+                try { cube = lutLibrary.readCube(captureActiveLutId); } catch (Throwable t) { cube = null; }
+            }
+        }
+        captureCubeData = cube;
+        ThymeLogger.i(TAG, "LOOK_CAPTURE_SNAPSHOT look=" + captureLook + " intensity=" + captureLookIntensity
+                + " bakeJpeg=" + captureLookBakeJpeg + " activeLutId=" + (captureActiveLutId.isEmpty() ? "none" : captureActiveLutId)
+                + " cubeReady=" + (cube != null) + " dngMetadata=" + captureDngLookMetadata);
+    }
+
     private void startCapture() {
         if (busy || b2Active || device == null || lifecyclePaused || cameraState != CAM_READY) {
             if (!busy && !b2Active) ThymeLogger.i(TAG, "CAMERA_BUSY_REJECT action=startCapture state=" + camStateName(cameraState) + " paused=" + lifecyclePaused);
@@ -7133,8 +7398,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         lastCaptureFailed = false;
         lastStillIso = 0; lastStillExpNs = 0L; lastStillBoost = -1;
         captureCropAspect = cropAspect;
-        captureLook = previewLook;
-        captureDngLookMetadata = dngLookMetadataEnabled;
+        snapshotCaptureLook();
         captureFocusNx = focusTapNx; captureFocusNy = focusTapNy;
         if (!burstActive && countdownRunning) return;
         beginBacklightOffForCapture("startCapture");
@@ -7169,8 +7433,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         setStatus("正在准备 B2 RAW16...");
         try {
             captureCropAspect = cropAspect;
-            captureLook = previewLook;
-            captureDngLookMetadata = dngLookMetadataEnabled;
+            // captureLook/intensity/bake/LUT were snapshotted on the UI thread at shutter commit.
             captureFocusNx = focusTapNx; captureFocusNy = focusTapNy;
             long effectiveRequestedShutterNs = exposureControl.requestedExpNsOr(manualShutterNs);
             ThymeB2Bridge.Session s = ThymeB2Bridge.arm(ThymeDngWriter.orientationForDeviceRotation(deviceRotation), effectiveRequestedShutterNs);
@@ -7402,6 +7665,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             File paired = awaitPairedJpegForPreview(2500L);
             if (paired == null) {
                 ThymeLogger.w(TAG, "LINEAR_PREVIEW none reason=paired_jpeg_unavailable waitMs=" + (SystemClock.elapsedRealtime() - pw0) + " layout=single_ifd_fallback");
+            } else if (lastPairedJpegBaked) {
+                meta.previewJpeg = null;
+                ThymeLogger.i(TAG, "LINEAR_PREVIEW none reason=baked_paired_jpeg_not_used_for_dng_preview rawPixelsUntouched=true layout=single_ifd_fallback");
             } else {
                 try {
                     PreviewJpegResult pr = buildDngPreviewJpeg(paired);
@@ -7455,7 +7721,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             if (lookName != null) {
                 meta.profileName = lookName;
                 meta.lookTableDims = ThymeDngWriter.builtinLookDims(captureLook);
-                meta.lookTableData = ThymeDngWriter.builtinLookData(captureLook);
+                meta.lookTableData = ThymeLooks.scaleLookMetadata(ThymeDngWriter.builtinLookData(captureLook), captureLookIntensity);
                 meta.lookTableEncoding = 1;
             }
         }
@@ -7742,11 +8008,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 String lookName = ThymeDngWriter.lookProfileName(captureLook);
                 if (lookName != null) {
                     int[] ld = ThymeDngWriter.builtinLookDims(captureLook);
-                    float[] lv = ThymeDngWriter.builtinLookData(captureLook);
+                    float[] lv = ThymeLooks.scaleLookMetadata(ThymeDngWriter.builtinLookData(captureLook), captureLookIntensity);
                     meta.profileName = lookName;
                     meta.lookTableDims = ld; meta.lookTableData = lv; meta.lookTableEncoding = 1;
                     ThymeLogger.i(TAG, "LOOK_TAG look=" + captureLook + " profileName=\"" + lookName + "\" target=IFD0 dims=[" + ld[0] + "," + ld[1] + "," + ld[2]
-                            + "] encoding=1(sRGB) bytes=" + (lv.length * 4) + " floats=" + lv.length + " tags=0xC6F8,0xC725,0xC726,0xC7A4 rawPixelsUntouched=true");
+                            + "] encoding=1(sRGB) bytes=" + (lv.length * 4) + " floats=" + lv.length + " intensity=" + captureLookIntensity + " tags=0xC6F8,0xC725,0xC726,0xC7A4 rawPixelsUntouched=true");
                 } else {
                     ThymeLogger.i(TAG, "LOOK_TAG look=" + captureLook + " target=none dims=[] encoding=none bytes=0 reason=custom_cube_preview_only rawPixelsUntouched=true");
                 }
@@ -7839,6 +8105,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                         previewMode = "none";
                         previewBytes = 0;
                         ThymeLogger.w(TAG, "DNG_PREVIEW none reason=paired_jpeg_unavailable waitMs=" + (android.os.SystemClock.elapsedRealtime() - pw0) + " layout=single_ifd_fallback");
+                    } else if (lastPairedJpegBaked) {
+                        meta.previewJpeg = null;
+                        previewMode = "none";
+                        previewBytes = 0;
+                        ThymeLogger.i(TAG, "DNG_PREVIEW none reason=baked_paired_jpeg_not_used_for_dng_preview rawPixelsUntouched=true layout=single_ifd_fallback");
                     } else {
                         try {
                             PreviewJpegResult pr = buildDngPreviewJpeg(paired);
@@ -8062,6 +8333,33 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         }
     }
 
+    /** Writes a complete JPEG to a same-directory temp then renames; failures never publish a partial file. */
+    private static void encodeNv21Jpeg(byte[] nv21, int width, int height, File out, int quality) throws java.io.IOException {
+        File tmp = new File(out.getParentFile(), out.getName() + ".tmp");
+        if (tmp.exists()) tmp.delete();
+        FileOutputStream fos = new FileOutputStream(tmp);
+        boolean ok = false;
+        try {
+            ok = new YuvImage(nv21, ImageFormat.NV21, width, height, null)
+                    .compressToJpeg(new Rect(0, 0, width, height), quality, fos);
+            fos.flush();
+        } finally {
+            try { fos.close(); } catch (Throwable ignored) {}
+        }
+        if (!ok || tmp.length() < 1000L) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+            throw new java.io.IOException("YuvImage.compressToJpeg failed ok=" + ok + " bytes=" + tmp.length());
+        }
+        if (out.exists() && !out.delete()) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+            throw new java.io.IOException("replace jpeg failed");
+        }
+        if (!tmp.renameTo(out)) {
+            try { tmp.delete(); } catch (Throwable ignored) {}
+            throw new java.io.IOException("rename jpeg failed");
+        }
+    }
+
     private void doCapture() {
         final long captureT0 = SystemClock.elapsedRealtime();
         final boolean preserveStackReference = rawStackActive && rawStackIndex > 0;
@@ -8069,6 +8367,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             lastPairedJpegFile = null;
             lastPairedJpegUri = null;
             lastPairedJpegPath = null;
+            lastPairedJpegBaked = false;
         }
         ThymeLogger.i(TAG, "STAGE doCapture_enter t=" + captureT0);
         captureTimedOut = false;
@@ -8146,14 +8445,81 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                         return;
                     }
                     setStatus("108MP 处理中...");
+                    final String snapLook = captureLook;
+                    final int snapIntensity = ThymeSettings.normalizeLookIntensity(captureLookIntensity);
+                    final boolean snapBake = captureLookBakeJpeg;
+                    final String snapLutId = ThymeSettings.LOOK_CUSTOM.equals(snapLook) ? captureActiveLutId : "";
+                    final ThymeCube snapCube = captureCubeData;
+                    final String bakeMode = ThymeSettings.OUTPUT_JPEG_ONLY.equals(outputMode) ? "jpeg_only" : "dng_jpeg";
                     byte[] nv21 = toNv21(img);
                     File dir = getExternalFilesDir(null);
                     if (dir != null && !dir.exists()) dir.mkdirs();
                     final File jpg = new File(dir, "THYME108_" + System.currentTimeMillis() + ".jpg");
-                    FileOutputStream fos = new FileOutputStream(jpg);
-                    new YuvImage(nv21, ImageFormat.NV21, W, H, null)
-                            .compressToJpeg(new Rect(0, 0, W, H), 95, fos);
-                    fos.close();
+                    boolean jpegBaked = false;
+                    boolean wantBake = snapBake && snapIntensity > 0 && !ThymeSettings.LOOK_OFF.equals(snapLook);
+                    if (wantBake) {
+                        final Runtime rt = Runtime.getRuntime();
+                        long heapBefore = rt.totalMemory() - rt.freeMemory();
+                        long bakeStartNs = System.nanoTime();
+                        try {
+                            long nativeNs;
+                            if (ThymeSettings.LOOK_CUSTOM.equals(snapLook)) {
+                                if (snapCube == null) throw new java.io.IOException("active cube snapshot unavailable");
+                                nativeNs = ThymeLookBaker.nativeBakeCube(nv21, W, H, snapCube.values, snapCube.size,
+                                        snapCube.domainMin, snapCube.domainMax, snapIntensity / 100f);
+                            } else {
+                                float[] matrix = ThymeLooks.lookColorMatrix(snapLook);
+                                if (matrix == null) throw new java.io.IOException("unknown built-in look " + snapLook);
+                                nativeNs = ThymeLookBaker.nativeBakeMatrix(nv21, W, H, ThymeLooks.interpolateMatrix(matrix, snapIntensity));
+                            }
+                            if (nativeNs < 0) throw new java.io.IOException("native look bake returned failure");
+                            if (BuildConfig.DEBUG && "1".equals(hapticProp("debug.thyme.look_bake_fail_once").trim()))
+                                throw new java.io.IOException("debug.thyme.look_bake_fail_once");
+                            long transformEndNs = System.nanoTime();
+                            encodeNv21Jpeg(nv21, W, H, jpg, 95);
+                            long elapsedNs = System.nanoTime() - bakeStartNs;
+                            long heapAfter = rt.totalMemory() - rt.freeMemory();
+                            double heapDeltaMB = (heapAfter - heapBefore) / 1048576.0;
+                            jpegBaked = true;
+                            ThymeLogger.event(TAG, String.format(Locale.US,
+                                    "LOOK_JPEG_BAKE mode=%s look=%s lutId=%s intensity=%d width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f dngUntouched=true ok=true nativeMs=%.3f transformMs=%.3f encodeMs=%.3f threads=%d",
+                                    bakeMode, snapLook, snapLutId.isEmpty() ? "none" : snapLutId, snapIntensity, W, H,
+                                    elapsedNs / 1_000_000.0, heapDeltaMB, nativeNs / 1_000_000.0,
+                                    (transformEndNs - bakeStartNs) / 1_000_000.0,
+                                    (System.nanoTime() - transformEndNs) / 1_000_000.0,
+                                    Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()))));
+                        } catch (Throwable bakeErr) {
+                            long failNs = System.nanoTime() - bakeStartNs;
+                            ThymeLogger.w(TAG, "LOOK_JPEG_BAKE_FAIL mode=" + bakeMode + " look=" + snapLook
+                                    + " lutId=" + (snapLutId.isEmpty() ? "none" : snapLutId) + " intensity=" + snapIntensity
+                                    + " width=" + W + " height=" + H + " elapsedMs=" + String.format(Locale.US, "%.3f", failNs / 1_000_000.0)
+                                    + " dngUntouched=true reason=" + bakeErr + " fallback=raw_original");
+                            // The source Image is still open and the transformed buffer is private to this writer.
+                            // Re-read the original planes for the colour-faithful fallback; the graded bytes are discarded.
+                            try {
+                                nv21 = null;
+                                byte[] originalNv21 = toNv21(img);
+                                long fbStartNs = System.nanoTime();
+                                encodeNv21Jpeg(originalNv21, W, H, jpg, 95);
+                                long heapAfter = rt.totalMemory() - rt.freeMemory();
+                                jpegBaked = false;
+                                ThymeLogger.event(TAG, String.format(Locale.US,
+                                        "LOOK_JPEG_BAKE mode=%s look=%s lutId=%s intensity=%d width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f dngUntouched=true ok=false fallback=raw_original encodeMs=%.3f reason=%s",
+                                        bakeMode, snapLook, snapLutId.isEmpty() ? "none" : snapLutId, snapIntensity, W, H,
+                                        (failNs + (System.nanoTime() - fbStartNs)) / 1_000_000.0,
+                                        (heapAfter - heapBefore) / 1048576.0, (System.nanoTime() - fbStartNs) / 1_000_000.0,
+                                        String.valueOf(bakeErr.getMessage()).replace(' ', '_')));
+                            } catch (Throwable fallbackErr) {
+                                ThymeLogger.w(TAG, "LOOK_JPEG_BAKE_FALLBACK_FAIL mode=" + bakeMode + " look=" + snapLook
+                                        + " dngUntouched=true reason=" + fallbackErr);
+                                throw fallbackErr instanceof java.io.IOException ? (java.io.IOException) fallbackErr
+                                        : new java.io.IOException("raw JPEG fallback failed", fallbackErr);
+                            }
+                        }
+                    } else {
+                        encodeNv21Jpeg(nv21, W, H, jpg, 95);
+                    }
+                    lastPairedJpegBaked = jpegBaked;
                     lastPairedJpegFile = jpg;
                     int jpgOri = ThymeDngWriter.orientationForDeviceRotation(deviceRotation);
                     try {

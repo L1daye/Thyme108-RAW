@@ -3,7 +3,7 @@ package app.thyme108.compose.bridge;
 /**
  * CameraBridge — the pure-Java contract between the Thyme108 Compose UI and the camera engine.
  *
- * <p>This is the Phase 0 Appendix A cut, carried over verbatim: the 48
+ * <p>This is the Phase 0 Appendix A cut, carried over verbatim: the original 48
  * {@code @JavascriptInterface} methods that used to live on MainActivity.NativeApi, with the
  * same names, parameter lists and return types (the legacy @JavascriptInterface annotation is dropped).
  * The interface is deliberately free of any Android, AndroidX or Kotlin type; it uses only
@@ -12,9 +12,12 @@ package app.thyme108.compose.bridge;
  *
  * <p>The single state payload is {@link #poll()}: the 193-field snapshot JSON that
  * {@code snapshot().toString()} produced. Field names are a compatibility contract and must
- * not be renamed. The 8 groups below sum to 48 method signatures:
+ * not be renamed. The original 8 groups below sum to 48 method signatures:
  * state_query 6 + lifecycle_preview 9 + capture_modes 7 + white_balance 4 +
  * auto_exposure 4 + presets 9 + ui_forward 6 + param_setting 3 = 48.
+ *
+ * <p>v1.1.0 Batch A appends additive look-library and filter-strip methods after those groups;
+ * the original 48 signatures remain unchanged. URIs cross this pure-Java boundary as strings.
  *
  * <p>Implementation rule for Phase 2: {@code public final class NativeApi implements CameraBridge}
  * stays inside MainActivity and keeps posting every call to the UI thread. The Compose UI holds
@@ -200,4 +203,38 @@ public interface CameraBridge {
 
     /** Writes a named setting value. */
     void setting(String key, String value);
+
+    // =====================================================================================
+    // v1.1.0 Batch A additive contract: filter strip and multi-.cube library (not part of 48)
+    // =====================================================================================
+
+    /** Opt-in on-demand ungraded filter-strip sampling; false is the zero-extra-work default. */
+    void setFilterStripActive(boolean active);
+
+    /** JSON state for the single-source ungraded 144px thumbnail (active, seq, cadence, zero extra reads). */
+    String filterStripState();
+
+    /** Lists the persistent files/luts library as JSON. */
+    String listLuts();
+
+    /** Strictly validates and imports a .cube from a content/file URI string; success selects it. */
+    String importLutFromUri(String uri, String optionalName);
+
+    /** Renames a library display name (control characters and >96 chars are rejected). */
+    String renameLut(String id, String name);
+
+    /** Flips favorite and persists manifest.json. */
+    String toggleFavoriteLut(String id);
+
+    /** Moves one LUT to a zero-based order index and renumbers all entries. */
+    String moveLutOrder(String id, int newIndex);
+
+    /** Reorders by a JSON array of all ids (comma-separated ids also accepted for debug callers). */
+    String reorderLuts(String orderedIdsJson);
+
+    /** Deletes one LUT; deleting active_lut_id also clears it and falls back to look=off. */
+    String deleteLut(String id);
+
+    /** Selects a library LUT, persists active_lut_id and activates look=custom preview. */
+    String selectLut(String id);
 }

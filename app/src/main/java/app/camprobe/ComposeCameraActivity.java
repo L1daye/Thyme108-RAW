@@ -1587,6 +1587,13 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             else if ("setting".equals(p[0]) && p.length >= 3) { setting(p[1], p[2]); res = "setting " + p[1] + "=" + p[2]; }
             else if ("rawCompute".equals(p[0]) && p.length >= 3) { rawComputeConfig(p[1], Integer.parseInt(p[2])); res = "rawCompute " + p[1] + "/" + p[2]; }
             else if ("splashShimmer".equals(p[0]) && p.length >= 2) { setSplashShimmerEnabledForTest("on".equals(p[1]) || "1".equals(p[1])); res = "splashShimmer " + p[1]; }
+            else if ("burst".equals(p[0])) { burstAction(); res = "burst"; }
+            else if ("v110test".equals(p[0]) && p.length >= 2) {
+                if ("lut".equals(p[1])) V110DebugHarness.runLutSuite(this);
+                else if ("native".equals(p[1])) V110DebugHarness.runNativeSuite(this);
+                else if ("stripdump".equals(p[1])) V110DebugHarness.runStripDump(this);
+                res = "v110test " + p[1];
+            }
             else if ("levelFake".equals(p[0]) && p.length >= 2) {
                 if ("off".equals(p[1])) { levelFakeActive = false; res = "levelFake off"; }
                 else if (p.length >= 4) { levelFakeGx = Float.parseFloat(p[1]); levelFakeGy = Float.parseFloat(p[2]); levelFakeGz = Float.parseFloat(p[3]); levelFakeActive = true; res = "levelFake " + p[1] + "," + p[2] + "," + p[3]; }
@@ -1639,9 +1646,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
                 safPresetSeq++; safPresetResult = res; safPresetState = "ok";
                 Log.i(TAG, "SAF_PRESET_IMPORT " + res);
             } else if (requestCode == REQ_SAF_CUBE_IMPORT) {
-                byte[] b = readSafBytes(uri, 4 * 1024 * 1024);
                 String nm = uri.getLastPathSegment(); if (nm == null || nm.isEmpty()) nm = "custom.cube"; else { int k = nm.lastIndexOf('/'); if (k >= 0) nm = nm.substring(k + 1); }
-                String res = importCubeFromBytes(b, nm);
+                String res = importLutFromUri(uri, nm);
                 safCubeSeq++; safCubeResult = res; safCubeState = "ok";
                 Log.i(TAG, "SAF_CUBE_IMPORT " + res);
             }
@@ -1781,7 +1787,13 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             public String call() {
                 try {
                     Class<?>[] types = new Class<?>[args.length];
-                    for (int i = 0; i < args.length; i++) types[i] = args[i] instanceof String ? String.class : args[i].getClass();
+                    for (int i = 0; i < args.length; i++) {
+                        if (args[i] instanceof String) types[i] = String.class;
+                        else if (args[i] instanceof Integer) types[i] = int.class;
+                        else if (args[i] instanceof Boolean) types[i] = boolean.class;
+                        else if (args[i] instanceof Float) types[i] = float.class;
+                        else types[i] = args[i].getClass();
+                    }
                     Method m = LegacyActivity.class.getDeclaredMethod(name, types); m.setAccessible(true);
                     return String.valueOf(m.invoke(ComposeCameraActivity.this, args));
                 } catch (Throwable t) { Log.e(TAG, "native UI call failed " + name, t); return "{\"ok\":false,\"message\":\"native_error\"}"; }
@@ -1903,6 +1915,22 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public String importPresets(String json) { return invokeStringOnUi("importPresetBackup", json == null ? "" : json); }
     public String exportPresetFile() { return invokeStringOnUi("exportPresetBackupFile"); }
     public String importPresetFile() { return invokeStringOnUi("importPresetBackupFile"); }
+    // v1.1.0 Batch A: additive LUT library + on-demand strip, all state changes on the UI thread.
+    public void setFilterStripActive(boolean active) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) super.setFilterStripActive(active, "bridge");
+        else post(new Runnable() { public void run() { setFilterStripActive(active); } });
+    }
+    public String filterStripState() { return filterStripSnapshotJson(); }
+    @Override public Bitmap filterStripBaseBitmap() { return super.filterStripBaseBitmap(); }
+    @Override public Bitmap renderFilterStripPreview(String look, int intensity) { return super.renderFilterStripPreview(look, intensity); }
+    public String listLuts() { return invokeStringOnUi("listLutsInternal"); }
+    public String importLutFromUri(String uri, String optionalName) { return invokeStringOnUi("importLutFromUriString", uri == null ? "" : uri, optionalName == null ? "" : optionalName); }
+    public String renameLut(String id, String name) { return invokeStringOnUi("renameLutInternal", id == null ? "" : id, name == null ? "" : name); }
+    public String toggleFavoriteLut(String id) { return invokeStringOnUi("toggleFavoriteLutInternal", id == null ? "" : id); }
+    public String moveLutOrder(String id, int newIndex) { return invokeStringOnUi("moveLutOrderInternal", id == null ? "" : id, newIndex); }
+    public String reorderLuts(String orderedIdsJson) { return invokeStringOnUi("reorderLutsInternal", orderedIdsJson == null ? "" : orderedIdsJson); }
+    public String deleteLut(String id) { return invokeStringOnUi("deleteLutInternal", id == null ? "" : id); }
+    public String selectLut(String id) { return invokeStringOnUi("selectLutInternal", id == null ? "" : id); }
     private static final int REQ_SAF_PRESET_EXPORT = 6101, REQ_SAF_PRESET_IMPORT = 6102, REQ_SAF_CUBE_IMPORT = 6103;
 
     public void exportPresetsSaf() { post(new Runnable() { public void run() { try { android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT); i.addCategory(android.content.Intent.CATEGORY_OPENABLE); i.setType("application/json"); i.putExtra(android.content.Intent.EXTRA_TITLE, "thyme108_presets.json"); startActivityForResult(i, REQ_SAF_PRESET_EXPORT); } catch (Throwable t) { Log.w(TAG, "exportPresetsSaf " + t); } } }); }
@@ -2100,6 +2128,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("waveformMode".equals(key)) configureWaveformMode(value, "setting");
         else if ("cropAspect".equals(key)) configureCropAspect(value, "setting");
         else if ("previewLook".equals(key)) configurePreviewLook(value, "setting");
+        else if ("lookIntensity".equals(key)) configureLookIntensity(Integer.parseInt(value), "setting");
+        else if ("lookBakeJpeg".equals(key)) configureLookBakeJpeg("1".equals(value) || "true".equalsIgnoreCase(value), "setting");
+        else if ("activeLutId".equals(key) || "selectLut".equals(key)) { if (value != null && !value.isEmpty()) selectLut(value); }
+        else if ("filterStripActive".equals(key)) setFilterStripActive("1".equals(value) || "true".equalsIgnoreCase(value));
         else if ("dngLookMetadataEnabled".equals(key)) configureDngLookMetadata("1".equals(value), "setting");
         else if ("autoQuickReview".equals(key)) configureAutoQuickReview("1".equals(value), "setting");
         else if ("handshakeWarningEnabled".equals(key)) {
@@ -2392,6 +2424,16 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("exifCopyrightText", p.getString("exif_copyright_text", ""));
             o.put("exifGpsEnabled", p.getBoolean("exif_gps_enabled", false));
             o.put("previewLook", String.valueOf(getVal("previewLook")));
+            o.put("lookIntensity", ThymeSettings.normalizeLookIntensity(((Number) getVal("lookIntensity")).intValue()));
+            o.put("lookBakeJpeg", getBool("lookBakeJpeg"));
+            o.put("activeLutId", String.valueOf(getVal("activeLutId")));
+            o.put("lookLabel", ThymeSettings.lookLabel(String.valueOf(getVal("previewLook"))));
+            int lutCount = 0;
+            try { ThymeLutLibrary lib = (ThymeLutLibrary) getVal("lutLibrary"); if (lib != null && lib.loadError().isEmpty()) lutCount = lib.size(); } catch (Throwable ignored) {}
+            o.put("lutCount", lutCount);
+            o.put("filterStripActive", getBool("filterStripActive"));
+            o.put("filterStripSeq", getInt("filterStripSeq"));
+            o.put("filterStripBuilds", getInt("filterStripBuilds"));
             o.put("dngLookMetadataEnabled", getBool("dngLookMetadataEnabled"));
             o.put("autoQuickReview", getBool("autoQuickReview"));
             o.put("lookRenderMode", String.valueOf(getVal("lookRenderMode")));

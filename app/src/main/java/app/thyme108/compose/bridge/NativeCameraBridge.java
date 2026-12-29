@@ -78,4 +78,22 @@ public final class NativeCameraBridge implements CameraBridge {
     @Override public void setParam(String kind, int value) { host.setParam(kind, value); }
     @Override public void resetParam(String kind) { host.resetParam(kind); }
     @Override public void setting(String key, String value) { host.setting(key, value); }
+
+    // ---- v1.1.0 Batch A additive contract ----
+    @Override public void setFilterStripActive(boolean active) { host.setFilterStripActive(active); }
+    @Override public String filterStripState() { return host.filterStripState(); }
+    @Override public String listLuts() { return host.listLuts(); }
+    @Override public String importLutFromUri(String uri, String optionalName) { return host.importLutFromUri(uri, optionalName); }
+    @Override public String renameLut(String id, String name) { return host.renameLut(id, name); }
+    @Override public String toggleFavoriteLut(String id) { return host.toggleFavoriteLut(id); }
+    @Override public String moveLutOrder(String id, int newIndex) { return host.moveLutOrder(id, newIndex); }
+    @Override public String reorderLuts(String orderedIdsJson) { return host.reorderLuts(orderedIdsJson); }
+    @Override public String deleteLut(String id) { return host.deleteLut(id); }
+    @Override public String selectLut(String id) { return host.selectLut(id); }
+
+    /** Batch B concrete helper: latest ungraded 144x144 single-source strip thumbnail (read-only; do not recycle). */
+    public android.graphics.Bitmap filterStripBaseBitmap() { return host.filterStripBaseBitmap(); }
+
+    /** Batch B concrete helper: new small graded preview bitmap for a built-in look or the current .cube. */
+    public android.graphics.Bitmap renderFilterStripPreview(String look, int intensity) { return host.renderFilterStripPreview(look, intensity); }
 }

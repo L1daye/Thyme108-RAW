@@ -42,6 +42,11 @@ final class ThymeSettings {
     static final String PREF_GRAY_ZONE_PCT = "gray_zone_pct";
     /** v0.9.14 batch 3: preview-only Looks, opt-in DNG look metadata, and post-capture quick review. */
     static final String PREF_PREVIEW_LOOK = "preview_look";
+    /** v1.1.0 Batch A: look strength 0..100 (default 100 preserves the old look), JPEG-only bake and selected library LUT. */
+    static final String PREF_LOOK_INTENSITY = "look_intensity";
+    static final String PREF_LOOK_BAKE_JPEG = "look_bake_jpeg";
+    static final String PREF_ACTIVE_LUT_ID = "active_lut_id";
+    static final int DEFAULT_LOOK_INTENSITY = 100;
     static final String PREF_DNG_LOOK_METADATA_ENABLED = "dng_look_metadata_enabled";
     static final String PREF_AUTO_QUICK_REVIEW = "auto_quick_review";
     /** v0.9.15 batch 4: conservative focus-bracket configuration. Armed/running state is never persisted. */
@@ -83,8 +88,14 @@ final class ThymeSettings {
     static final String CROP_43 = "4:3", CROP_32 = "3:2", CROP_169 = "16:9", CROP_6524 = "65:24", CROP_11 = "1:1";
     static final String MIN_SHUTTER_OFF = "off";
     static final String LOOK_OFF = "off", LOOK_BW_HC = "bw_hc", LOOK_FILM_WARM = "film_warm",
-            LOOK_FILM_COOL = "film_cool", LOOK_FADE_MATTE = "fade_matte", LOOK_CUSTOM = "custom";
-    static final String[] PREVIEW_LOOKS = {LOOK_OFF, LOOK_BW_HC, LOOK_FILM_WARM, LOOK_FILM_COOL, LOOK_FADE_MATTE, LOOK_CUSTOM};
+            LOOK_FILM_COOL = "film_cool", LOOK_FADE_MATTE = "fade_matte",
+            LOOK_VIVID = "vivid", LOOK_BW_GOLD = "bw_gold", LOOK_JP_FRESH = "jp_fresh",
+            LOOK_CINEMATIC = "cinematic", LOOK_CUSTOM = "custom";
+    /** Original five ids and their order stay untouched; new built-ins precede custom. */
+    static final String[] PREVIEW_LOOKS = {LOOK_OFF, LOOK_BW_HC, LOOK_FILM_WARM, LOOK_FILM_COOL, LOOK_FADE_MATTE,
+            LOOK_VIVID, LOOK_BW_GOLD, LOOK_JP_FRESH, LOOK_CINEMATIC, LOOK_CUSTOM};
+    static final String[] LOOK_LABELS = {"原图", "高反差黑白", "胶片暖调", "冷青负片", "哑光低反差",
+            "生动", "黑金", "日系", "青橙", "自定义"};
     static final String[] MIN_SHUTTER_LABELS = {"off", "1/30", "1/60", "1/125", "1/250", "1/500"};
     static final long[] MIN_SHUTTER_NS = {0L, 33333333L, 16666667L, 8000000L, 4000000L, 2000000L};
     static final int DEFAULT_FOCUS_BRACKET_SHOTS = 3;
@@ -189,6 +200,23 @@ final class ThymeSettings {
     static String normalizePreviewLook(String value) {
         for (String label : PREVIEW_LOOKS) if (label.equals(value)) return label;
         return LOOK_OFF;
+    }
+
+    static String lookLabel(String look) {
+        for (int i = 0; i < PREVIEW_LOOKS.length; i++) if (PREVIEW_LOOKS[i].equals(look)) return LOOK_LABELS[i];
+        return LOOK_LABELS[0];
+    }
+
+    static int normalizeLookIntensity(int value) {
+        return Math.max(0, Math.min(100, value));
+    }
+
+    static int getLookIntensity(SharedPreferences p) {
+        return normalizeLookIntensity(p.getInt(PREF_LOOK_INTENSITY, DEFAULT_LOOK_INTENSITY));
+    }
+
+    static boolean getLookBakeJpeg(SharedPreferences p) {
+        return p.getBoolean(PREF_LOOK_BAKE_JPEG, false);
     }
 
     static String normalizeLevelStyle(String value) {

@@ -13,6 +13,7 @@
 -keep class app.camprobe.ThymeSof3 { native <methods>; }
 -keep class app.camprobe.ThymeLinearRaw { native <methods>; }
 -keep class app.camprobe.ThymeRawStats { native <methods>; }
+-keep class app.camprobe.ThymeLookBaker { native <methods>; }
 
 # ComposeCameraActivity reflects on LegacyActivity by literal field/method name at runtime.
 # Preserve the whole legacy member surface (and its inner Overlay) rather than a brittle list:

@@ -18,6 +18,7 @@ final class ThymePresets {
             "falseColorEnabled", "waveformMode", "cropAspect",
             "minShutter", "ettrEnabled", "handshakeWarningEnabled", "grayFrames", "grayZonePct",
             "previewLook", "dngLookMetadataEnabled", "autoQuickReview",
+            "lookIntensity", "lookBakeJpeg", "activeLutId",
             "focusBracketShots", "focusBracketStep", "focusBracketDirection",
             "rawComputeMode", "rawStackFrames", "outputMode"));
     static final Set<String> PARAMS = new LinkedHashSet<>();
@@ -141,6 +142,22 @@ final class ThymePresets {
             if (!validLook) throw new JSONException("previewLook 非法");
             clean.put("previewLook", look);
         } else clean.put("previewLook", ThymeSettings.LOOK_OFF);
+        if (p.has("lookIntensity")) {
+            if (!isInt(p, "lookIntensity")) throw new JSONException("lookIntensity 必须为整数");
+            long li = p.getLong("lookIntensity");
+            if (li < 0 || li > 100) throw new JSONException("lookIntensity 必须在 0..100");
+            clean.put("lookIntensity", (int) li);
+        } else clean.put("lookIntensity", ThymeSettings.DEFAULT_LOOK_INTENSITY);
+        if (p.has("lookBakeJpeg")) {
+            if (!(p.opt("lookBakeJpeg") instanceof Boolean)) throw new JSONException("lookBakeJpeg 必须为布尔值");
+            clean.put("lookBakeJpeg", p.getBoolean("lookBakeJpeg"));
+        } else clean.put("lookBakeJpeg", false);
+        if (p.has("activeLutId")) {
+            if (!(p.opt("activeLutId") instanceof String)) throw new JSONException("activeLutId 必须为字符串");
+            String lutId = p.getString("activeLutId");
+            if (!lutId.isEmpty() && !lutId.matches("[A-Za-z0-9_-]{1,80}")) throw new JSONException("activeLutId 非法");
+            clean.put("activeLutId", lutId);
+        } else clean.put("activeLutId", "");
         for (String key : new String[]{"dngLookMetadataEnabled", "autoQuickReview"}) {
             if (p.has(key)) {
                 if (!(p.opt(key) instanceof Boolean)) throw new JSONException(key + " 必须为布尔值");

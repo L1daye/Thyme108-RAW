@@ -204,6 +204,14 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val exifCopyrightText: String get() = json.optString("exifCopyrightText", "")
     val exifGpsEnabled: Boolean get() = json.optBoolean("exifGpsEnabled", false)
     val previewLook: String get() = json.optString("previewLook", "")
+    val lookIntensity: Int get() = json.optInt("lookIntensity", 100).coerceIn(0, 100)
+    val lookBakeJpeg: Boolean get() = json.optBoolean("lookBakeJpeg", false)
+    val activeLutId: String get() = json.optString("activeLutId", "")
+    val lookLabel: String get() = json.optString("lookLabel", "")
+    val lutCount: Int get() = json.optInt("lutCount", 0)
+    val filterStripActive: Boolean get() = json.optBoolean("filterStripActive", false)
+    val filterStripSeq: Int get() = json.optInt("filterStripSeq", 0)
+    val filterStripBuilds: Int get() = json.optInt("filterStripBuilds", 0)
     val dngLookMetadataEnabled: Boolean get() = json.optBoolean("dngLookMetadataEnabled", false)
     val autoQuickReview: Boolean get() = json.optBoolean("autoQuickReview", false)
     val lookRenderMode: String get() = json.optString("lookRenderMode", "")
@@ -270,6 +278,7 @@ class CameraState(val json: JSONObject = JSONObject()) {
         loupeEnabled, lowTempChargeLimit, lscEnabled, maxRegionsAe, metering, minShutter,
         motionSpeed, motionStyle, peaking, peakingColor, peakingSensitivity, presetC1Name,
         presetC1Saved, presetC2Name, presetC2Saved, presetC3Name, presetC3Saved, previewLook,
+        lookIntensity, lookBakeJpeg, activeLutId, lookLabel, lutCount,
         rawComputeActive, rawComputeLabel, rawComputeMode, rawComputePhase, rawComputeStackFrames,
         rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, outputMode, outputModeLabel, dngFeaturesAvailable,
         rootAuthSeq, rootAuthStatus, rootAuthFeature, rootAuthReason, rootAuthElapsedMs,

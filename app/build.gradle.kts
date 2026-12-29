@@ -19,8 +19,8 @@ android {
         applicationId = "app.thyme108.compose"
         minSdk = 29
         targetSdk = 33
-        versionCode = 18
-        versionName = "1.0.0-beta"
+        versionCode = 19
+        versionName = "1.1.0-beta.1"
     }
 
     // Release validation uses a local, throwaway signing key injected from outside the repository.
@@ -127,6 +127,7 @@ val buildThymeSof3 = tasks.register<Exec>("buildThymeSof3") {
             "-o", File(outDir, "libthyme_sof3.so").absolutePath,
             File(thymeJniSourceDir.asFile, "sof3_jni.c").absolutePath,
             File(thymeJniSourceDir.asFile, "linear_raw_jni.c").absolutePath,
+            File(thymeJniSourceDir.asFile, "look_bake_jni.c").absolutePath,
             "-llog",
         )
     }
