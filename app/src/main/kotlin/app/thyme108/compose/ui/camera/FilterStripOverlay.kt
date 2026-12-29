@@ -600,6 +600,7 @@ private fun LookIntensityControlRow(
 private fun FilterCircleButton(
     expanded: Boolean,
     active: Boolean,
+    monoControlled: Boolean,
     unit: Dp,
     glyphRotation: Float,
     onClick: () -> Unit,
@@ -628,8 +629,9 @@ private fun FilterCircleButton(
             .border(((if (active || expanded) 1.6f else 1f) * u).dp, border, shape)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = if (expanded) "收起滤镜条" else "展开滤镜条"
+                contentDescription = if (monoControlled) "黑白 RAW 控制中，彩色滤镜暂停" else if (expanded) "收起滤镜条" else "展开滤镜条"
                 stateDescription = when {
+                    monoControlled -> "当前由单通道线性黑白 RAW 控制，彩色滤镜不会覆盖预览"
                     expanded -> "已展开"
                     active -> "已展开按钮，当前滤镜生效中"
                     else -> "收起，原图或强度为零"
@@ -686,13 +688,14 @@ fun FilterStripOverlay(
     }
     val items = remember(luts) { buildFilterStripItems(luts) }
     val previewLook = state.previewLook.ifEmpty { "off" }
+    val monoControlled = state.rawMonoActive
     val selectedKey = when {
         previewLook == "custom" && state.activeLutId.isNotEmpty() -> "lut:${state.activeLutId}"
         previewLook == "custom" -> "look:off"
         else -> "look:$previewLook"
     }
-    val selectedNonOff = selectedKey != "look:off"
-    val active = previewLook != "off" && state.lookIntensity > 0
+    val selectedNonOff = !monoControlled && selectedKey != "look:off"
+    val active = !monoControlled && previewLook != "off" && state.lookIntensity > 0
     var localIntensity by remember { mutableFloatStateOf(state.lookIntensity.toFloat()) }
     var lastSentIntensity by remember { mutableIntStateOf(state.lookIntensity) }
     LaunchedEffect(state.lookIntensity) {
@@ -754,7 +757,7 @@ fun FilterStripOverlay(
                 .requiredSize((seat.readingW * u).dp, (seat.readingH * u).dp)
         ) {
             val showPanel = expanded || progress > .001f
-            if (showPanel) {
+            if (showPanel && !monoControlled) {
                 val p = progress.coerceIn(0f, 1f)
                 val groupH = seat.groupBottom - seat.sliderTop
                 val slide = (1f - p) * 14f * u * density * (if (seat.buttonOnRight) 1f else -1f)
@@ -871,6 +874,7 @@ fun FilterStripOverlay(
                 FilterCircleButton(
                     expanded = expanded,
                     active = active,
+                    monoControlled = monoControlled,
                     unit = unit,
                     glyphRotation = glyphRot,
                     onClick = { onExpandedChange(!expanded) },

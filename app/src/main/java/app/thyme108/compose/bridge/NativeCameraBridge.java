@@ -90,6 +90,7 @@ public final class NativeCameraBridge implements CameraBridge {
     @Override public String reorderLuts(String orderedIdsJson) { return host.reorderLuts(orderedIdsJson); }
     @Override public String deleteLut(String id) { return host.deleteLut(id); }
     @Override public String selectLut(String id) { return host.selectLut(id); }
+    @Override public void rawMonoFilterConfig(String filter) { host.rawMonoFilterConfig(filter); }
 
     /** Batch B concrete helper: latest ungraded 144x144 single-source strip thumbnail (read-only; do not recycle). */
     public android.graphics.Bitmap filterStripBaseBitmap() { return host.filterStripBaseBitmap(); }

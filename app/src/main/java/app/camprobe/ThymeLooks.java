@@ -91,6 +91,21 @@ final class ThymeLooks {
         return lookColorMatrix(look) != null;
     }
 
+    /**
+     * v1.2.0 mono108 GPU preview / paired JPEG grayscale matrix. Uses the same five optical
+     * filter weights as the RAW synthesis; no previewLook or LUT is folded into this matrix.
+     */
+    static float[] monoColorMatrix(String filter) {
+        double[] w = ThymeSettings.rawMonoWeights(filter);
+        float r = (float) w[0], g = (float) w[1], b = (float) w[2];
+        return new float[]{
+                r, g, b, 0f, 0f,
+                r, g, b, 0f, 0f,
+                r, g, b, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+        };
+    }
+
     /** Linear interpolation identity -> look by intensity/100; 0 is exactly identity, 100 is the look. */
     static float[] interpolateMatrix(float[] matrix, int intensity) {
         if (matrix == null) return null;

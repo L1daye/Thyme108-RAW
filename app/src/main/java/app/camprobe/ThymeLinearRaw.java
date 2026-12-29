@@ -15,7 +15,11 @@ final class ThymeLinearRaw {
     static final String MODE_BIN2 = "bin2", MODE_BIN3 = "bin3";
     static final String MODE_STACK2 = "stack2", MODE_STACK3 = "stack3";
     static final String MODE_HDR2 = "hdr2", MODE_HDR3 = "hdr3";
-    static final String[] MODES = {MODE_OFF, MODE_BIN2, MODE_BIN3, MODE_STACK2, MODE_STACK3, MODE_HDR2, MODE_HDR3};
+    static final String MODE_MONO108 = "mono108";
+    static final String[] MODES = {MODE_OFF, MODE_BIN2, MODE_BIN3, MODE_STACK2, MODE_STACK3, MODE_HDR2, MODE_HDR3, MODE_MONO108};
+    static final int MONO_WIDTH = 12032, MONO_HEIGHT = 9024;
+    static final long MONO_RAW_BYTES = 217153536L;
+    static final int MONO_MAX_THREADS = 8;
     static final int DEFAULT_STACK_FRAMES = 3;
     static final int[] STACK_FRAMES = {3, 5};
     static final int HDR_FRAMES = 3;
@@ -37,6 +41,12 @@ final class ThymeLinearRaw {
                                                          int blR, int blG, int blB, int whiteLevel, int threads);
     private static native long[] nativeFinalizeSof3ToFile(long handle, String outPath,
                                                           int blR, int blG, int blB, int whiteLevel, int threads);
+    private static native long[] nativeMono108ToFile(String rawPath, String headerPath, String outPath,
+                                                     int cfa, int blR, int blG, int blB, int whiteLevel, int scaledWhite,
+                                                     double wR, double wG, double wB, double gR, double gG, double gB, int threads);
+    private static native long[] nativeMono108Sof3ToFile(String rawPath, String outPath,
+                                                         int cfa, int blR, int blG, int blB, int whiteLevel, int scaledWhite,
+                                                         double wR, double wG, double wB, double gR, double gG, double gB, int threads);
     private static native long[] nativeGetAllSaturatedPixels(long handle);
     private static native long[] nativePlanHdrOutput(long handle);
     private static native void nativeDestroy(long handle);
@@ -48,6 +58,7 @@ final class ThymeLinearRaw {
 
     static boolean isStackMode(String mode) { return MODE_STACK2.equals(mode) || MODE_STACK3.equals(mode); }
     static boolean isHdrMode(String mode) { return MODE_HDR2.equals(mode) || MODE_HDR3.equals(mode); }
+    static boolean isMonoMode(String mode) { return MODE_MONO108.equals(mode); }
     static boolean isSequentialMode(String mode) { return isStackMode(mode) || isHdrMode(mode); }
 
     static int factorForMode(String mode) {
@@ -68,14 +79,39 @@ final class ThymeLinearRaw {
     static long outputPixels(int factor) { return (long) outputWidth(factor) * outputHeight(factor); }
     static long hdrWeightsBytes(int factor) { return outputPixels(factor); }
     static long nativeAccumulatorBytes(String mode, int factor) {
+        if (isMonoMode(mode)) return monoWorkingSetBytes();
         if (factor == 0) return 0L;
         return outputPayloadBytes(factor) + (isHdrMode(mode) ? hdrWeightsBytes(factor) : 0L);
+    }
+    /** One corrected float band + one mono uint16 band + one RAW row scratch; never a full-frame buffer. */
+    static long monoWorkingSetBytes() {
+        return (256L + 4L) * (MONO_WIDTH + 4L) * 4L + 256L * MONO_WIDTH * 2L + MONO_WIDTH * 2L;
     }
 
     /** Same rounding scale used by native encode: nominal k=64, automatically bounded by 16-bit white. */
     static int scaleK(int whiteLevel) {
         if (whiteLevel <= 0 || whiteLevel > 65535) throw new IllegalArgumentException("invalid white level " + whiteLevel);
         return Math.min(64, 65535 / whiteLevel);
+    }
+
+    /**
+     * WhiteLevel for the pedestal-removed mono16 stream. Every channel is black-subtracted before
+     * MHC, then gains/weights are normalised, so a saturated sensor pixel maps to
+     * whiteLevel - weightedBlack. Multiplying by scaleK keeps that maximum exact in uint16.
+     */
+    static int scaledMonoWhite(int whiteLevel, int blR, int blG, int blB,
+                               double wR, double wG, double wB, double gR, double gG, double gB) {
+        int k = scaleK(whiteLevel);
+        if (blR < 0 || blG < 0 || blB < 0 || blR > whiteLevel || blG > whiteLevel || blB > whiteLevel)
+            throw new IllegalArgumentException("invalid mono black levels");
+        double effR = wR * gR, effG = wG * gG, effB = wB * gB;
+        double sum = effR + effG + effB;
+        if (!(sum > 0.0) || !Double.isFinite(sum)) throw new IllegalArgumentException("invalid mono weights/gains");
+        double weightedBlack = (effR * blR + effG * blG + effB * blB) / sum;
+        double reducedWhite = whiteLevel - weightedBlack;
+        if (!(reducedWhite > 0.0)) throw new IllegalArgumentException("empty mono white range");
+        long scaled = Math.round(reducedWhite * k);
+        return (int) Math.max(1L, Math.min(65535L, scaled));
     }
 
     static String cfaName(int cfa) { return (cfa >= 0 && cfa < CFA_NAMES.length) ? CFA_NAMES[cfa] : "unknown"; }
@@ -133,6 +169,57 @@ final class ThymeLinearRaw {
             encodeNs = ns; payloadBytes = bytes; tileCount = count; maxCodeLen = maxLen; tileCols = cols; tileByteCounts = counts; threads = threadsUsed;
         }
         double encodeMs() { return encodeNs / 1_000_000.0; }
+    }
+
+    /** v1.2.0 mono108 uncompressed result: header already contains the IFD0 preview when present. */
+    static final class MonoResult {
+        final long elapsedNs, fileBytes;
+        final int outW, outH, k, threads, scaledWhite;
+        MonoResult(long ns, long bytes, int w, int h, int k, int threads, int scaledWhite) {
+            elapsedNs = ns; fileBytes = bytes; outW = w; outH = h; this.k = k; this.threads = threads; this.scaledWhite = scaledWhite;
+        }
+        double elapsedMs() { return elapsedNs / 1_000_000.0; }
+        long payloadBytes() { return (long) outW * outH * 2L; }
+    }
+
+    /** v1.2.0 mono108 single-channel 16-bit SOF3 payload; counts are row-major 256px tiles. */
+    static final class MonoSof3Result {
+        final long elapsedNs, synthNs, encodeNs, payloadBytes;
+        final int tileCount, maxCodeLen, tileCols, threads;
+        final long[] tileByteCounts;
+        MonoSof3Result(long totalNs, long synthNs, long encodeNs, long payload, int count, int maxLen, int cols, int threads, long[] counts) {
+            elapsedNs = totalNs; this.synthNs = synthNs; this.encodeNs = encodeNs; payloadBytes = payload;
+            tileCount = count; maxCodeLen = maxLen; tileCols = cols; this.threads = threads; tileByteCounts = counts;
+        }
+        double elapsedMs() { return elapsedNs / 1_000_000.0; }
+        double synthMs() { return synthNs / 1_000_000.0; }
+        double encodeMs() { return encodeNs / 1_000_000.0; }
+    }
+
+    /** Streaming full-resolution mono synthesis directly from the RAW16 temp to a DNG with header. */
+    static MonoResult mono108ToFile(String rawPath, String headerPath, String outPath,
+                                    int cfa, int blR, int blG, int blB, int whiteLevel, int scaledWhite,
+                                    double wR, double wG, double wB, double gR, double gG, double gB) throws IOException {
+        int threads = Math.min(MONO_MAX_THREADS, Math.max(1, Runtime.getRuntime().availableProcessors()));
+        long[] r = nativeMono108ToFile(rawPath, headerPath, outPath, cfa, blR, blG, blB, whiteLevel, scaledWhite,
+                wR, wG, wB, gR, gG, gB, threads);
+        if (r == null || r.length != 7) throw new IOException("native mono108 synthesis failed");
+        return new MonoResult(r[0], r[1], (int) r[2], (int) r[3], (int) r[4], (int) r[5], (int) r[6]);
+    }
+
+    /** Streaming mono synthesis + one-channel 16-bit SOF3 tiles into a payload-only temp file. */
+    static MonoSof3Result mono108Sof3ToFile(String rawPath, String outPath,
+                                            int cfa, int blR, int blG, int blB, int whiteLevel, int scaledWhite,
+                                            double wR, double wG, double wB, double gR, double gG, double gB) throws IOException {
+        int threads = Math.min(MONO_MAX_THREADS, Math.max(1, Runtime.getRuntime().availableProcessors()));
+        long[] r = nativeMono108Sof3ToFile(rawPath, outPath, cfa, blR, blG, blB, whiteLevel, scaledWhite,
+                wR, wG, wB, gR, gG, gB, threads);
+        if (r == null || r.length < 8) throw new IOException("native mono108 SOF3 failed");
+        int n = (int) r[4];
+        if (n < 1 || r.length != 8 + n) throw new IOException("native mono108 SOF3 tile count mismatch " + n);
+        long[] counts = new long[n];
+        System.arraycopy(r, 8, counts, 0, n);
+        return new MonoSof3Result(r[0], r[1], r[2], r[3], n, (int) r[5], (int) r[6], (int) r[7], counts);
     }
 
     static final class Session implements AutoCloseable {

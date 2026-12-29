@@ -19,8 +19,8 @@ android {
         applicationId = "app.thyme108.compose"
         minSdk = 29
         targetSdk = 33
-        versionCode = 20
-        versionName = "1.1.0-beta"
+        versionCode = 21
+        versionName = "1.2.0-beta"
     }
 
     // Release validation uses a local, throwaway signing key injected from outside the repository.
@@ -95,6 +95,8 @@ dependencies {
 }
 
 // Phase 2: build libthyme_sof3.so from the checked-in C sources at build time.
+// v1.2.0 mono108 streaming synthesis and one-channel SOF3 live in linear_raw_jni.c and are
+// compiled into this same -O3 library; no prebuilt native binary is checked in.
 // The NDK is located through ANDROID_NDK_HOME only — no machine-specific path lives here.
 val thymeJniSourceDir = layout.projectDirectory.dir("src/main/jni")
 val thymeSof3OutDir = layout.buildDirectory.dir("generated/jniLibs/arm64-v8a")

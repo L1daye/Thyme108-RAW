@@ -260,6 +260,7 @@ fun RawComputeControl(
     onToggle: () -> Unit,
     onDismiss: () -> Unit,
     onMode: (String, Int) -> Unit,
+    onMonoFilter: (String) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -316,10 +317,11 @@ fun RawComputeControl(
             ),
     ) {
         if (pillAlpha > .001f) {
+            val monoPill = available && state.rawComputeMode == "mono108"
             Text(
-                "RAW: DNG",
+                if (monoPill) "黑白 · 108MP" else "RAW: DNG",
                 color = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = (14f * u).sp,
+                fontSize = ((if (monoPill) 12.2f else 14f) * u).sp,
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Normal,
                 letterSpacing = (.015f * 14f * u).sp,
@@ -330,7 +332,7 @@ fun RawComputeControl(
         }
         if (panelAlpha > .001f) {
             RawComputePanel(
-                state, u, compact = seat.expandedH <= 102f, onDismiss, onMode, onStop,
+                state, u, compact = seat.expandedH <= 102f, onDismiss, onMode, onMonoFilter, onStop,
                 modifier = Modifier.align(Alignment.Center)
                     .requiredSize((seat.expandedW * u).dp, (seat.expandedH * u).dp)
                     .graphicsLayer {
@@ -350,6 +352,7 @@ private fun RawComputePanel(
     compact: Boolean,
     onDismiss: () -> Unit,
     onMode: (String, Int) -> Unit,
+    onMonoFilter: (String) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -359,6 +362,7 @@ private fun RawComputePanel(
         mode.startsWith("bin") -> "bin"
         mode.startsWith("stack") -> "stack"
         mode.startsWith("hdr") -> "hdr"
+        mode == "mono108" -> "mono"
         else -> "off"
     }
     val factor = when {
@@ -367,8 +371,9 @@ private fun RawComputePanel(
         else -> 2
     }
     fun set(c: String, f: Int = factor) {
-        onMode(if (c == "off") "off" else c + f, state.rawComputeStackFrames)
+        onMode(when (c) { "off" -> "off"; "mono" -> "mono108"; else -> c + f }, state.rawComputeStackFrames)
     }
+    val mono = cls == "mono"
     val padH = 14f
     val padV = if (compact) 4f else 5f
     val headerH = if (compact) 18f else 24f
@@ -395,7 +400,7 @@ private fun RawComputePanel(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                if (available) "仅 DNG · 已收口" else "仅JPEG · 已旁路",
+                if (mono) state.rawComputeLabel else if (available) "仅 DNG · 已收口" else "仅JPEG · 已旁路",
                 color = if (available) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = ((if (compact) 8.4f else 9.4f) * u).sp,
                 lineHeight = ((if (compact) 10f else 12f) * u).sp,
@@ -457,10 +462,10 @@ private fun RawComputePanel(
             Modifier.fillMaxWidth().height((modeH * u).dp),
             horizontalArrangement = Arrangement.spacedBy((btnGap * u).dp),
         ) {
-            listOf("off" to "OFF", "bin" to "BIN", "stack" to "STACK", "hdr" to "HDR").forEach { (k, s) ->
+            listOf("off" to "OFF", "bin" to "BIN", "stack" to "STACK", "hdr" to "HDR", "mono" to "黑白").forEach { (k, s) ->
                 RawMenuButton(
                     s, selected = cls == k,
-                    fontSize = ((if (compact) 10.5f else 11.5f) * u).sp,
+                    fontSize = ((if (compact) 9.7f else 10.6f) * u).sp,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) { set(k) }
             }
@@ -470,31 +475,41 @@ private fun RawComputePanel(
             Modifier.fillMaxWidth().height((row2H * u).dp),
             horizontalArrangement = Arrangement.spacedBy((btnGap * u).dp),
         ) {
-            listOf(2 to "2×2 · 27MP", 3 to "3×3 · 12MP").forEach { (f, s) ->
-                RawMenuButton(
-                    s, selected = factor == f,
-                    fontSize = ((if (compact) 10f else 11f) * u).sp,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                ) { set(cls, f) }
-            }
-            if (cls == "stack" || cls == "hdr") {
-                listOf(3 to "3 帧", 5 to "5 帧").forEach { (f, s) ->
+            if (mono) {
+                CameraState.MONO_FILTER_OPTIONS.forEach { (id, label) ->
                     RawMenuButton(
-                        s, selected = state.rawComputeStackFrames == f,
-                        fontSize = ((if (compact) 9.5f else 10.5f) * u).sp,
-                        modifier = Modifier.weight(.55f).fillMaxHeight(),
-                    ) { onMode(mode, f) }
+                        label, selected = state.rawMonoFilter == id,
+                        fontSize = ((if (compact) 9.8f else 10.6f) * u).sp,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    ) { onMonoFilter(id) }
                 }
-                RawMenuButton(
-                    "停止堆栈", selected = false, enabled = state.rawComputeActive, activeStyle = true,
-                    fontSize = ((if (compact) 9f else 9.8f) * u).sp,
-                    modifier = Modifier.weight(.9f).fillMaxHeight(),
-                ) { onStop() }
+            } else {
+                listOf(2 to "2×2 · 27MP", 3 to "3×3 · 12MP").forEach { (f, s) ->
+                    RawMenuButton(
+                        s, selected = factor == f,
+                        fontSize = ((if (compact) 10f else 11f) * u).sp,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    ) { set(cls, f) }
+                }
+                if (cls == "stack" || cls == "hdr") {
+                    listOf(3 to "3 帧", 5 to "5 帧").forEach { (f, s) ->
+                        RawMenuButton(
+                            s, selected = state.rawComputeStackFrames == f,
+                            fontSize = ((if (compact) 9.5f else 10.5f) * u).sp,
+                            modifier = Modifier.weight(.55f).fillMaxHeight(),
+                        ) { onMode(mode, f) }
+                    }
+                    RawMenuButton(
+                        "停止堆栈", selected = false, enabled = state.rawComputeActive, activeStyle = true,
+                        fontSize = ((if (compact) 9f else 9.8f) * u).sp,
+                        modifier = Modifier.weight(.9f).fillMaxHeight(),
+                    ) { onStop() }
+                }
             }
         }
         Spacer(Modifier.height((gap * u).dp))
         Text(
-            "仅 DNG · " + state.rawComputeLabel,
+            if (mono) state.rawMonoDisclaimer else "仅 DNG · " + state.rawComputeLabel,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = ((if (compact) 8.4f else 9f) * u).sp,
             lineHeight = ((if (compact) 10f else 11f) * u).sp,

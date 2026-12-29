@@ -1033,6 +1033,473 @@ static int lr_finalize_file(LinearRawHandle *h, const char *headerPath, const ch
     return 0;
 }
 
+#ifndef THYME_LINEAR_RAW_PC
+/*
+ * v1.2.0 mono108: streaming 5x5 Malvar-He-Cutler CFA synthesis into a 16-bit
+ * single-channel linear image. Only one 256-row band is resident at a time:
+ *   corrected float band  (256 + 4) x (12032 + 4) x 4 = 12,517,440 B
+ *   mono uint16 band       256 x 12032 x 2           =  6,160,384 B
+ * No full-frame float or RGB accumulator is allocated. RAW rows are pread
+ * with clamped two-row/two-column halo; every output row is owned by one
+ * worker. CFA phase is always the runtime argument, never hard-coded.
+ */
+#define LR_MONO_MAX_THREADS 8
+#define LR_MONO_TS 256
+#define LR_MONO_STRIDE (LR_RAW_W + 4)
+
+static int lr_mono_pread_full(int fd, void *buf, size_t n, off_t off) {
+    uint8_t *p = (uint8_t *)buf;
+    while (n > 0) {
+        ssize_t r = pread(fd, p, n, off);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        p += r;
+        off += (off_t)r;
+        n -= (size_t)r;
+    }
+    return 0;
+}
+
+static int lr_mono_write_full(int fd, const void *buf, size_t n) {
+    const uint8_t *p = (const uint8_t *)buf;
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return -1;
+        p += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+/* Clamped CFA sample, black already subtracted per site colour. */
+static int lr_mono_fill_band(int rawFd, float *corr, uint16_t *rowScratch,
+                             int yStart, int outRows, int cfa, const int black[3]) {
+    for (int cr = 0; cr < outRows + 4; cr++) {
+        int gy = yStart + cr - 2;
+        if (gy < 0) gy = 0;
+        if (gy >= LR_RAW_H) gy = LR_RAW_H - 1;
+        if (lr_mono_pread_full(rawFd, rowScratch, (size_t)LR_RAW_W * 2u,
+                               (off_t)gy * (off_t)LR_RAW_W * 2) != 0) return -8;
+        float *dst = corr + (size_t)cr * LR_MONO_STRIDE;
+        for (int x = 0; x < LR_RAW_W; x++) {
+            int c = lr_color_at(cfa, x, gy);
+            dst[x + 2] = (float)((int)rowScratch[x] - black[c]);
+        }
+        /* Clamp the two halo columns at each edge (no out-of-range reads). */
+        dst[0] = dst[2];
+        dst[1] = dst[2];
+        dst[LR_RAW_W + 2] = dst[LR_RAW_W + 1];
+        dst[LR_RAW_W + 3] = dst[LR_RAW_W + 1];
+    }
+    return 0;
+}
+
+/* Malvar-He-Cutler 2004 gradient-corrected 5x5 kernels, exact 1/8 coefficients. */
+static inline float lr_mhc_g(float c, float u1, float d1, float l1, float r1,
+                             float u2, float d2, float l2, float r2) {
+    return (4.f * c + 2.f * (u1 + d1 + l1 + r1) - (u2 + d2 + l2 + r2)) * 0.125f;
+}
+
+static inline float lr_mhc_rb_opp(float c, float u2, float d2, float l2, float r2,
+                                  float ul, float ur, float dl, float dr) {
+    return (6.f * c + 2.f * (ul + ur + dl + dr) - 1.5f * (u2 + d2 + l2 + r2)) * 0.125f;
+}
+
+/* Missing R/B at G with same-colour neighbours horizontal (left/right). */
+static inline float lr_mhc_rb_h(float c, float l1, float r1, float l2, float r2,
+                                float u2, float d2, float ul, float ur, float dl, float dr) {
+    return (5.f * c + 4.f * (l1 + r1) - (l2 + r2) - (ul + ur + dl + dr)
+            + 0.5f * (u2 + d2)) * 0.125f;
+}
+
+/* Transpose of lr_mhc_rb_h: same-colour neighbours vertical (up/down). */
+static inline float lr_mhc_rb_v(float c, float u1, float d1, float l2, float r2,
+                                float u2, float d2, float ul, float ur, float dl, float dr) {
+    return (5.f * c + 4.f * (u1 + d1) - (u2 + d2) - (ul + ur + dl + dr)
+            + 0.5f * (l2 + r2)) * 0.125f;
+}
+
+typedef struct {
+    const float *corr;
+    uint16_t *dst;
+    int outRows, yStart, cfa, scaledWhite;
+    float effR, effG, effB, invSum, k, maxMono;
+    volatile int nextRow;
+    volatile int threadsUsed;
+} MonoBandJob;
+
+static inline uint16_t lr_mono_pixel(const float *center, int x, int gy, int cfa,
+                                     float effR, float effG, float effB, float invSum,
+                                     float k, float maxMono, int scaledWhite) {
+    const float *p = center + x + 2;
+    const float c = p[0];
+    const float l1 = p[-1], r1 = p[1], l2 = p[-2], r2 = p[2];
+    const float u1 = p[-LR_MONO_STRIDE], d1 = p[LR_MONO_STRIDE];
+    const float u2 = p[-2 * LR_MONO_STRIDE], d2 = p[2 * LR_MONO_STRIDE];
+    const float ul = p[-LR_MONO_STRIDE - 1], ur = p[-LR_MONO_STRIDE + 1];
+    const float dl = p[LR_MONO_STRIDE - 1], dr = p[LR_MONO_STRIDE + 1];
+    const int cc = lr_color_at(cfa, x, gy);
+    float R, G, B;
+    if (cc == 0) {
+        R = c;
+        G = lr_mhc_g(c, u1, d1, l1, r1, u2, d2, l2, r2);
+        B = lr_mhc_rb_opp(c, u2, d2, l2, r2, ul, ur, dl, dr);
+    } else if (cc == 2) {
+        B = c;
+        G = lr_mhc_g(c, u1, d1, l1, r1, u2, d2, l2, r2);
+        R = lr_mhc_rb_opp(c, u2, d2, l2, r2, ul, ur, dl, dr);
+    } else {
+        G = c;
+        const int horizontal = lr_color_at(cfa, x ^ 1, gy);
+        if (horizontal == 0) {
+            R = lr_mhc_rb_h(c, l1, r1, l2, r2, u2, d2, ul, ur, dl, dr);
+            B = lr_mhc_rb_v(c, u1, d1, l2, r2, u2, d2, ul, ur, dl, dr);
+        } else {
+            R = lr_mhc_rb_v(c, u1, d1, l2, r2, u2, d2, ul, ur, dl, dr);
+            B = lr_mhc_rb_h(c, l1, r1, l2, r2, u2, d2, ul, ur, dl, dr);
+        }
+    }
+    float mono = (effR * R + effG * G + effB * B) * invSum;
+    if (!(mono > 0.f)) mono = 0.f;
+    if (mono > maxMono) mono = maxMono;
+    int v = (int)(mono * k + 0.5f);
+    if (v < 0) v = 0;
+    if (v > scaledWhite) v = scaledWhite;
+    return (uint16_t)v;
+}
+
+static void *lr_mono_synth_worker(void *arg) {
+    MonoBandJob *job = (MonoBandJob *)arg;
+    for (;;) {
+        int r = __sync_fetch_and_add(&job->nextRow, 1);
+        if (r >= job->outRows) break;
+        const int gy = job->yStart + r;
+        const float *center = job->corr + (size_t)(r + 2) * LR_MONO_STRIDE;
+        uint16_t *dst = job->dst + (size_t)r * LR_RAW_W;
+        for (int x = 0; x < LR_RAW_W; x++) {
+            dst[x] = lr_mono_pixel(center, x, gy, job->cfa, job->effR, job->effG, job->effB,
+                                   job->invSum, job->k, job->maxMono, job->scaledWhite);
+        }
+    }
+    return NULL;
+}
+
+static int lr_mono_synth_band(MonoBandJob *job, int threads) {
+    int nt = threads < 1 ? 1 : (threads > LR_MONO_MAX_THREADS ? LR_MONO_MAX_THREADS : threads);
+    if (nt > job->outRows) nt = job->outRows;
+    job->nextRow = 0;
+    pthread_t th[LR_MONO_MAX_THREADS];
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256u * 1024u);
+    int launched = 0;
+    for (int i = 1; i < nt; i++) {
+        if (pthread_create(&th[launched], &attr, lr_mono_synth_worker, job) == 0) launched++;
+        else break;
+    }
+    pthread_attr_destroy(&attr);
+    lr_mono_synth_worker(job);
+    for (int i = 0; i < launched; i++) pthread_join(th[i], NULL);
+    job->threadsUsed = launched + 1;
+    return 0;
+}
+
+static int lr_mono_validate_params(int cfa, int blR, int blG, int blB, int whiteLevel,
+                                   int scaledWhite, double wR, double wG, double wB,
+                                   double gR, double gG, double gB, int threads) {
+    if (cfa < 0 || cfa > 3) return -1;
+    if (whiteLevel <= 0 || whiteLevel > 65535) return -2;
+    if (blR < 0 || blG < 0 || blB < 0 || blR > whiteLevel || blG > whiteLevel || blB > whiteLevel) return -3;
+    if (scaledWhite <= 0 || scaledWhite > 65535) return -4;
+    if (!isfinite(wR) || !isfinite(wG) || !isfinite(wB) || wR < 0.0 || wG < 0.0 || wB < 0.0) return -5;
+    if (!isfinite(gR) || !isfinite(gG) || !isfinite(gB) || !(gR > 0.0) || !(gG > 0.0) || !(gB > 0.0)) return -6;
+    if (!(wR * gR + wG * gG + wB * gB > 0.0)) return -7;
+    if (threads < 1 || threads > LR_MONO_MAX_THREADS) return -9;
+    return lr_scale_k(whiteLevel);
+}
+
+static void lr_mono_setup_job(MonoBandJob *job, const float *corr, uint16_t *dst,
+                              int yStart, int outRows, int cfa, int whiteLevel, int scaledWhite,
+                              double wR, double wG, double wB, double gR, double gG, double gB, int k) {
+    memset(job, 0, sizeof(*job));
+    const double effR = wR * gR, effG = wG * gG, effB = wB * gB;
+    const double sum = effR + effG + effB;
+    job->corr = corr; job->dst = dst; job->outRows = outRows; job->yStart = yStart; job->cfa = cfa;
+    job->effR = (float)effR; job->effG = (float)effG; job->effB = (float)effB;
+    job->invSum = (float)(1.0 / sum);
+    job->k = (float)k;
+    job->scaledWhite = scaledWhite;
+    job->maxMono = (float)((double)scaledWhite / (double)k);
+}
+
+static int lr_mono_open_raw(const char *rawPath, int *rawFdOut) {
+    int fd = open(rawPath, O_RDONLY);
+    if (fd < 0) return -10;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size != (off_t)LR_RAW_BYTES) { close(fd); return -11; }
+    *rawFdOut = fd;
+    return 0;
+}
+
+static int lr_mono108_to_file(const char *rawPath, const char *headerPath, const char *outPath,
+                              int cfa, int blR, int blG, int blB, int whiteLevel, int scaledWhite,
+                              double wR, double wG, double wB, double gR, double gG, double gB,
+                              int threads, uint64_t *elapsedNs, uint64_t *fileBytes,
+                              int *threadsUsedOut) {
+    int k = lr_mono_validate_params(cfa, blR, blG, blB, whiteLevel, scaledWhite,
+                                    wR, wG, wB, gR, gG, gB, threads);
+    if (k <= 0) return k;
+    int rawFd = -1;
+    int rc = lr_mono_open_raw(rawPath, &rawFd);
+    if (rc) return rc;
+    int hfd = open(headerPath, O_RDONLY);
+    if (hfd < 0) { close(rawFd); return -12; }
+    struct stat hs;
+    if (fstat(hfd, &hs) != 0 || hs.st_size <= 0 || hs.st_size > (off_t)(16 * 1024 * 1024)) {
+        close(hfd); close(rawFd); return -13;
+    }
+    size_t headerBytes = (size_t)hs.st_size;
+    uint8_t *header = (uint8_t *)malloc(headerBytes);
+    if (!header) { close(hfd); close(rawFd); return -5; }
+    if (lr_mono_pread_full(hfd, header, headerBytes, 0) != 0) {
+        free(header); close(hfd); close(rawFd); return -14;
+    }
+    close(hfd);
+    int fd = open(outPath, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) { free(header); close(rawFd); return -7; }
+    float *corr = (float *)malloc((size_t)(LR_MONO_TS + 4) * LR_MONO_STRIDE * sizeof(float));
+    uint16_t *dst = (uint16_t *)malloc((size_t)LR_MONO_TS * LR_RAW_W * sizeof(uint16_t));
+    uint16_t *rowScratch = (uint16_t *)malloc((size_t)LR_RAW_W * sizeof(uint16_t));
+    if (!corr || !dst || !rowScratch) rc = -5;
+    const int black[3] = {blR, blG, blB};
+    uint64_t t0 = lr_now_ns();
+    int usedThreads = 1;
+    if (!rc && lr_mono_write_full(fd, header, headerBytes) != 0) rc = -8;
+    for (int yStart = 0; !rc && yStart < LR_RAW_H; yStart += LR_MONO_TS) {
+        int outRows = (yStart + LR_MONO_TS <= LR_RAW_H) ? LR_MONO_TS : (LR_RAW_H - yStart);
+        rc = lr_mono_fill_band(rawFd, corr, rowScratch, yStart, outRows, cfa, black);
+        if (rc) break;
+        MonoBandJob job;
+        lr_mono_setup_job(&job, corr, dst, yStart, outRows, cfa, whiteLevel, scaledWhite,
+                          wR, wG, wB, gR, gG, gB, k);
+        lr_mono_synth_band(&job, threads);
+        if (job.threadsUsed > usedThreads) usedThreads = job.threadsUsed;
+        if (lr_mono_write_full(fd, dst, (size_t)outRows * LR_RAW_W * 2u) != 0) { rc = -8; break; }
+    }
+    if (!rc && fsync(fd) != 0) rc = -10;
+    if (close(fd) != 0 && !rc) rc = -11;
+    uint64_t dt = lr_now_ns() - t0;
+    free(header); free(corr); free(dst); free(rowScratch); close(rawFd);
+    if (rc) { unlink(outPath); return rc; }
+    uint64_t total = (uint64_t)headerBytes + (uint64_t)LR_RAW_W * (uint64_t)LR_RAW_H * 2ULL;
+    *elapsedNs = dt; *fileBytes = total; *threadsUsedOut = usedThreads;
+    LR_LOGI("MONO108_OK compressed=false out=%dx%d bytes=%llu elapsedMs=%.3f threads=%d k=%d scaledWhite=%d bandBytes=%llu",
+            LR_RAW_W, LR_RAW_H, (unsigned long long)total, dt / 1000000.0, usedThreads, k, scaledWhite,
+            (unsigned long long)((size_t)(LR_MONO_TS + 4) * LR_MONO_STRIDE * sizeof(float)
+                               + (size_t)LR_MONO_TS * LR_RAW_W * sizeof(uint16_t)));
+    return 0;
+}
+
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+    int maxLen;
+} MonoTileResult;
+
+typedef struct {
+    const uint16_t *band;
+    int cols, outRows, start, step;
+    MonoTileResult *res;
+    volatile int err;
+} MonoSof3Ctx;
+
+static void *lr_mono_sof3_worker(void *arg) {
+    MonoSof3Ctx *c = (MonoSof3Ctx *)arg;
+    uint16_t *tile = (uint16_t *)malloc((size_t)LR_MONO_TS * LR_MONO_TS * sizeof(uint16_t));
+    if (!tile) { c->err = -5; return NULL; }
+    BitWriter bw;
+    memset(&bw, 0, sizeof(bw));
+    for (int tx = c->start; tx < c->cols && !c->err; tx += c->step) {
+        memset(tile, 0, (size_t)LR_MONO_TS * LR_MONO_TS * sizeof(uint16_t));
+        const int x0 = tx * LR_MONO_TS;
+        const int xw = (x0 + LR_MONO_TS <= LR_RAW_W) ? LR_MONO_TS : (LR_RAW_W - x0);
+        for (int yy = 0; yy < c->outRows; yy++) {
+            memcpy(tile + (size_t)yy * LR_MONO_TS,
+                   c->band + (size_t)yy * LR_RAW_W + x0, (size_t)xw * sizeof(uint16_t));
+        }
+        bw.len = 0; bw.nbits = 0; bw.acc = 0;
+        uint32_t freq[17];
+        sof3_count_tile(tile, LR_MONO_TS, LR_MONO_TS, freq);
+        if (sof3_encode_tile_with_freq(tile, LR_MONO_TS, LR_MONO_TS, freq, &bw) != 0 || bw.len == 0) {
+            c->err = -15; break;
+        }
+        int ml = 0;
+        for (int l = 16; l > 0; l--) if (bw.buf[6 + l] != 0) { ml = l; break; }
+        uint8_t *q = (uint8_t *)malloc(bw.len);
+        if (!q) { c->err = -5; break; }
+        memcpy(q, bw.buf, bw.len);
+        c->res[tx].buf = q;
+        c->res[tx].len = bw.len;
+        c->res[tx].maxLen = ml;
+    }
+    free(bw.buf);
+    free(tile);
+    return NULL;
+}
+
+static void lr_mono_free_results(MonoTileResult *res, int n) {
+    if (!res) return;
+    for (int i = 0; i < n; i++) { free(res[i].buf); res[i].buf = NULL; res[i].len = 0; res[i].maxLen = 0; }
+}
+
+static int lr_mono108_sof3_to_file(const char *rawPath, const char *payloadPath,
+                                   int cfa, int blR, int blG, int blB, int whiteLevel, int scaledWhite,
+                                   double wR, double wG, double wB, double gR, double gG, double gB,
+                                   int threads, uint64_t *elapsedNs, uint64_t *synthNs, uint64_t *encodeNs,
+                                   uint64_t *payloadBytes, int *tileCountOut, int *maxCodeLenOut,
+                                   int *tileColsOut, int *threadsUsedOut, uint32_t **countsOut) {
+    int k = lr_mono_validate_params(cfa, blR, blG, blB, whiteLevel, scaledWhite,
+                                    wR, wG, wB, gR, gG, gB, threads);
+    if (k <= 0) return k;
+    int rawFd = -1;
+    int rc = lr_mono_open_raw(rawPath, &rawFd);
+    if (rc) return rc;
+    const int cols = (LR_RAW_W + LR_MONO_TS - 1) / LR_MONO_TS;
+    const int rows = (LR_RAW_H + LR_MONO_TS - 1) / LR_MONO_TS;
+    const int n = cols * rows;
+    uint32_t *counts = (uint32_t *)calloc((size_t)n, sizeof(uint32_t));
+    MonoTileResult *results = (MonoTileResult *)calloc((size_t)cols, sizeof(MonoTileResult));
+    float *corr = (float *)malloc((size_t)(LR_MONO_TS + 4) * LR_MONO_STRIDE * sizeof(float));
+    uint16_t *dst = (uint16_t *)malloc((size_t)LR_MONO_TS * LR_RAW_W * sizeof(uint16_t));
+    uint16_t *rowScratch = (uint16_t *)malloc((size_t)LR_RAW_W * sizeof(uint16_t));
+    if (!counts || !results || !corr || !dst || !rowScratch) rc = -5;
+    int fd = -1;
+    if (!rc) { fd = open(payloadPath, O_WRONLY | O_CREAT | O_TRUNC, 0600); if (fd < 0) rc = -7; }
+    const int black[3] = {blR, blG, blB};
+    uint64_t t0 = lr_now_ns(), synthTotal = 0, encodeTotal = 0, totalPayload = 0;
+    int maxLen = 0, usedThreads = 1;
+    for (int ty = 0; !rc && ty < rows; ty++) {
+        const int yStart = ty * LR_MONO_TS;
+        const int outRows = (yStart + LR_MONO_TS <= LR_RAW_H) ? LR_MONO_TS : (LR_RAW_H - yStart);
+        uint64_t ts = lr_now_ns();
+        rc = lr_mono_fill_band(rawFd, corr, rowScratch, yStart, outRows, cfa, black);
+        if (rc) break;
+        MonoBandJob job;
+        lr_mono_setup_job(&job, corr, dst, yStart, outRows, cfa, whiteLevel, scaledWhite,
+                          wR, wG, wB, gR, gG, gB, k);
+        lr_mono_synth_band(&job, threads);
+        if (job.threadsUsed > usedThreads) usedThreads = job.threadsUsed;
+        synthTotal += lr_now_ns() - ts;
+        uint64_t te = lr_now_ns();
+        memset(results, 0, (size_t)cols * sizeof(MonoTileResult));
+        int encThreads = threads > LR_MONO_MAX_THREADS ? LR_MONO_MAX_THREADS : threads;
+        if (encThreads > cols) encThreads = cols;
+        pthread_t eth[LR_MONO_MAX_THREADS];
+        MonoSof3Ctx ctx[LR_MONO_MAX_THREADS];
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256u * 1024u);
+        int launched = 0;
+        for (int i = 0; i < encThreads; i++) {
+            ctx[i].band = dst; ctx[i].cols = cols; ctx[i].outRows = outRows;
+            ctx[i].start = i; ctx[i].step = encThreads; ctx[i].res = results; ctx[i].err = 0;
+            if (pthread_create(&eth[launched], &attr, lr_mono_sof3_worker, &ctx[i]) == 0) launched++;
+            else ctx[i].err = -30;
+        }
+        pthread_attr_destroy(&attr);
+        for (int i = 0; i < launched; i++) pthread_join(eth[i], NULL);
+        for (int i = 0; i < encThreads; i++) if (ctx[i].err && !rc) rc = ctx[i].err;
+        if (!rc) {
+            for (int tx = 0; tx < cols; tx++) {
+                if (!results[tx].buf || results[tx].len == 0 || results[tx].len > 0xffffffffULL) { rc = -31; break; }
+                if (lr_mono_write_full(fd, results[tx].buf, results[tx].len) != 0) { rc = -8; break; }
+                counts[ty * cols + tx] = (uint32_t)results[tx].len;
+                totalPayload += results[tx].len;
+                if (results[tx].maxLen > maxLen) maxLen = results[tx].maxLen;
+            }
+        }
+        lr_mono_free_results(results, cols);
+        encodeTotal += lr_now_ns() - te;
+    }
+    if (!rc && fsync(fd) != 0) rc = -10;
+    if (fd >= 0 && close(fd) != 0 && !rc) rc = -11;
+    uint64_t dt = lr_now_ns() - t0;
+    free(results); free(corr); free(dst); free(rowScratch); close(rawFd);
+    if (rc) { if (fd >= 0) unlink(payloadPath); free(counts); return rc; }
+    *elapsedNs = dt; *synthNs = synthTotal; *encodeNs = encodeTotal; *payloadBytes = totalPayload;
+    *tileCountOut = n; *maxCodeLenOut = maxLen; *tileColsOut = cols; *threadsUsedOut = usedThreads;
+    *countsOut = counts;
+    LR_LOGI("MONO108_SOF3_OK tiles=%d cols=%d rows=%d payload=%llu elapsedMs=%.3f synthMs=%.3f encodeMs=%.3f threads=%d maxCodeLen=%d",
+            n, cols, rows, (unsigned long long)totalPayload, dt / 1000000.0, synthTotal / 1000000.0,
+            encodeTotal / 1000000.0, usedThreads, maxLen);
+    return 0;
+}
+
+JNIEXPORT jlongArray JNICALL Java_app_camprobe_ThymeLinearRaw_nativeMono108ToFile(
+        JNIEnv *env, jclass cls, jstring jraw, jstring jheader, jstring jout,
+        jint cfa, jint blR, jint blG, jint blB, jint whiteLevel, jint scaledWhite,
+        jdouble wR, jdouble wG, jdouble wB, jdouble gR, jdouble gG, jdouble gB, jint threads) {
+    (void)cls;
+    const char *raw = (*env)->GetStringUTFChars(env, jraw, NULL);
+    const char *header = (*env)->GetStringUTFChars(env, jheader, NULL);
+    const char *outp = (*env)->GetStringUTFChars(env, jout, NULL);
+    if (!raw || !header || !outp) {
+        if (raw) (*env)->ReleaseStringUTFChars(env, jraw, raw);
+        if (header) (*env)->ReleaseStringUTFChars(env, jheader, header);
+        if (outp) (*env)->ReleaseStringUTFChars(env, jout, outp);
+        return NULL;
+    }
+    uint64_t elapsed = 0, bytes = 0;
+    int used = 0;
+    int rc = lr_mono108_to_file(raw, header, outp, cfa, blR, blG, blB, whiteLevel, scaledWhite,
+                                wR, wG, wB, gR, gG, gB, threads, &elapsed, &bytes, &used);
+    (*env)->ReleaseStringUTFChars(env, jraw, raw);
+    (*env)->ReleaseStringUTFChars(env, jheader, header);
+    (*env)->ReleaseStringUTFChars(env, jout, outp);
+    if (rc) { LR_LOGE("MONO108_FAIL rc=%d", rc); return NULL; }
+    jlongArray out = (*env)->NewLongArray(env, 7);
+    if (!out) return NULL;
+    jlong v[7] = {(jlong)elapsed, (jlong)bytes, (jlong)LR_RAW_W, (jlong)LR_RAW_H,
+                  (jlong)lr_scale_k(whiteLevel), (jlong)used, (jlong)scaledWhite};
+    (*env)->SetLongArrayRegion(env, out, 0, 7, v);
+    return out;
+}
+
+JNIEXPORT jlongArray JNICALL Java_app_camprobe_ThymeLinearRaw_nativeMono108Sof3ToFile(
+        JNIEnv *env, jclass cls, jstring jraw, jstring jout,
+        jint cfa, jint blR, jint blG, jint blB, jint whiteLevel, jint scaledWhite,
+        jdouble wR, jdouble wG, jdouble wB, jdouble gR, jdouble gG, jdouble gB, jint threads) {
+    (void)cls;
+    const char *raw = (*env)->GetStringUTFChars(env, jraw, NULL);
+    const char *outp = (*env)->GetStringUTFChars(env, jout, NULL);
+    if (!raw || !outp) {
+        if (raw) (*env)->ReleaseStringUTFChars(env, jraw, raw);
+        if (outp) (*env)->ReleaseStringUTFChars(env, jout, outp);
+        return NULL;
+    }
+    uint64_t elapsed = 0, synth = 0, encode = 0, payload = 0;
+    int n = 0, maxLen = 0, cols = 0, used = 0;
+    uint32_t *counts = NULL;
+    int rc = lr_mono108_sof3_to_file(raw, outp, cfa, blR, blG, blB, whiteLevel, scaledWhite,
+                                     wR, wG, wB, gR, gG, gB, threads, &elapsed, &synth, &encode,
+                                     &payload, &n, &maxLen, &cols, &used, &counts);
+    (*env)->ReleaseStringUTFChars(env, jraw, raw);
+    (*env)->ReleaseStringUTFChars(env, jout, outp);
+    if (rc) { LR_LOGE("MONO108_SOF3_FAIL rc=%d", rc); free(counts); return NULL; }
+    jlongArray out = (*env)->NewLongArray(env, 8 + n);
+    if (!out) { free(counts); return NULL; }
+    jlong *v = (jlong *)malloc((size_t)(8 + n) * sizeof(jlong));
+    if (!v) { free(counts); return NULL; }
+    v[0] = (jlong)elapsed; v[1] = (jlong)synth; v[2] = (jlong)encode; v[3] = (jlong)payload;
+    v[4] = (jlong)n; v[5] = (jlong)maxLen; v[6] = (jlong)cols; v[7] = (jlong)used;
+    for (int i = 0; i < n; i++) v[8 + i] = (jlong)counts[i];
+    (*env)->SetLongArrayRegion(env, out, 0, 8 + n, v);
+    free(v); free(counts);
+    return out;
+}
+#endif /* !THYME_LINEAR_RAW_PC */
+
 JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLinearRaw_nativeCreate(
         JNIEnv *env, jclass cls, jint factor, jint cfa, jint frames) {
     (void)env; (void)cls;

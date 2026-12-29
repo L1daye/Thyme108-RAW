@@ -56,6 +56,22 @@ final class ThymeSettings {
     /** v0.9.16 batch 5: opt-in LinearRaw compute modes and static stack frame count. */
     static final String PREF_RAW_COMPUTE_MODE = "raw_compute_mode";
     static final String PREF_RAW_STACK_FRAMES = "raw_stack_frames";
+    /** v1.2.0 mono108: linear optical filter weights used only by the CFA-derived mono synthesis. */
+    static final String PREF_RAW_MONO_FILTER = "raw_mono_filter";
+    static final String RAW_MONO_NEUTRAL = "neutral", RAW_MONO_YELLOW = "yellow",
+            RAW_MONO_ORANGE = "orange", RAW_MONO_RED = "red", RAW_MONO_GREEN = "green";
+    static final String[] RAW_MONO_FILTERS = {RAW_MONO_NEUTRAL, RAW_MONO_YELLOW, RAW_MONO_ORANGE, RAW_MONO_RED, RAW_MONO_GREEN};
+    static final String[] RAW_MONO_FILTER_SHORT_LABELS = {"中性", "黄镜", "橙镜", "红镜", "绿镜"};
+    static final String[] RAW_MONO_FILTER_LABELS = {
+            "中性 · Rec.709", "黄镜 · 轻压蓝天", "橙镜 · 风光层次", "红镜 · 戏剧黑天", "绿镜 · 人像肤色"};
+    /** Linear RGB -> panchromatic weights; each row sums to 1.0. */
+    private static final double[][] RAW_MONO_WEIGHTS = {
+            {0.2126, 0.7152, 0.0722},
+            {0.42, 0.55, 0.03},
+            {0.65, 0.34, 0.01},
+            {0.85, 0.14, 0.01},
+            {0.12, 0.80, 0.08}
+    };
     static final String PREF_CUBE_NAME = "preview_cube_name";
     static final String PREF_CUBE_SIZE = "preview_cube_size";
     static final String PREF_MF_LOUPE_ENABLED = "mf_loupe_enabled";
@@ -257,5 +273,31 @@ final class ThymeSettings {
 
     static int normalizeRawStackFrames(int value) {
         return value == 5 ? 5 : DEFAULT_RAW_STACK_FRAMES;
+    }
+
+    static String normalizeRawMonoFilter(String value) {
+        for (String f : RAW_MONO_FILTERS) if (f.equals(value)) return f;
+        return RAW_MONO_NEUTRAL;
+    }
+
+    static boolean isValidRawMonoFilter(String value) {
+        for (String f : RAW_MONO_FILTERS) if (f.equals(value)) return true;
+        return false;
+    }
+
+    static String getRawMonoFilter(SharedPreferences p) {
+        return normalizeRawMonoFilter(p.getString(PREF_RAW_MONO_FILTER, RAW_MONO_NEUTRAL));
+    }
+
+    static String rawMonoFilterLabel(String value) {
+        String v = normalizeRawMonoFilter(value);
+        for (int i = 0; i < RAW_MONO_FILTERS.length; i++) if (RAW_MONO_FILTERS[i].equals(v)) return RAW_MONO_FILTER_LABELS[i];
+        return RAW_MONO_FILTER_LABELS[0];
+    }
+
+    static double[] rawMonoWeights(String value) {
+        String v = normalizeRawMonoFilter(value);
+        for (int i = 0; i < RAW_MONO_FILTERS.length; i++) if (RAW_MONO_FILTERS[i].equals(v)) return RAW_MONO_WEIGHTS[i].clone();
+        return RAW_MONO_WEIGHTS[0].clone();
     }
 }

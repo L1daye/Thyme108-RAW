@@ -159,8 +159,10 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
 
     // Batch B filter strip is a zero-extra-work opt-in consumer. Native sampling is enabled only
     // while the strip is actually expanded; every close/pause/dispose path tears it down.
-    LaunchedEffect(filterStripExpanded) { activity.setFilterStripActive(filterStripExpanded) }
+    val monoRawActive = state.rawMonoActive
+    LaunchedEffect(filterStripExpanded, monoRawActive) { activity.setFilterStripActive(filterStripExpanded && !monoRawActive) }
     DisposableEffect(Unit) { onDispose { activity.setFilterStripActive(false) } }
+    LaunchedEffect(monoRawActive) { if (monoRawActive && filterStripExpanded) filterStripExpanded = false }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -282,6 +284,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onToggle = { rawMenuOpen = !rawMenuOpen },
                     onDismiss = { rawMenuOpen = false },
                     onMode = { mode, frames -> activity.rawComputeConfig(mode, frames) },
+                    onMonoFilter = { filter -> activity.rawMonoFilterConfig(filter) },
                     onStop = { activity.rawComputeCancel() },
                     modifier = Modifier.align(Alignment.TopStart),
                 )
@@ -308,6 +311,8 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     onExpandedChange = { want ->
                         if (!want) {
                             filterStripExpanded = false
+                        } else if (monoRawActive) {
+                            hint = "黑白 RAW 控制中 · 彩色滤镜暂不可用"
                         } else if (captureCollision) {
                             hint = "拍摄或保存提示期间，暂不可展开滤镜"
                         } else if (falseColorStripCollision) {

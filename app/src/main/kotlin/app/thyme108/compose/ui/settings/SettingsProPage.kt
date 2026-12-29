@@ -54,6 +54,7 @@ private fun rawClassOf(mode: String): String = when {
     mode.startsWith("bin") -> "bin"
     mode.startsWith("stack") -> "stack"
     mode.startsWith("hdr") -> "hdr"
+    mode == "mono108" -> "mono"
     else -> "off"
 }
 private fun rawFactorOf(mode: String): String = if (mode.endsWith("3")) "3" else "2"
@@ -61,6 +62,7 @@ private fun rawModeFor(cls: String, factor: String): String = when (cls) {
     "bin" -> "bin$factor"
     "stack" -> "stack$factor"
     "hdr" -> "hdr$factor"
+    "mono" -> "mono108"
     else -> "off"
 }
 
@@ -307,16 +309,26 @@ private fun RawComputeCard(activity: ComposeCameraActivity, state: CameraState) 
     val factor = rawFactorOf(mode)
     val frames = state.rawComputeStackFrames
     val sequential = cls == "stack" || cls == "hdr"
-    ProCard("计算 RAW · Pixel Binning / 堆栈 / HDR", if (available) state.rawComputeLabel else "仅JPEG · 已旁路") {
-        ProHint("后台 LinearRaw：2×2 四相位质心对齐 27MP / 3×3 重叠对称加权 12MP（右侧裁 2 列）。单帧分箱、多帧静态平均或三曝光 HDR 融合；输出未压缩 RGB16 Linear DNG，非 SOF3 压缩。默认 OFF，不改变普通 108MP DNG。")
+    val mono = cls == "mono"
+    ProCard("计算 RAW · 分箱 / 堆栈 / HDR / 黑白", if (available) state.rawComputeLabel else "仅JPEG · 已旁路") {
+        ProHint("后台 LinearRaw：2×2 四相位质心对齐 27MP / 3×3 重叠对称加权 12MP（右侧裁 2 列）。单帧分箱、多帧静态平均或三曝光 HDR 融合；另增 108MP 单通道线性黑白 DNG（由 S5KHMX CFA 线性合成）。默认 OFF，不改变普通 108MP DNG。")
         if (!available) ProHint("当前输出为「仅JPEG」：不会抓取 B2 RAW16，计算 RAW 已安全旁路并整卡置灰；切回仅DNG或双存后可选择。")
         if (sequential) Text("此模式请使用静止机位拍摄", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         ProFieldHead("模式 · raw_compute_mode", if (available) state.rawComputeLabel else "仅JPEG · 已旁路")
-        ThymeSegment(listOf(SegmentOption("off", "OFF"), SegmentOption("bin", "BIN"), SegmentOption("stack", "STACK"), SegmentOption("hdr", "HDR")), cls, height = 38.dp, enabled = available) { c ->
+        ThymeSegment(listOf(SegmentOption("off", "OFF"), SegmentOption("bin", "BIN"), SegmentOption("stack", "STACK"), SegmentOption("hdr", "HDR"), SegmentOption("mono", "黑白")), cls, height = 38.dp, enabled = available) { c ->
             activity.rawComputeConfig(rawModeFor(c, factor), frames)
         }
-        ThymeSegment(listOf(SegmentOption("2", "2×2 · 27MP"), SegmentOption("3", "3×3 · 12MP")), factor, height = 38.dp, enabled = available) { f ->
-            if (cls != "off") activity.rawComputeConfig(rawModeFor(cls, f), frames)
+        if (mono) {
+            ProFieldHead("线性光学滤镜 · raw_mono_filter", state.rawMonoFilterLabel)
+            ThymeSegment(CameraState.MONO_FILTER_OPTIONS.map { SegmentOption(it.first, it.second) }, state.rawMonoFilter, height = 38.dp, enabled = available) { f ->
+                activity.rawMonoFilterConfig(f)
+            }
+            ProHint(state.rawMonoDisclaimer)
+            ProHint("单帧 108MP，不是多帧堆栈；不会显示静止机位提示。实时预览由黑白 RAW 权重接管，彩色滤镜不覆盖；切回普通模式恢复原 previewLook。开启 SOF3 无损时输出单通道 16-bit SOF3，否则为未压缩单通道 16-bit Linear DNG。")
+        } else {
+            ThymeSegment(listOf(SegmentOption("2", "2×2 · 27MP"), SegmentOption("3", "3×3 · 12MP")), factor, height = 38.dp, enabled = available) { f ->
+                if (cls != "off") activity.rawComputeConfig(rawModeFor(cls, f), frames)
+            }
         }
         if (sequential) {
             ProFieldHead("静态堆栈帧数 · raw_stack_frames", "$frames 帧")
@@ -325,7 +337,7 @@ private fun RawComputeCard(activity: ComposeCameraActivity, state: CameraState) 
             }
             ProButton(if (state.rawComputeActive) "停止静态堆栈" else "停止静态堆栈", modifier = Modifier.fillMaxWidth(), enabled = state.rawComputeActive) { activity.rawComputeCancel() }
         }
-        ProReadout(if (!available) "仅JPEG · 计算 RAW 不适用（无 DNG/B2/RAW 统计）" else if (cls == "off") "OFF · 保留原 108MP CFA / SOF3 路径" else "${state.rawComputeLabel} · ${if (state.rawComputeActive) "运行中 ${state.rawComputePhase}" else "待命"}")
+        ProReadout(if (!available) "仅JPEG · 计算 RAW 不适用（无 DNG/B2/RAW 统计）" else if (cls == "off") "OFF · 保留原 108MP CFA / SOF3 路径" else if (mono) "${state.rawComputeLabel} · ${state.rawMonoFilterLabel} · 单通道线性黑白待命" else "${state.rawComputeLabel} · ${if (state.rawComputeActive) "运行中 ${state.rawComputePhase}" else "待命"}")
     }
 }
 
@@ -339,7 +351,7 @@ private fun PresetCard(activity: ComposeCameraActivity, state: CameraState) {
             PresetSlotRow("C2", state.presetC2Name, state.presetC2Saved, activity)
             PresetSlotRow("C3", state.presetC3Name, state.presetC3Saved, activity)
         }
-        ProHint("快照：ISO、快门、EV、对焦、WB K/色调、定时、AEB、LSC、SOF3、峰值、斑马、水平仪、直方图、触感、假色/波形/画幅、minShutter、ETTR、握稳提醒、灰卡、previewLook、dngLookMetadataEnabled、autoQuickReview、focusBracketShots/Step/Direction，以及 rawComputeMode、rawStackFrames。旧 schemaVersion=1 的 23/26/31/34/37 字段文件仍可导入；新字段缺失回退 off / 3；当前导出 39 字段。武装/运行态、自定义 .cube 数据、隐私 EXIF/GPS、动态抖动告警和临时锁定不写入。")
+        ProHint("快照：ISO、快门、EV、对焦、WB K/色调、定时、AEB、LSC、SOF3、峰值、斑马、水平仪、直方图、触感、假色/波形/画幅、minShutter、ETTR、握稳提醒、灰卡、previewLook、dngLookMetadataEnabled、autoQuickReview、focusBracketShots/Step/Direction，以及 rawComputeMode、rawStackFrames、rawMonoFilter。旧 schemaVersion=1 的 23/26/31/34/37 字段文件仍可导入；新字段缺失回退 off / 3 / neutral；当前导出 44 字段。武装/运行态、自定义 .cube 数据、隐私 EXIF/GPS、动态抖动告警和临时锁定不写入。")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ProButton("导出预设到文件…", primary = true, modifier = Modifier.weight(1f)) { activity.exportPresetsSaf() }
             ProButton("从文件导入预设…", modifier = Modifier.weight(1f)) { activity.importPresetsSaf() }

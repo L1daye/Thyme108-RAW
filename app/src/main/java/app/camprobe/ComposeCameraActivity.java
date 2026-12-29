@@ -1963,6 +1963,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
     public void focusBracketCancel() { post(new Runnable() { public void run() { try { cancelFocusBracketFromUi(); } catch (Throwable t) {} } }); }
     public void rawComputeConfig(String mode, int frames) { post(new Runnable() { public void run() { try { configureRawCompute(mode == null ? "off" : mode, frames); } catch (Throwable t) {} } }); }
     public void rawComputeCancel() { post(new Runnable() { public void run() { try { cancelRawStackFromUi(); } catch (Throwable t) {} } }); }
+    public void rawMonoFilterConfig(String filter) { post(new Runnable() { public void run() { try { configureRawMonoFilter(filter == null ? "neutral" : filter, "bridge"); } catch (Throwable t) {} } }); }
     public void wb(String mode, int kelvin, int tint) { post(new Runnable() { public void run() { try { configureWb(mode, kelvin, tint); } catch (Throwable t) {} } }); }
     public void awbLock(boolean on) { post(new Runnable() { public void run() { try { setAwbLockMode(on); } catch (Throwable t) {} } }); }
     public void wbGrayAt(float nx, float ny) { post(new Runnable() { public void run() { try { captureGrayProbeAt(nx, ny); } catch (Throwable t) {} } }); }

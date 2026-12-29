@@ -20,7 +20,7 @@ final class ThymePresets {
             "previewLook", "dngLookMetadataEnabled", "autoQuickReview",
             "lookIntensity", "lookBakeJpeg", "activeLutId",
             "focusBracketShots", "focusBracketStep", "focusBracketDirection",
-            "rawComputeMode", "rawStackFrames", "outputMode"));
+            "rawComputeMode", "rawStackFrames", "rawMonoFilter", "outputMode"));
     static final Set<String> PARAMS = new LinkedHashSet<>();
     static { PARAMS.addAll(REQUIRED_PARAMS); PARAMS.addAll(OPTIONAL_PARAMS); }
     private static final Set<String> TOP = new LinkedHashSet<>(Arrays.asList("schemaVersion", "kind", "app", "exportedAt", "slots"));
@@ -185,7 +185,7 @@ final class ThymePresets {
         if (p.has("rawComputeMode")) {
             if (!(p.opt("rawComputeMode") instanceof String)) throw new JSONException("rawComputeMode 必须为字符串");
             String mode = p.getString("rawComputeMode");
-            if (!ThymeSettings.isValidRawComputeMode(mode)) throw new JSONException("rawComputeMode 只能为 off/bin2/bin3/stack2/stack3");
+            if (!ThymeSettings.isValidRawComputeMode(mode)) throw new JSONException("rawComputeMode 只能为 off/bin2/bin3/stack2/stack3/hdr2/hdr3/mono108");
             clean.put("rawComputeMode", mode);
         } else clean.put("rawComputeMode", ThymeSettings.RAW_COMPUTE_OFF);
         if (p.has("rawStackFrames")) {
@@ -194,6 +194,12 @@ final class ThymePresets {
             if (!ThymeSettings.isValidRawStackFrames((int) frames)) throw new JSONException("rawStackFrames 只能为 3/5");
             clean.put("rawStackFrames", (int) frames);
         } else clean.put("rawStackFrames", ThymeSettings.DEFAULT_RAW_STACK_FRAMES);
+        if (p.has("rawMonoFilter")) {
+            if (!(p.opt("rawMonoFilter") instanceof String)) throw new JSONException("rawMonoFilter 必须为字符串");
+            String filter = p.getString("rawMonoFilter");
+            if (!ThymeSettings.isValidRawMonoFilter(filter)) throw new JSONException("rawMonoFilter 只能为 neutral/yellow/orange/red/green");
+            clean.put("rawMonoFilter", filter);
+        } else clean.put("rawMonoFilter", ThymeSettings.RAW_MONO_NEUTRAL);
         if (p.has("outputMode")) {
             if (!(p.opt("outputMode") instanceof String)) throw new JSONException("outputMode 必须为字符串");
             String outMode = p.getString("outputMode");

@@ -62,6 +62,8 @@ public final class ThymeDngWriter {
         public int linearCfaPattern = ThymeLinearRaw.CFA_GRBG;
         public int linearBlackR = BLACK, linearBlackG = BLACK, linearBlackB = BLACK;
         public int linearWhiteLevel = WHITE;
+        /** v1.2.0 mono108 only: pedestal-free single-channel WhiteLevel (already scaled to uint16). */
+        public int linearMonoWhiteLevel = 0;
         /** v0.9.23 HDR only: DNG BaselineExposure in EV for the reduced 2 EV-headroom linear scale. */
         public double linearBaselineExposureEv = 0.0;
         /** v0.9.27: DNG OpcodeList1 FixBadPixelsList (row,col pairs), null when none. */
@@ -337,6 +339,17 @@ public final class ThymeDngWriter {
 
     /** Adobe DNG-style reduced preview in IFD0 plus full raw CFA in SubIFD0. */
     private static byte[] packDual(Metadata m,List<E> rawInput,List<E> rawExif,List<E> gps) throws IOException {
+        return packDual(m,rawInput,rawExif,gps,null,false);
+    }
+
+    /**
+     * v1.2.0: optional tiled SOF3 offsets and strict mono color-metadata suppression. When
+     * {@code sof3TileCounts} is non-null the raw SubIFD keeps TileOffsets/ByteCounts and the
+     * offsets are rebased after the preview JPEG; {@code mono} omits ProfileName/Look/BaselineExposure
+     * from the primary IFD0 as well as the raw SubIFD.
+     */
+    private static byte[] packDual(Metadata m,List<E> rawInput,List<E> rawExif,List<E> gps,
+                                   long[] sof3TileCounts,boolean mono) throws IOException {
         List<E> raw=new ArrayList<E>();
         E artist=null,copyright=null;
         for(E e:rawInput){
@@ -365,15 +378,15 @@ public final class ThymeDngWriter {
         p.add(new E(330,4,1,longs(0)));
         p.add(new E(50706,1,4,new byte[]{1,4,0,0})); p.add(new E(50707,1,4,new byte[]{1,3,0,0}));
         p.add(new E(50708,2,ascii(UNIQUE_MODEL).length,ascii(UNIQUE_MODEL)));
-        if(m.linearBaselineExposureEv!=0.0){
+        if(!mono&&m.linearBaselineExposureEv!=0.0){
             if(!Double.isFinite(m.linearBaselineExposureEv)||m.linearBaselineExposureEv<-10.0||m.linearBaselineExposureEv>10.0)
                 throw new IOException("invalid LinearRaw BaselineExposure "+m.linearBaselineExposureEv);
             int rootBeNum=(int)Math.round(m.linearBaselineExposureEv*100.0);
             // RawSpeed/darktable consume DNG exposure metadata from the primary IFD0 in dual-IFD files.
             p.add(new E(50730,10,1,srationals(new int[][]{{rootBeNum,100}})));
         }
-        if(m.profileName!=null&&m.profileName.length()>0)p.add(new E(50936,2,ascii(m.profileName).length,ascii(m.profileName)));
-        addLookEntries(p,m);
+        if(!mono&&m.profileName!=null&&m.profileName.length()>0)p.add(new E(50936,2,ascii(m.profileName).length,ascii(m.profileName)));
+        if(!mono)addLookEntries(p,m);
         if(gps!=null&&!gps.isEmpty())p.add(new E(34853,4,1,longs(0)));
         if(rawExif!=null&&!rawExif.isEmpty())p.add(new E(34665,4,1,longs(0)));
         sortEs(p); sortEs(raw); if(!rawExif.isEmpty())sortEs(rawExif);
@@ -396,7 +409,16 @@ public final class ThymeDngWriter {
         }
         int previewOff=(Math.max(pos,exifEnd)+15)&~15;
         int dataOffset=Math.max(928,(previewOff+m.previewJpeg.length+15)&~15);
-        findE(p,273).data=longs(previewOff); findE(raw,273).data=longs(dataOffset);
+        findE(p,273).data=longs(previewOff);
+        E rawStrip=findE(raw,273); if(rawStrip!=null)rawStrip.data=longs(dataOffset);
+        if(sof3TileCounts!=null){
+            E tileOffsets=findE(raw,324),tileCounts=findE(raw,325);
+            if(tileOffsets==null||tileCounts==null||tileCounts.count!=sof3TileCounts.length)
+                throw new IOException("dual-IFD SOF3 tile table missing or mismatched");
+            long[] toff=new long[sof3TileCounts.length]; long cur=dataOffset;
+            for(int i=0;i<toff.length;i++){toff[i]=cur;cur+=sof3TileCounts[i];}
+            tileOffsets.data=longs(toff); tileCounts.data=longs(sof3TileCounts);
+        }
         byte[] all=new byte[dataOffset];
         all[0]='I';all[1]='I';all[2]=42;putInt(all,4,8);
         writeIfd(all,8,p); if(gpsOff>0)writeIfd(all,gpsOff,gps); writeIfd(all,rawOff,raw);
@@ -709,6 +731,140 @@ public final class ThymeDngWriter {
 
     public static int writeLinearHeaderOnly(File outHeader, Metadata m, int factor, long[] sof3TileCounts) throws IOException {
         byte[] all=linearHeaderOnly(m,factor,sof3TileCounts);
+        File parent=outHeader.getParentFile(); if(parent!=null&&!parent.exists())parent.mkdirs();
+        if(outHeader.exists()&&!outHeader.delete()) throw new IOException("cannot replace "+outHeader);
+        boolean ok=false; FileOutputStream out=null;
+        try { out=new FileOutputStream(outHeader); out.write(all); out.flush(); out.getFD().sync(); ok=true; return all.length; }
+        finally { if(out!=null)try{out.close();}catch(Throwable t){} if(!ok&&outHeader.exists())outHeader.delete(); }
+    }
+
+    /**
+     * v1.2.0 mono108: strict single-channel 16-bit LinearRaw DNG metadata. Full 12032x9024
+     * frame, SamplesPerPixel=1, Photometric=34892, BlackLevel scalar 0, WhiteLevel scalar
+     * m.linearMonoWhiteLevel. No CFA tags, OpcodeList2, ColorMatrix/ForwardMatrix,
+     * AsShotNeutral, ProfileName, ProfileLookTable or BaselineExposure are emitted. EXIF,
+     * Artist/Copyright, GPS, Orientation, DefaultCrop* and optional DefaultUserCrop remain.
+     * Optional 256x256 one-channel SOF3 tiles use row-major TileOffsets/ByteCounts; a dual-IFD
+     * IFD0 preview JPEG is supported for both uncompressed and tiled output.
+     */
+    public static byte[] monoLinearHeaderOnly(Metadata m) throws IOException { return monoLinearHeaderOnly(m,null); }
+
+    public static byte[] monoLinearHeaderOnly(Metadata m, long[] sof3TileCounts) throws IOException {
+        if(m==null) throw new IOException("null metadata");
+        if(m.iso<=0||m.iso>65535) throw new IOException("ISO out of SHORT range: "+m.iso);
+        if(m.exposureNs<=0) throw new IOException("exposureNs <= 0");
+        final int outW=WIDTH,outH=HEIGHT,TS=256;
+        final int tileCols=(outW+TS-1)/TS,tileRows=(outH+TS-1)/TS;
+        final boolean sof3=sof3TileCounts!=null;
+        long payload=RAW_BYTES;
+        if(sof3){
+            if(sof3TileCounts.length!=tileCols*tileRows) throw new IOException("SOF3 mono tile count mismatch "+sof3TileCounts.length+" != "+(tileCols*tileRows));
+            long sum=0; for(long c:sof3TileCounts){ if(c<=0||c>0x7fffffffL) throw new IOException("invalid SOF3 mono tile byte count "+c); sum+=c; }
+            payload=sum;
+        }
+        int white=m.linearWhiteLevel;
+        if(white<=0||white>65535) throw new IOException("invalid raw white level "+white);
+        int k=ThymeLinearRaw.scaleK(white);
+        int scaledWhite=m.linearMonoWhiteLevel;
+        if(scaledWhite<=0||scaledWhite>65535||(long)scaledWhite>(long)white*k)
+            throw new IOException("invalid mono scaled white level "+scaledWhite+" k="+k+" white="+white);
+        List<E> es=new ArrayList<E>();
+        es.add(new E(254,4,1,longs(0))); // full-resolution single-channel LinearRaw
+        es.add(new E(256,4,1,longs(outW)));
+        es.add(new E(257,4,1,longs(outH)));
+        es.add(new E(258,3,1,shorts(16))); // BitsPerSample scalar, one sample
+        es.add(new E(259,3,1,shorts(sof3?7:1))); // uncompressed or lossless SOF3
+        es.add(new E(262,3,1,shorts(34892))); // LinearRaw; never CFA
+        es.add(new E(274,3,1,shorts(m.orientation)));
+        es.add(new E(277,3,1,shorts(1))); // SamplesPerPixel=1
+        if(sof3){
+            es.add(new E(322,4,1,longs(TS))); // TileWidth
+            es.add(new E(323,4,1,longs(TS))); // TileLength
+            es.add(new E(324,4,tileCols*tileRows,longs(new long[tileCols*tileRows])));
+            es.add(new E(325,4,tileCols*tileRows,longs(new long[tileCols*tileRows])));
+        }else{
+            es.add(new E(273,4,1,longs(0))); // StripOffsets patched below
+            es.add(new E(278,4,1,longs(outH)));
+            es.add(new E(279,4,1,longs(payload)));
+        }
+        es.add(new E(284,3,1,shorts(1))); // chunky; one component
+        es.add(new E(282,5,1,rationals(new long[]{1,1})));
+        es.add(new E(283,5,1,rationals(new long[]{1,1})));
+        es.add(new E(296,3,1,shorts(1)));
+        es.add(new E(305,2,ascii(m.software).length,ascii(m.software)));
+        if(m.make!=null&&m.make.length()>0) es.add(new E(271,2,ascii(m.make).length,ascii(m.make)));
+        if(m.model!=null&&m.model.length()>0) es.add(new E(272,2,ascii(m.model).length,ascii(m.model)));
+        if(m.dateTime!=null&&m.dateTime.length()>0) es.add(new E(306,2,ascii(m.dateTime).length,ascii(m.dateTime)));
+        if(m.imageDescription!=null&&m.imageDescription.length()>0) es.add(new E(270,2,ascii(m.imageDescription).length,ascii(m.imageDescription)));
+        es.add(new E(33434,5,1,rationals(new long[]{m.exposureNs,1000000000L})));
+        es.add(new E(34855,3,1,shorts(m.iso)));
+        es.add(new E(50706,1,4,new byte[]{1,4,0,0}));
+        es.add(new E(50707,1,4,new byte[]{1,3,0,0}));
+        es.add(new E(50708,2,ascii(UNIQUE_MODEL).length,ascii(UNIQUE_MODEL)));
+        es.add(new E(50714,4,1,longs(0))); // BlackLevel scalar LONG 0 (pedestal already removed)
+        es.add(new E(50717,4,1,longs(scaledWhite))); // WhiteLevel scalar LONG
+        es.add(new E(50719,4,2,longs(0,0)));
+        es.add(new E(50720,4,2,longs(outW,outH)));
+        if(m.defaultUserCrop!=null){
+            int[] c=m.defaultUserCrop;
+            if(c.length!=4||c[0]<0||c[1]<0||c[2]>HEIGHT||c[3]>WIDTH||c[0]>=c[2]||c[1]>=c[3])
+                throw new IOException("invalid DefaultUserCrop pixel edges");
+            es.add(new E(0xC7B5,5,4,rationals(new long[]{c[0],HEIGHT},new long[]{c[1],WIDTH},new long[]{c[2],HEIGHT},new long[]{c[3],WIDTH})));
+        }
+        byte[] artistData=textAscii(m.artist), copyrightData=textAscii(m.copyright);
+        if(artistData!=null) es.add(new E(315,2,artistData.length,artistData));
+        if(copyrightData!=null) es.add(new E(33432,2,copyrightData.length,copyrightData));
+        List<E> gps=gpsEntries(m);
+        if(gps!=null) es.add(new E(34853,4,1,longs(0)));
+        List<E> exif=exifEntries(m);
+        es.add(new E(34665,4,1,longs(0)));
+        // Deliberately absent: CFARepeatPatternDim/CFAPattern/CFAPlaneColor/CFALayout,
+        // OpcodeList1/2, ColorMatrix1/2, ForwardMatrix1/2, AsShotNeutral, calibration
+        // illuminants, ProfileName and ProfileLookTable. This is a linear monochrome image.
+        if(m.previewJpeg!=null&&m.previewJpeg.length>0){
+            byte[] dual=packDual(m,es,exif,gps,sof3?sof3TileCounts:null,true);
+            if(dual!=null)return dual;
+        }
+        sortEs(es);
+        int n=es.size(),ifdEnd=8+2+n*12+4,pos=ifdEnd;
+        for(E e:es){if(e.data.length>4){pos=(pos+3)&~3;e.offset=pos;pos+=e.data.length;}}
+        int exifOffset=(pos+3)&~3,exifEnd=exifOffset;
+        if(!exif.isEmpty()){
+            sortEs(exif);
+            int ep=exifOffset+2+exif.size()*12+4;
+            for(E e:exif){if(e.data.length>4){ep=(ep+3)&~3;e.offset=ep;ep+=e.data.length;}}
+            exifEnd=ep;
+            for(E e:es)if(e.tag==34665)e.data=longs(exifOffset);
+        }
+        int gpsOffset=0,gpsEnd=exifEnd;
+        if(gps!=null&&!gps.isEmpty()){
+            gpsOffset=(exifEnd+1)&~1;
+            int gp=gpsOffset+ifdBytes(gps);
+            for(E e:gps){if(e.data.length>4){gp=(gp+3)&~3;e.offset=gp;gp+=e.data.length;}}
+            gpsEnd=gp;
+            for(E e:es)if(e.tag==34853)e.data=longs(gpsOffset);
+        }
+        int dataOffset=Math.max(928,(Math.max(exifEnd,gpsEnd)+15)&~15);
+        if(sof3){
+            long[] toff=new long[tileCols*tileRows]; long cur=dataOffset;
+            for(int i=0;i<toff.length;i++){toff[i]=cur;cur+=sof3TileCounts[i];}
+            findE(es,324).data=longs(toff); findE(es,325).data=longs(sof3TileCounts);
+        }else for(E e:es)if(e.tag==273)e.data=longs(dataOffset);
+        byte[] all=new byte[dataOffset];
+        all[0]='I';all[1]='I';all[2]=42;putInt(all,4,8);
+        writeIfd(all,8,es);
+        if(!exif.isEmpty())writeIfd(all,exifOffset,exif);
+        if(gpsOffset>0)writeIfd(all,gpsOffset,gps);
+        return all;
+    }
+
+    public static int writeMonoLinearHeaderOnly(File outHeader, Metadata m) throws IOException {
+        return writeMonoLinearHeaderOnly(outHeader,m,null);
+    }
+
+    public static int writeMonoLinearHeaderOnly(File outHeader, Metadata m, long[] sof3TileCounts) throws IOException {
+        if(outHeader==null) throw new IOException("null header output");
+        byte[] all=monoLinearHeaderOnly(m,sof3TileCounts);
         File parent=outHeader.getParentFile(); if(parent!=null&&!parent.exists())parent.mkdirs();
         if(outHeader.exists()&&!outHeader.delete()) throw new IOException("cannot replace "+outHeader);
         boolean ok=false; FileOutputStream out=null;

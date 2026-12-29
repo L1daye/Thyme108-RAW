@@ -222,6 +222,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private volatile String captureActiveLutId = "";
     private volatile ThymeCube captureCubeData = null;
     private volatile boolean lastPairedJpegBaked = false;
+    // v1.2.0 mono108 capture-time snapshots keep DNG synthesis and paired JPEG on one filter.
+    private volatile boolean captureMonoActive = false, lastPairedJpegMono = false;
+    private volatile String captureMonoFilter = ThymeSettings.RAW_MONO_NEUTRAL;
     // v1.1.0 Batch A: on-demand single-source ungraded filter-strip thumbnail. No buffers are
     // allocated or sampled until setFilterStripActive(true); cadence is capped at ~7.14 fps.
     private static final long FILTER_STRIP_INTERVAL_MS = 140L;
@@ -376,6 +379,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private String fbSavedWbMode = "auto";
     // v0.9.16 batch 5: opt-in LinearRaw binning / static stack over the same serial burst queue.
     private volatile String rawComputeMode = ThymeSettings.RAW_COMPUTE_OFF;
+    private volatile String rawMonoFilter = ThymeSettings.RAW_MONO_NEUTRAL;
     private volatile int rawStackFrames = ThymeSettings.DEFAULT_RAW_STACK_FRAMES;
     private volatile boolean rawStackActive = false, rawStackCancelRequested = false;
     private volatile int rawStackSeq = 0, rawStackIndex = 0, rawStackDone = 0, rawStackTargetFrames = 0, rawStackFactor = 0;
@@ -1439,20 +1443,24 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         focusBracketPhase = "idle";
         rawComputeMode = ThymeSettings.normalizeRawComputeMode(prefs.getString(ThymeSettings.PREF_RAW_COMPUTE_MODE, ThymeSettings.RAW_COMPUTE_OFF));
         rawStackFrames = ThymeSettings.normalizeRawStackFrames(prefs.getInt(ThymeSettings.PREF_RAW_STACK_FRAMES, ThymeSettings.DEFAULT_RAW_STACK_FRAMES));
+        rawMonoFilter = ThymeSettings.getRawMonoFilter(prefs);
+        if (isJpegOnlyOutput() && ThymeLinearRaw.isMonoMode(rawComputeMode)) rawComputeMode = ThymeSettings.RAW_COMPUTE_OFF;
         rawStackActive = false;
         rawStackCancelRequested = false;
         rawStackPhase = "idle";
         rawStackLastError = "";
         rawStackFactor = ThymeLinearRaw.factorForMode(rawComputeMode);
         rawStackTargetFrames = ThymeLinearRaw.framesForMode(rawComputeMode, rawStackFrames);
-        rawStackLastOutW = rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputWidth(rawStackFactor);
-        rawStackLastOutH = rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputHeight(rawStackFactor);
+        boolean initMono = ThymeLinearRaw.isMonoMode(rawComputeMode);
+        rawStackLastOutW = initMono ? ThymeLinearRaw.MONO_WIDTH : rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputWidth(rawStackFactor);
+        rawStackLastOutH = initMono ? ThymeLinearRaw.MONO_HEIGHT : rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputHeight(rawStackFactor);
         rawStackLastFrames = rawStackTargetFrames;
-        rawStackPeakAccumulatorBytes = rawStackFactor == 0 ? 0L : ThymeLinearRaw.outputPayloadBytes(rawStackFactor);
+        rawStackPeakAccumulatorBytes = initMono ? ThymeLinearRaw.monoWorkingSetBytes() : rawStackFactor == 0 ? 0L : ThymeLinearRaw.outputPayloadBytes(rawStackFactor);
         ThymeLogger.i(TAG, "RAW_COMPUTE_CONFIG mode=" + rawComputeMode + " stackFrames=" + rawStackFrames
                 + " factor=" + rawStackFactor + " outW=" + rawStackLastOutW + " outH=" + rawStackLastOutH
                 + " stackWarning=" + (ThymeLinearRaw.isSequentialMode(rawComputeMode) ? "此模式请使用静止机位拍摄" : "none")
-                + " lscPolicy=" + (rawStackFactor > 0 ? "skip_bayer_gainmap_neutral_linear" : "legacy_cfa_unchanged"));
+                + " lscPolicy=" + (initMono ? "mono108_linear_no_cfa_no_lsc" : rawStackFactor > 0 ? "skip_bayer_gainmap_neutral_linear" : "legacy_cfa_unchanged")
+                + " rawMonoFilter=" + rawMonoFilter);
         mfLoupeEnabled = prefs.getBoolean(ThymeSettings.PREF_MF_LOUPE_ENABLED, true);
         countdownSec = Math.max(0, Math.min(10, prefs.getInt(ThymeSettings.PREF_COUNTDOWN_SEC, 0)));
         if (!(countdownSec == 0 || countdownSec == 2 || countdownSec == 5 || countdownSec == 10)) countdownSec = 0;
@@ -2420,60 +2428,81 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         String mode = "off";
         int strength = ThymeSettings.normalizeLookIntensity(lookIntensity);
         float mix = strength / 100f;
+        boolean monoActive = ThymeLinearRaw.isMonoMode(rawComputeMode);
+        String monoFilter = ThymeSettings.normalizeRawMonoFilter(rawMonoFilter);
         try {
-            if (!ThymeSettings.LOOK_OFF.equals(requested)) {
+            if (monoActive) {
+                // mono108 owns the live preview. previewLook and its intensity/bake settings are
+                // left untouched and resume automatically when RAW OFF/another compute mode is chosen.
                 if (android.os.Build.VERSION.SDK_INT >= 31) {
-                    if (ThymeSettings.LOOK_CUSTOM.equals(requested)) {
-                        if (!ensureActiveCubeLoaded()) {
-                            effective = ThymeSettings.LOOK_OFF;
-                            mode = "fallback_none";
-                            if (lookLastError.isEmpty()) lookLastError = "自定义 .cube 不可用，已回退 off";
-                        } else {
-                            cubeRuntimeShader.setFloatUniform("intensity", mix);
-                            if (strength > 0) {
-                                fx = cubeRenderEffect;
-                                mode = "agsl_runtime_shader";
-                            } else {
-                                mode = "identity_intensity_zero";
-                            }
-                        }
-                    } else {
-                        float[] m = lookColorMatrix(requested);
-                        if (m != null) {
-                            if (strength > 0) {
-                                float[] finalMatrix = ThymeLooks.interpolateMatrix(m, strength);
-                                fx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(finalMatrix));
-                                mode = "color_matrix_render_effect";
-                            } else {
-                                mode = "identity_intensity_zero";
-                            }
-                        } else {
-                            effective = ThymeSettings.LOOK_OFF;
-                            mode = "fallback_none";
-                        }
-                    }
+                    float[] monoMatrix = ThymeLooks.monoColorMatrix(monoFilter);
+                    fx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(monoMatrix));
                     previewView.setRenderEffect(fx);
+                    mode = "mono108_color_matrix_render_effect";
+                    effective = "mono108:" + monoFilter;
+                    lookLastError = "";
                 } else {
-                    effective = ThymeSettings.LOOK_OFF;
+                    effective = "mono108_unsupported";
                     mode = "unsupported_api_" + android.os.Build.VERSION.SDK_INT;
-                    lookLastError = "RenderEffect 需要 API 31+，当前版本安全降级为 off";
+                    lookLastError = "mono108 实时黑白预览需要 API 31+；DNG 合成不受影响";
                 }
             } else {
-                if (android.os.Build.VERSION.SDK_INT >= 31) previewView.setRenderEffect(null);
+                if (!ThymeSettings.LOOK_OFF.equals(requested)) {
+                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        if (ThymeSettings.LOOK_CUSTOM.equals(requested)) {
+                            if (!ensureActiveCubeLoaded()) {
+                                effective = ThymeSettings.LOOK_OFF;
+                                mode = "fallback_none";
+                                if (lookLastError.isEmpty()) lookLastError = "自定义 .cube 不可用，已回退 off";
+                            } else {
+                                cubeRuntimeShader.setFloatUniform("intensity", mix);
+                                if (strength > 0) {
+                                    fx = cubeRenderEffect;
+                                    mode = "agsl_runtime_shader";
+                                } else {
+                                    mode = "identity_intensity_zero";
+                                }
+                            }
+                        } else {
+                            float[] m = lookColorMatrix(requested);
+                            if (m != null) {
+                                if (strength > 0) {
+                                    float[] finalMatrix = ThymeLooks.interpolateMatrix(m, strength);
+                                    fx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(finalMatrix));
+                                    mode = "color_matrix_render_effect";
+                                } else {
+                                    mode = "identity_intensity_zero";
+                                }
+                            } else {
+                                effective = ThymeSettings.LOOK_OFF;
+                                mode = "fallback_none";
+                            }
+                        }
+                        previewView.setRenderEffect(fx);
+                    } else {
+                        effective = ThymeSettings.LOOK_OFF;
+                        mode = "unsupported_api_" + android.os.Build.VERSION.SDK_INT;
+                        lookLastError = "RenderEffect 需要 API 31+，当前版本安全降级为 off";
+                    }
+                } else {
+                    if (android.os.Build.VERSION.SDK_INT >= 31) previewView.setRenderEffect(null);
+                }
+                lookRenderMode = mode;
+                if (fx != null || "identity_intensity_zero".equals(mode)) lookLastError = "";
             }
-            lookRenderMode = mode;
-            if (fx != null || "identity_intensity_zero".equals(mode)) lookLastError = "";
+            if (monoActive) lookRenderMode = mode;
         } catch (Throwable t) {
             lookLastError = t.toString();
             lookRenderMode = "fallback_none";
-            effective = ThymeSettings.LOOK_OFF;
+            effective = monoActive ? "mono108_failed" : ThymeSettings.LOOK_OFF;
             try { if (android.os.Build.VERSION.SDK_INT >= 31) previewView.setRenderEffect(null); } catch (Throwable ignored) {}
         }
         resetLookFpsWindow();
         ThymeLogger.i(TAG, "LOOK_CONFIG requested=" + requested + " effective=" + effective + " renderMode=" + lookRenderMode
                 + " cube=" + (cubeName == null || cubeName.isEmpty() ? "none" : cubeName) + " cubeSize=" + cubeSize
                 + " intensity=" + strength + " activeLutId=" + (activeLutId == null || activeLutId.isEmpty() ? "none" : activeLutId)
-                + " reason=" + reason + " gpuOnly=true bitmapPathUntouched=true"
+                + " reason=" + reason + " monoActive=" + monoActive + " rawMonoFilter=" + monoFilter
+                + " previewLookPreserved=true gpuOnly=true bitmapPathUntouched=true"
                 + (lookLastError.isEmpty() ? "" : " error=" + lookLastError));
     }
 
@@ -3320,6 +3349,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         }
         outputMode = next;
         skipJpegOnDng = ThymeSettings.OUTPUT_DNG_ONLY.equals(next);
+        applyPreviewEffect("output_mode:" + next);
         refreshDrawerState();
         String extra = isJpegOnlyOutput() ? " bypass=SOF3,LSC,rawCompute,rawStats" : "";
         ThymeLogger.event("OUTPUT_MODE", "mode=" + next + " label=" + outputModeLabel()
@@ -4462,6 +4492,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         p.put("activeLutId", activeLutId == null ? "" : activeLutId);
         p.put("focusBracketShots", focusBracketShots); p.put("focusBracketStep", (double) focusBracketStep); p.put("focusBracketDirection", focusBracketDirection);
         p.put("rawComputeMode", rawComputeMode); p.put("rawStackFrames", rawStackFrames);
+        p.put("rawMonoFilter", ThymeSettings.normalizeRawMonoFilter(rawMonoFilter));
         p.put("outputMode", outputMode);
         return p;
     }
@@ -4543,6 +4574,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             String presetFocusBracketDirection = ThymeSettings.normalizeFocusBracketDirection(p.optString("focusBracketDirection", ThymeSettings.FOCUS_BRACKET_NEAR));
             String presetRawComputeMode = ThymeSettings.normalizeRawComputeMode(p.optString("rawComputeMode", ThymeSettings.RAW_COMPUTE_OFF));
             int presetRawStackFrames = ThymeSettings.normalizeRawStackFrames(p.optInt("rawStackFrames", ThymeSettings.DEFAULT_RAW_STACK_FRAMES));
+            String presetRawMonoFilter = ThymeSettings.normalizeRawMonoFilter(p.optString("rawMonoFilter", ThymeSettings.RAW_MONO_NEUTRAL));
             String presetOutputMode = ThymeSettings.normalizeOutputMode(p.optString("outputMode", ThymeSettings.OUTPUT_DNG_JPEG));
             boolean presetJpegOnly = ThymeSettings.OUTPUT_JPEG_ONLY.equals(presetOutputMode);
             if (presetJpegOnly) { presetRawComputeMode = ThymeSettings.RAW_COMPUTE_OFF; lsc = false; sof3 = false; }
@@ -4567,7 +4599,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     .putFloat(ThymeSettings.PREF_FOCUS_BRACKET_STEP, (float) presetFocusBracketStep)
                     .putString(ThymeSettings.PREF_FOCUS_BRACKET_DIRECTION, presetFocusBracketDirection)
                     .putString(ThymeSettings.PREF_RAW_COMPUTE_MODE, presetRawComputeMode)
-                    .putInt(ThymeSettings.PREF_RAW_STACK_FRAMES, presetRawStackFrames).apply();
+                    .putInt(ThymeSettings.PREF_RAW_STACK_FRAMES, presetRawStackFrames)
+                    .putString(ThymeSettings.PREF_RAW_MONO_FILTER, presetRawMonoFilter).apply();
             falseColorEnabled = presetFalseColor;
             waveformMode = presetWaveform;
             cropAspect = presetCrop;
@@ -4583,12 +4616,14 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             skipJpegOnDng = ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode);
             if (presetJpegOnly) { lastRawStatsJson = "{}"; lastRawStatsResult = null; rawStatsSeq = 0; }
             rawComputeMode = presetRawComputeMode; rawStackFrames = presetRawStackFrames;
+            rawMonoFilter = presetRawMonoFilter;
             rawStackFactor = ThymeLinearRaw.factorForMode(rawComputeMode);
             rawStackTargetFrames = ThymeLinearRaw.framesForMode(rawComputeMode, rawStackFrames);
-            rawStackLastOutW = rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputWidth(rawStackFactor);
-            rawStackLastOutH = rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputHeight(rawStackFactor);
+            boolean presetMono = ThymeLinearRaw.isMonoMode(rawComputeMode);
+            rawStackLastOutW = presetMono ? ThymeLinearRaw.MONO_WIDTH : rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputWidth(rawStackFactor);
+            rawStackLastOutH = presetMono ? ThymeLinearRaw.MONO_HEIGHT : rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputHeight(rawStackFactor);
             rawStackLastFrames = rawStackTargetFrames;
-            rawStackPeakAccumulatorBytes = rawStackFactor == 0 ? 0L : ThymeLinearRaw.outputPayloadBytes(rawStackFactor);
+            rawStackPeakAccumulatorBytes = ThymeLinearRaw.nativeAccumulatorBytes(rawComputeMode, rawStackFactor);
             rawStackLastError = "";
             rawStackPhase = "idle";
             applyPreviewEffect("preset_apply");
@@ -6831,6 +6866,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         if (ThymeLinearRaw.MODE_STACK3.equals(mode)) return "STACK 3×3 · 12MP";
         if (ThymeLinearRaw.MODE_HDR2.equals(mode)) return "HDR 2×2 · 27MP";
         if (ThymeLinearRaw.MODE_HDR3.equals(mode)) return "HDR 3×3 · 12MP";
+        if (ThymeLinearRaw.MODE_MONO108.equals(mode)) return "黑白 · 108MP";
         return "OFF · 108MP";
     }
 
@@ -6848,6 +6884,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         }
         if (isJpegOnlyOutput() && !ThymeSettings.RAW_COMPUTE_OFF.equals(mode)) {
             rawComputeMode = ThymeSettings.RAW_COMPUTE_OFF;
+            applyPreviewEffect("raw_compute_bypass_jpeg_only");
             ThymeLogger.event("RAW_COMPUTE", "BYPASS reason=jpeg_only requested=" + mode + " effective=off applied=false");
             toast("仅JPEG输出：计算 RAW 已旁路，仅 DNG 模式可用");
             return;
@@ -6884,8 +6921,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                 .putInt(ThymeSettings.PREF_RAW_STACK_FRAMES, frames).apply();
         rawStackFactor = ThymeLinearRaw.factorForMode(mode);
         rawStackTargetFrames = ThymeLinearRaw.framesForMode(mode, frames);
-        rawStackLastOutW = rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputWidth(rawStackFactor);
-        rawStackLastOutH = rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputHeight(rawStackFactor);
+        boolean mono = ThymeLinearRaw.isMonoMode(mode);
+        rawStackLastOutW = mono ? ThymeLinearRaw.MONO_WIDTH : rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputWidth(rawStackFactor);
+        rawStackLastOutH = mono ? ThymeLinearRaw.MONO_HEIGHT : rawStackFactor == 0 ? 0 : ThymeLinearRaw.outputHeight(rawStackFactor);
         rawStackLastFrames = rawStackTargetFrames;
         rawStackPeakAccumulatorBytes = ThymeLinearRaw.nativeAccumulatorBytes(mode, rawStackFactor);
         rawStackLastError = "";
@@ -6895,7 +6933,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         String warning = stack ? "此模式请使用静止机位拍摄" : "none";
         ThymeLogger.event("RAW_COMPUTE", "CONFIG mode=" + mode + " stackFrames=" + frames + " factor=" + rawStackFactor
                 + " outW=" + rawStackLastOutW + " outH=" + rawStackLastOutH + " warning=\"" + warning + "\""
-                + " armedPersisted=false lscPolicy=" + (rawStackFactor > 0 ? "skip_bayer_gainmap_neutral_linear" : "legacy_cfa_unchanged")
+                + " armedPersisted=false lscPolicy=" + (mono ? "mono108_linear_no_cfa_no_lsc" : rawStackFactor > 0 ? "skip_bayer_gainmap_neutral_linear" : "legacy_cfa_unchanged")
+                + " mono=" + mono + " monoFilter=" + rawMonoFilter
                 + " disarmedAeb=" + disarmedAeb + " disarmedFocus=" + disarmedFocus);
         if (stack) {
             String msg = "此模式请使用静止机位拍摄";
@@ -6908,6 +6947,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             String hint = msg + " · 暂跳过 Bayer LSC Opcode，中性线性输出";
             ThymeLogger.event("RAW_COMPUTE", "HINT mode=" + mode + " text=\"" + hint + "\"");
             systemHint(hint);
+        } else if (mono) {
+            String hint = "计算 RAW · 黑白 · 108MP · 单通道线性黑白 DNG（由 S5KHMX CFA 线性合成）";
+            ThymeLogger.event("RAW_COMPUTE", "HINT mode=mono108 text=\"" + hint + "\" filter=" + rawMonoFilter + " requiresStatic=false sequential=false");
+            systemHint(hint);
         } else {
             // Clear only a stale native status; the off confirmation itself is toast-only.
             setStatus("");
@@ -6915,7 +6958,23 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             ThymeLogger.event("RAW_COMPUTE", "HINT mode=off text=\"" + hint + "\"");
             systemHint(hint);
         }
+        applyPreviewEffect("raw_compute:" + mode);
         refreshDrawerState();
+    }
+
+    /** Persists raw_mono_filter and immediately re-applies the GPU mono preview when mono108 is active. */
+    protected synchronized boolean configureRawMonoFilter(String value, String reason) {
+        String v = ThymeSettings.normalizeRawMonoFilter(value);
+        rawMonoFilter = v;
+        prefs.edit().putString(ThymeSettings.PREF_RAW_MONO_FILTER, v).apply();
+        boolean monoActive = ThymeLinearRaw.isMonoMode(rawComputeMode);
+        if (monoActive) applyPreviewEffect("raw_mono_filter:" + v);
+        double[] w = ThymeSettings.rawMonoWeights(v);
+        ThymeLogger.event("MONO_RAW_CONFIG", String.format(Locale.US,
+                "filter=%s label=\"%s\" weights=%.4f,%.4f,%.4f mode=%s active=%s reason=%s persisted=true previewLook=%s",
+                v, ThymeSettings.rawMonoFilterLabel(v), w[0], w[1], w[2], rawComputeMode, monoActive, reason, previewLook));
+        refreshDrawerState();
+        return true;
     }
 
     protected void cancelRawStackFromUi() { stopRawStack("停止按钮"); }
@@ -7213,9 +7272,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             String mode = rawComputeMode;
             int factor = ThymeLinearRaw.factorForMode(mode);
             int frames = ThymeLinearRaw.framesForMode(mode, rawStackFrames);
-            int outW = factor == 0 ? 0 : ThymeLinearRaw.outputWidth(factor);
-            int outH = factor == 0 ? 0 : ThymeLinearRaw.outputHeight(factor);
-            long payload = factor == 0 ? 0L : ThymeLinearRaw.outputPayloadBytes(factor);
+            boolean mono = ThymeLinearRaw.isMonoMode(mode);
+            int outW = mono ? ThymeLinearRaw.MONO_WIDTH : factor == 0 ? 0 : ThymeLinearRaw.outputWidth(factor);
+            int outH = mono ? ThymeLinearRaw.MONO_HEIGHT : factor == 0 ? 0 : ThymeLinearRaw.outputHeight(factor);
+            long payload = mono ? ThymeLinearRaw.MONO_RAW_BYTES : factor == 0 ? 0L : ThymeLinearRaw.outputPayloadBytes(factor);
             boolean stack = ThymeLinearRaw.isStackMode(mode);
             boolean hdr = ThymeLinearRaw.isHdrMode(mode);
             boolean sequential = ThymeLinearRaw.isSequentialMode(mode);
@@ -7232,9 +7292,13 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             o.put("hdr", hdr);
             o.put("sequential", sequential);
             o.put("requiresStatic", sequential);
+            o.put("mono", mono);
+            o.put("monoFilter", ThymeSettings.normalizeRawMonoFilter(rawMonoFilter));
+            o.put("monoFilterLabel", ThymeSettings.rawMonoFilterLabel(rawMonoFilter));
+            o.put("monoDisclaimer", "单通道线性黑白 DNG（由 S5KHMX CFA 线性合成）");
             o.put("warningText", "此模式请使用静止机位拍摄");
-            o.put("lscPolicy", factor > 0 ? "skip_bayer_gainmap_neutral_linear" : "legacy_cfa_unchanged");
-            o.put("lscHint", factor > 0 ? "Linear DNG 下暂跳过 LSC Opcode / 改用中性线性输出" : "");
+            o.put("lscPolicy", mono ? "mono108_linear_no_cfa_no_lsc" : factor > 0 ? "skip_bayer_gainmap_neutral_linear" : "legacy_cfa_unchanged");
+            o.put("lscHint", mono ? "单通道线性黑白 DNG：不使用 Bayer LSC Opcode / 色彩矩阵" : factor > 0 ? "Linear DNG 下暂跳过 LSC Opcode / 改用中性线性输出" : "");
             o.put("active", rawStackActive);
             o.put("cancelling", rawStackCancelRequested);
             o.put("seq", rawStackSeq);
@@ -7449,6 +7513,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         captureLookIntensity = ThymeSettings.normalizeLookIntensity(lookIntensity);
         captureLookBakeJpeg = lookBakeJpeg;
         captureActiveLutId = activeLutId == null ? "" : activeLutId;
+        captureMonoActive = ThymeLinearRaw.isMonoMode(rawComputeMode);
+        captureMonoFilter = ThymeSettings.normalizeRawMonoFilter(rawMonoFilter);
         ThymeCube cube = null;
         if (ThymeSettings.LOOK_CUSTOM.equals(captureLook) && !captureActiveLutId.isEmpty()) {
             if (activeCubeData != null && captureActiveLutId.equals(loadedCubeId)) cube = activeCubeData;
@@ -7459,7 +7525,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         captureCubeData = cube;
         ThymeLogger.i(TAG, "LOOK_CAPTURE_SNAPSHOT look=" + captureLook + " intensity=" + captureLookIntensity
                 + " bakeJpeg=" + captureLookBakeJpeg + " activeLutId=" + (captureActiveLutId.isEmpty() ? "none" : captureActiveLutId)
-                + " cubeReady=" + (cube != null) + " dngMetadata=" + captureDngLookMetadata);
+                + " cubeReady=" + (cube != null) + " dngMetadata=" + captureDngLookMetadata
+                + " monoActive=" + captureMonoActive + " monoFilter=" + captureMonoFilter);
     }
 
     private void startCapture() {
@@ -7656,6 +7723,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
 
     /** Decode the unrotated same-frame JPEG at reduced sample size and re-encode an Android/Baseline JPEG for IFD0. */
     private static PreviewJpegResult buildDngPreviewJpeg(File src) throws java.io.IOException {
+        return buildDngPreviewJpeg(src, null);
+    }
+
+    /** v1.2.0: optional mono ColorMatrix is applied after downscale so IFD0 preview is neutral gray. */
+    private static PreviewJpegResult buildDngPreviewJpeg(File src, float[] grayMatrix) throws java.io.IOException {
         long t0=System.nanoTime();
         BitmapFactory.Options bounds=new BitmapFactory.Options(); bounds.inJustDecodeBounds=true;
         BitmapFactory.decodeFile(src.getAbsolutePath(),bounds);
@@ -7668,6 +7740,15 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         if(longEdge>1600||longEdge<1280){
             float scale=(longEdge>1600?1600f:1280f)/longEdge; int nw=Math.max(1,Math.round(outW*scale)),nh=Math.max(1,Math.round(outH*scale));
             Bitmap scaled=Bitmap.createScaledBitmap(b,nw,nh,true); if(scaled!=b){b.recycle();b=scaled;} outW=nw;outH=nh;
+        }
+        if(grayMatrix!=null){
+            Bitmap gray=Bitmap.createBitmap(outW,outH,Bitmap.Config.ARGB_8888);
+            Canvas canvas=new Canvas(gray);
+            Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
+            paint.setColorFilter(new ColorMatrixColorFilter(grayMatrix));
+            canvas.drawBitmap(b,0f,0f,paint);
+            b.recycle();
+            b=gray;
         }
         long decodeNs=System.nanoTime()-t0;
         long e0=System.nanoTime();
@@ -7764,12 +7845,259 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     }
 
     /**
+     * v1.2.0 mono108 IFD0 preview. The staged camera YUV is never written as color: the same
+     * optical filter weights used by the RAW synthesis are baked into neutral RGB before JPEG
+     * encoding. The paired-JPEG fallback is also re-mapped to neutral gray, so dng_jpeg cannot
+     * pair a mono DNG with a color thumbnail even after a paired bake fallback.
+     */
+    private LinearPreviewInfo buildMonoLinearPreview(ThymeB2Bridge.Session s, ThymeDngWriter.Metadata meta, String filter) {
+        LinearPreviewInfo info = new LinearPreviewInfo();
+        if (skipJpegOnDng) {
+            meta.previewJpeg = null;
+            ThymeLogger.i(TAG, "MONO_PREVIEW none reason=skip_jpeg_on_dng layout=single_ifd_fallback");
+            return info;
+        }
+        final float[] gray = ThymeLooks.monoColorMatrix(filter);
+        StagedPreviewNv21 staged = awaitStagedPreview(s, DNG_PREVIEW_STAGE_WAIT_MS);
+        if (staged != null) {
+            info.downsampleMs = staged.downsampleNs / 1_000_000.0;
+            long e0 = System.nanoTime();
+            try {
+                long grayNs = ThymeLookBaker.nativeBakeMatrix(staged.nv21, DNG_PREVIEW_W, DNG_PREVIEW_H, gray);
+                if (grayNs < 0) throw new java.io.IOException("native preview grayscale bake failed");
+                byte[] pj = encodeStagedPreviewNv21(staged);
+                info.encodeMs = (System.nanoTime() - e0) / 1_000_000.0;
+                info.totalMs = info.downsampleMs + info.encodeMs;
+                info.bytes = pj.length;
+                info.mode = "mono_yuv_fast";
+                meta.previewJpeg = pj;
+                ThymeLogger.event("MONO_PREVIEW", String.format(Locale.US,
+                        "previewMode=mono_yuv_fast filter=%s weights=%s previewDownsampleMs=%.3f previewEncodeMs=%.3f previewTotalMs=%.3f previewBytes=%d layout=dual_ifd source=yuv420_8x width=%d height=%d quality=%d neutralGray=true chromaExpected=128 orientationMode=sameAsRaw nativeGrayMs=%.3f",
+                        filter, Arrays.toString(ThymeSettings.rawMonoWeights(filter)), info.downsampleMs, info.encodeMs, info.totalMs,
+                        info.bytes, DNG_PREVIEW_W, DNG_PREVIEW_H, DNG_PREVIEW_JPEG_QUALITY, grayNs / 1_000_000.0));
+            } catch (Throwable pe) {
+                info.encodeMs = (System.nanoTime() - e0) / 1_000_000.0;
+                meta.previewJpeg = null;
+                ThymeLogger.w(TAG, "MONO_PREVIEW_YUV_FAIL " + pe + " fallback=jpeg_fallback");
+            }
+        }
+        if (meta.previewJpeg == null) {
+            long pw0 = SystemClock.elapsedRealtime();
+            File paired = awaitPairedJpegForPreview(2500L);
+            if (paired == null) {
+                ThymeLogger.w(TAG, "MONO_PREVIEW none reason=paired_jpeg_unavailable waitMs=" + (SystemClock.elapsedRealtime() - pw0) + " layout=single_ifd_fallback");
+            } else {
+                try {
+                    PreviewJpegResult pr = buildDngPreviewJpeg(paired, gray);
+                    meta.previewJpeg = pr.jpeg;
+                    info.mode = "mono_jpeg_fallback"; info.bytes = pr.jpeg.length;
+                    info.downsampleMs = pr.downsampleNs / 1_000_000.0;
+                    info.encodeMs = pr.encodeNs / 1_000_000.0;
+                    info.totalMs = info.downsampleMs + info.encodeMs;
+                    ThymeLogger.event("MONO_PREVIEW", String.format(Locale.US,
+                            "previewMode=mono_jpeg_fallback filter=%s previewDownsampleMs=%.3f previewEncodeMs=%.3f previewTotalMs=%.3f previewBytes=%d layout=dual_ifd source=%s pairedJpegMono=%s waitMs=%d neutralGray=true chromaExpected=128 orientationMode=sameAsRaw",
+                            filter, info.downsampleMs, info.encodeMs, info.totalMs, info.bytes, paired.getName(),
+                            lastPairedJpegMono, SystemClock.elapsedRealtime() - pw0));
+                } catch (Throwable pe) {
+                    meta.previewJpeg = null;
+                    ThymeLogger.w(TAG, "MONO_PREVIEW none reason=" + pe + " layout=single_ifd_fallback");
+                }
+            }
+        }
+        if (!"mono_yuv_fast".equals(info.mode) && !"mono_jpeg_fallback".equals(info.mode)) {
+            info.mode = "none"; info.bytes = 0; info.downsampleMs = info.encodeMs = info.totalMs = 0.0;
+        }
+        return info;
+    }
+
+    /**
+     * v1.2.0 mono108 single-frame pipeline. The native core streams the original 108MP RAW16
+     * directly to either an uncompressed 16-bit mono DNG or 256px one-channel SOF3 tiles; no
+     * Java RAW array and no full-frame float/RGB accumulator is allocated. DNG and paired JPEG
+     * share the same capture-time optical filter snapshot.
+     */
+    private boolean packageMono108Output(ThymeB2Bridge.Session s, File rawTmp, File cache) throws Exception {
+        final String mode = ThymeLinearRaw.MODE_MONO108;
+        final String filter = ThymeSettings.normalizeRawMonoFilter(rawMonoFilter);
+        final double[] w = ThymeSettings.rawMonoWeights(filter);
+        final long saveT0 = SystemClock.elapsedRealtime();
+        ThymeDngWriter.Metadata meta = ThymeB2Bridge.metadata(this, s);
+        meta.software = "thyme108 Android B2 v0.3 MonoLinear108 v1.2.0";
+        meta.profileName = null; // strict mono header never emits a color/look profile name
+        meta.linearBaselineExposureEv = 0.0;
+        meta.opcodeList2 = null; meta.lscBaselineExposureEv = 0.0;
+        meta.lookTableDims = null; meta.lookTableData = null;
+        meta.badPixelRowCol = null; meta.badPixelBayerPhase = 0;
+        meta.defaultUserCrop = ThymeDngWriter.userCropPixels(captureCropAspect);
+        final double[] asn = meta.asShotNeutral;
+        if (asn == null || asn.length != 3 || !(asn[0] > 0.0) || !(asn[2] > 0.0)
+                || !Double.isFinite(asn[0]) || !Double.isFinite(asn[2]))
+            throw new java.io.IOException("invalid mono AsShotNeutral for reciprocal gains");
+        final double gR = 1.0 / asn[0], gG = 1.0, gB = 1.0 / asn[2];
+        if (!(gR > 0.0) || !(gB > 0.0) || !Double.isFinite(gR) || !Double.isFinite(gB))
+            throw new java.io.IOException("invalid mono white-balance gains");
+        final int cfa = meta.linearCfaPattern;
+        final int scaledWhite = ThymeLinearRaw.scaledMonoWhite(meta.linearWhiteLevel,
+                meta.linearBlackR, meta.linearBlackG, meta.linearBlackB,
+                w[0], w[1], w[2], gR, gG, gB);
+        meta.linearMonoWhiteLevel = scaledWhite;
+        final int k = ThymeLinearRaw.scaleK(meta.linearWhiteLevel);
+        final String cfaName = ThymeLinearRaw.cfaName(cfa);
+        final String gains = String.format(Locale.US, "%.6f,%.6f,%.6f", gR, gG, gB);
+        final boolean wantSof3 = getSharedPreferences(ThymeSettings.PREFS_NAME, 0)
+                .getBoolean(ThymeSettings.PREF_DNG_LOSSLESS_ENABLED, false);
+        String recipe = "mode=mono108;filter=" + filter + ";frames=1;expNs=" + meta.exposureNs + ";iso=" + meta.iso
+                + ";mul=1;badPx=0;compressed=" + (wantSof3 ? "sof3" : "uncompressed")
+                + ";cfa=" + cfaName + ";weights=" + String.format(Locale.US, "%.4f,%.4f,%.4f", w[0], w[1], w[2]);
+        meta.imageDescription = recipe;
+        meta.userComment = "Thyme108 M3E " + recipe;
+        LinearPreviewInfo pinfo = buildMonoLinearPreview(s, meta, filter);
+        File headerTmp = new File(cache, "mono_header_" + s.armRealtimeNs + ".bin");
+        File payloadTmp = null;
+        File dngTmp = null;
+        boolean published = false;
+        try {
+            int headerBytes = 0;
+            long expectedPayload = ThymeLinearRaw.MONO_RAW_BYTES;
+            int compression = 1, encodeThreads = 0, maxCodeLen = 0;
+            boolean sof3Ok = false;
+            double synthMs = 0.0, encodeMs = 0.0, elapsedMs = 0.0, heapDeltaMB = 0.0;
+            long nativeElapsedNs = 0L;
+            ThymeLinearRaw.MonoResult mr = null;
+            ThymeLinearRaw.MonoSof3Result sr = null;
+            if (wantSof3) {
+                try {
+                    payloadTmp = new File(cache, "mono_sof3_" + s.armRealtimeNs + ".bin");
+                    Runtime rt = Runtime.getRuntime();
+                    long heapBefore = rt.totalMemory() - rt.freeMemory();
+                    long call0 = System.nanoTime();
+                    sr = ThymeLinearRaw.mono108Sof3ToFile(rawTmp.getAbsolutePath(), payloadTmp.getAbsolutePath(),
+                            cfa, meta.linearBlackR, meta.linearBlackG, meta.linearBlackB,
+                            meta.linearWhiteLevel, scaledWhite, w[0], w[1], w[2], gR, gG, gB);
+                    long wallNs = System.nanoTime() - call0;
+                    long heapAfter = rt.totalMemory() - rt.freeMemory();
+                    heapDeltaMB = (heapAfter - heapBefore) / 1048576.0;
+                    nativeElapsedNs = wallNs;
+                    int tcols = (W + 255) / 256, trows = (H + 255) / 256;
+                    if (sr.tileCount != tcols * trows) throw new java.io.IOException("mono SOF3 tile count mismatch " + sr.tileCount);
+                    expectedPayload = sr.payloadBytes;
+                    headerBytes = ThymeDngWriter.writeMonoLinearHeaderOnly(headerTmp, meta, sr.tileByteCounts);
+                    do { dngTmp = new File(cache, "THYME108_" + System.currentTimeMillis() + ".dng"); } while (dngTmp.exists());
+                    try (java.io.FileOutputStream fo = new java.io.FileOutputStream(dngTmp);
+                         java.io.FileInputStream fi = new java.io.FileInputStream(headerTmp)) {
+                        byte[] bb = new byte[1 << 20]; int nr;
+                        while ((nr = fi.read(bb)) > 0) fo.write(bb, 0, nr);
+                        try (java.io.FileInputStream pi = new java.io.FileInputStream(payloadTmp)) {
+                            while ((nr = pi.read(bb)) > 0) fo.write(bb, 0, nr);
+                        }
+                        fo.flush(); fo.getFD().sync();
+                    }
+                    if (dngTmp.length() != headerBytes + expectedPayload)
+                        throw new java.io.IOException("mono SOF3 output size mismatch got=" + dngTmp.length() + " expected=" + (headerBytes + expectedPayload));
+                    compression = 7; sof3Ok = true;
+                    encodeThreads = sr.threads; maxCodeLen = sr.maxCodeLen;
+                    elapsedMs = sr.elapsedMs(); synthMs = sr.synthMs(); encodeMs = sr.encodeMs();
+                    ThymeLogger.event("MONO_SOF3", String.format(Locale.US,
+                            "filter=%s tiles=%d tileCols=%d tileRows=%d tileWidth=256 tileLength=256 components=1 bitsPerSample=16 predictor=1 payloadBytes=%d encodeMs=%.3f synthMs=%.3f totalMs=%.3f threads=%d maxCodeLen=%d compressed=true",
+                            filter, sr.tileCount, tcols, trows, sr.payloadBytes, sr.encodeMs(), sr.synthMs(), sr.elapsedMs(), sr.threads, sr.maxCodeLen));
+                } catch (Throwable se) {
+                    sof3Ok = false; compression = 1; expectedPayload = ThymeLinearRaw.MONO_RAW_BYTES;
+                    if (payloadTmp != null) { try { payloadTmp.delete(); } catch (Throwable ignored) {} }
+                    if (dngTmp != null && dngTmp.exists()) { try { dngTmp.delete(); } catch (Throwable ignored) {} }
+                    dngTmp = null;
+                    ThymeLogger.w(TAG, "MONO_SOF3_FALLBACK reason=" + se + " compression=1");
+                    meta.imageDescription = meta.imageDescription.replace("compressed=sof3", "compressed=uncompressed");
+                    meta.userComment = "Thyme108 M3E " + meta.imageDescription;
+                }
+            }
+            if (!sof3Ok) {
+                headerBytes = ThymeDngWriter.writeMonoLinearHeaderOnly(headerTmp, meta);
+                if (dngTmp == null) do { dngTmp = new File(cache, "THYME108_" + System.currentTimeMillis() + ".dng"); } while (dngTmp.exists());
+                Runtime rt = Runtime.getRuntime();
+                long heapBefore = rt.totalMemory() - rt.freeMemory();
+                long call0 = System.nanoTime();
+                mr = ThymeLinearRaw.mono108ToFile(rawTmp.getAbsolutePath(), headerTmp.getAbsolutePath(), dngTmp.getAbsolutePath(),
+                        cfa, meta.linearBlackR, meta.linearBlackG, meta.linearBlackB,
+                        meta.linearWhiteLevel, scaledWhite, w[0], w[1], w[2], gR, gG, gB);
+                long wallNs = System.nanoTime() - call0;
+                long heapAfter = rt.totalMemory() - rt.freeMemory();
+                heapDeltaMB = (heapAfter - heapBefore) / 1048576.0;
+                nativeElapsedNs = wallNs;
+                expectedPayload = mr.payloadBytes();
+                if (dngTmp.length() != headerBytes + expectedPayload)
+                    throw new java.io.IOException("mono output size mismatch got=" + dngTmp.length() + " expected=" + (headerBytes + expectedPayload));
+                if (mr.outW != W || mr.outH != H || mr.k != k || mr.scaledWhite != scaledWhite)
+                    throw new java.io.IOException("mono native metrics mismatch");
+                encodeThreads = mr.threads;
+                elapsedMs = mr.elapsedMs(); synthMs = elapsedMs; encodeMs = 0.0;
+                compression = 1;
+            }
+            ThymeLogger.event("MONO_RAW_SYNTH", String.format(Locale.US,
+                    "width=%d height=%d filter=%s cfa=%s gains=%s weights=%.4f,%.4f,%.4f scaleK=%d scaledWhite=%d compressed=%s elapsedMs=%.3f heapDeltaMB=%.3f bytesOut=%d threads=%d synthMs=%.3f encodeMs=%.3f tileCount=%d maxCodeLen=%d nativeWallMs=%.3f",
+                    W, H, filter, cfaName, gains, w[0], w[1], w[2], k, scaledWhite, sof3Ok, elapsedMs, heapDeltaMB,
+                    expectedPayload, encodeThreads, synthMs, encodeMs, sof3Ok ? sr.tileCount : 0, maxCodeLen, nativeElapsedNs / 1_000_000.0));
+            rawStackLastAccumulateMs = synthMs; rawStackLastWriteMs = encodeMs; rawStackLastTotalComputeMs = elapsedMs;
+            rawStackLastK = k; rawStackLastOutW = W; rawStackLastOutH = H; rawStackLastFrames = 1;
+            rawStackLastIso = meta.iso; rawStackLastExpNs = meta.exposureNs; rawStackLastGains = gains;
+            rawStackDngBytes = dngTmp.length(); rawStackLastDngName = dngTmp.getName();
+            Uri uri = publishToGallery(dngTmp, "image/x-adobe-dng");
+            if (uri == null) throw new java.io.IOException("MediaStore 发布 mono Linear DNG 失败");
+            published = true;
+            if (!skipJpegOnDng && lastPairedJpegUri == null) {
+                long pw = SystemClock.elapsedRealtime();
+                while (lastPairedJpegUri == null && SystemClock.elapsedRealtime() - pw < 1800L) {
+                    try { Thread.sleep(20L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                }
+            }
+            long totalSaveMs = SystemClock.elapsedRealtime() - saveT0;
+            rawStackTotalSaveMs = totalSaveMs;
+            CaptureRecord rec = new CaptureRecord();
+            rec.id = s.armRealtimeNs; rec.createdAt = System.currentTimeMillis();
+            rec.outputMode = ThymeSettings.OUTPUT_DNG_ONLY.equals(outputMode) ? ThymeSettings.OUTPUT_DNG_ONLY : ThymeSettings.OUTPUT_DNG_JPEG;
+            rec.dngName = dngTmp.getName(); rec.dngUri = uri.toString();
+            rec.jpegUri = lastPairedJpegUri == null ? "" : lastPairedJpegUri.toString();
+            rec.jpegPath = lastPairedJpegPath == null ? "" : lastPairedJpegPath;
+            rec.iso = meta.iso; rec.exposureNs = meta.exposureNs; rec.ev = evCompIndex * aeCompStep;
+            rec.wbMode = wbMode; rec.wbKelvin = wbTempK; rec.wbTint = wbTint;
+            rec.cropAspect = captureCropAspect; rec.look = captureLook;
+            rec.compression = compression; rec.fileBytes = dngTmp.length(); rec.payloadBytes = expectedPayload;
+            rec.compressionRatio = compression == 7 ? ThymeLinearRaw.MONO_RAW_BYTES / (double) Math.max(1L, dngTmp.length()) : 1.0;
+            rec.savingPct = compression == 7 ? (1.0 - dngTmp.length() / (double) (headerBytes + ThymeLinearRaw.MONO_RAW_BYTES)) * 100.0 : 0.0;
+            rec.totalSaveMs = totalSaveMs;
+            rec.focusNx = captureFocusNx; rec.focusNy = captureFocusNy;
+            rec.rawComputeMode = mode;
+            rec.rawComputeLabel = "黑白 · 108MP · " + filter + " · 单通道线性黑白";
+            rec.linearFactor = 0; rec.linearOutW = W; rec.linearOutH = H; rec.stackFrames = 1; rec.linearK = k;
+            rec.hasStats = false;
+            addCaptureRecord(rec);
+            final CaptureRecord savedRec = rec;
+            runOnUiThread(new Runnable() { public void run() { onCaptureSaved(savedRec); } });
+            hapticSaveDone();
+            ThymeLogger.event("MONO_LINEAR_DNG_SAVED", String.format(Locale.US,
+                    "uri=%s mode=mono108 filter=%s cfa=%s outW=%d outH=%d k=%d scaledWhite=%d fileBytes=%d headerBytes=%d payloadBytes=%d compression=%d sof3=%s elapsedMs=%.3f totalSaveMs=%d previewMode=%s previewBytes=%d pairedJpeg=%s pairedJpegMono=%s cfaTagsWritten=0 opcodeBytes=0 colorMatrixWritten=false asShotNeutralWritten=false profileLookWritten=false blackRGB=%d,%d,%d white=%d iso=%d expNs=%d gains=%s rawTempsRemaining=0",
+                    uri, filter, cfaName, W, H, k, scaledWhite, dngTmp.length(), headerBytes, expectedPayload, compression,
+                    sof3Ok ? "true" : "false", elapsedMs, totalSaveMs, pinfo.mode, pinfo.bytes,
+                    lastPairedJpegUri == null ? "none" : lastPairedJpegUri, lastPairedJpegMono,
+                    meta.linearBlackR, meta.linearBlackG, meta.linearBlackB, meta.linearWhiteLevel, meta.iso, meta.exposureNs, gains));
+            setStatus("已保存 黑白 · 108MP · 单通道线性黑白 DNG");
+            toast("已保存 黑白 · 108MP · " + (sof3Ok ? "SOF3 无损" : "未压缩") + " · " + ThymeSettings.rawMonoFilterLabel(filter));
+            refreshLatestThumbnail();
+            return true;
+        } finally {
+            try { headerTmp.delete(); } catch (Throwable ignored) {}
+            if (payloadTmp != null) { try { payloadTmp.delete(); } catch (Throwable ignored) {} }
+            if (dngTmp != null) { try { dngTmp.delete(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    /**
      * v0.9.16 LinearRaw pipeline. Single bin modes allocate a one-frame handle; static stack reuses
      * rawStackSession across N serial captures. Every RAW16 temp is accumulated then deleted before
      * the next frame can start; only the final frame publishes one composite Linear DNG.
      * @return true when the final/bin Linear DNG was published, false for a successful intermediate stack frame.
      */
     private boolean packageLinearOutput(ThymeB2Bridge.Session s, File rawTmp, File cache) throws Exception {
+        if (ThymeLinearRaw.isMonoMode(rawComputeMode)) return packageMono108Output(s, rawTmp, cache);
         final String mode = rawComputeMode;
         final int factor = ThymeLinearRaw.factorForMode(mode);
         final int frames = ThymeLinearRaw.framesForMode(mode, rawStackFrames);
@@ -8440,6 +8768,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             lastPairedJpegUri = null;
             lastPairedJpegPath = null;
             lastPairedJpegBaked = false;
+            lastPairedJpegMono = false;
         }
         ThymeLogger.i(TAG, "STAGE doCapture_enter t=" + captureT0);
         captureTimedOut = false;
@@ -8522,20 +8851,24 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     final boolean snapBake = captureLookBakeJpeg;
                     final String snapLutId = ThymeSettings.LOOK_CUSTOM.equals(snapLook) ? captureActiveLutId : "";
                     final ThymeCube snapCube = captureCubeData;
+                    final boolean snapMono = captureMonoActive && !isJpegOnlyOutput();
+                    final String snapMonoFilter = ThymeSettings.normalizeRawMonoFilter(captureMonoFilter);
                     final String bakeMode = ThymeSettings.OUTPUT_JPEG_ONLY.equals(outputMode) ? "jpeg_only" : "dng_jpeg";
                     byte[] nv21 = toNv21(img);
                     File dir = getExternalFilesDir(null);
                     if (dir != null && !dir.exists()) dir.mkdirs();
                     final File jpg = new File(dir, "THYME108_" + System.currentTimeMillis() + ".jpg");
                     boolean jpegBaked = false;
-                    boolean wantBake = snapBake && snapIntensity > 0 && !ThymeSettings.LOOK_OFF.equals(snapLook);
+                    boolean wantBake = snapMono || (snapBake && snapIntensity > 0 && !ThymeSettings.LOOK_OFF.equals(snapLook));
                     if (wantBake) {
                         final Runtime rt = Runtime.getRuntime();
                         long heapBefore = rt.totalMemory() - rt.freeMemory();
                         long bakeStartNs = System.nanoTime();
                         try {
                             long nativeNs;
-                            if (ThymeSettings.LOOK_CUSTOM.equals(snapLook)) {
+                            if (snapMono) {
+                                nativeNs = ThymeLookBaker.nativeBakeMatrix(nv21, W, H, ThymeLooks.monoColorMatrix(snapMonoFilter));
+                            } else if (ThymeSettings.LOOK_CUSTOM.equals(snapLook)) {
                                 if (snapCube == null) throw new java.io.IOException("active cube snapshot unavailable");
                                 nativeNs = ThymeLookBaker.nativeBakeCube(nv21, W, H, snapCube.values, snapCube.size,
                                         snapCube.domainMin, snapCube.domainMax, snapIntensity / 100f);
@@ -8553,19 +8886,31 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                             long heapAfter = rt.totalMemory() - rt.freeMemory();
                             double heapDeltaMB = (heapAfter - heapBefore) / 1048576.0;
                             jpegBaked = true;
-                            ThymeLogger.event(TAG, String.format(Locale.US,
-                                    "LOOK_JPEG_BAKE mode=%s look=%s lutId=%s intensity=%d width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f dngUntouched=true ok=true nativeMs=%.3f transformMs=%.3f encodeMs=%.3f threads=%d",
-                                    bakeMode, snapLook, snapLutId.isEmpty() ? "none" : snapLutId, snapIntensity, W, H,
-                                    elapsedNs / 1_000_000.0, heapDeltaMB, nativeNs / 1_000_000.0,
-                                    (transformEndNs - bakeStartNs) / 1_000_000.0,
-                                    (System.nanoTime() - transformEndNs) / 1_000_000.0,
-                                    Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()))));
+                            if (snapMono) {
+                                ThymeLogger.event("MONO_JPEG_BAKE", String.format(Locale.US,
+                                        "mode=%s filter=%s weights=%s width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f neutralGray=true chromaExpected=128 dngIndependent=true ok=true nativeMs=%.3f transformMs=%.3f encodeMs=%.3f threads=%d",
+                                        bakeMode, snapMonoFilter, Arrays.toString(ThymeSettings.rawMonoWeights(snapMonoFilter)), W, H,
+                                        elapsedNs / 1_000_000.0, heapDeltaMB, nativeNs / 1_000_000.0,
+                                        (transformEndNs - bakeStartNs) / 1_000_000.0,
+                                        (System.nanoTime() - transformEndNs) / 1_000_000.0,
+                                        Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()))));
+                            }
+                            if (!snapMono) {
+                                ThymeLogger.event(TAG, String.format(Locale.US,
+                                        "LOOK_JPEG_BAKE mode=%s look=%s lutId=%s intensity=%d width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f dngUntouched=true ok=true nativeMs=%.3f transformMs=%.3f encodeMs=%.3f threads=%d",
+                                        bakeMode, snapLook, snapLutId.isEmpty() ? "none" : snapLutId, snapIntensity, W, H,
+                                        elapsedNs / 1_000_000.0, heapDeltaMB, nativeNs / 1_000_000.0,
+                                        (transformEndNs - bakeStartNs) / 1_000_000.0,
+                                        (System.nanoTime() - transformEndNs) / 1_000_000.0,
+                                        Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()))));
+                            }
                         } catch (Throwable bakeErr) {
                             long failNs = System.nanoTime() - bakeStartNs;
                             ThymeLogger.w(TAG, "LOOK_JPEG_BAKE_FAIL mode=" + bakeMode + " look=" + snapLook
                                     + " lutId=" + (snapLutId.isEmpty() ? "none" : snapLutId) + " intensity=" + snapIntensity
                                     + " width=" + W + " height=" + H + " elapsedMs=" + String.format(Locale.US, "%.3f", failNs / 1_000_000.0)
-                                    + " dngUntouched=true reason=" + bakeErr + " fallback=raw_original");
+                                    + " dngUntouched=true mono=" + snapMono + " reason=" + bakeErr + " fallback=" + (snapMono ? "none_no_color_jpeg" : "raw_original"));
+                            if (snapMono) throw bakeErr instanceof java.io.IOException ? (java.io.IOException) bakeErr : new java.io.IOException("mono JPEG bake failed", bakeErr);
                             // The source Image is still open and the transformed buffer is private to this writer.
                             // Re-read the original planes for the colour-faithful fallback; the graded bytes are discarded.
                             try {
@@ -8592,6 +8937,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                         encodeNv21Jpeg(nv21, W, H, jpg, 95);
                     }
                     lastPairedJpegBaked = jpegBaked;
+                    lastPairedJpegMono = jpegBaked && snapMono;
                     lastPairedJpegFile = jpg;
                     int jpgOri = ThymeDngWriter.orientationForDeviceRotation(deviceRotation);
                     try {

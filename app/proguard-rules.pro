@@ -12,6 +12,8 @@
 # Keep only each JNI class and its native surface; Java wrappers remain optimizable/obfuscatable.
 -keep class app.camprobe.ThymeSof3 { native <methods>; }
 -keep class app.camprobe.ThymeLinearRaw { native <methods>; }
+# v1.2.0 mono108 nativeMono108ToFile / nativeMono108Sof3ToFile live on ThymeLinearRaw
+# and are covered by the explicit native-method rule above; no Java wrapper may rename them.
 -keep class app.camprobe.ThymeRawStats { native <methods>; }
 -keep class app.camprobe.ThymeLookBaker { native <methods>; }
 

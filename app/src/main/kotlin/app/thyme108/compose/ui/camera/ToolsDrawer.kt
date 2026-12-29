@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.LightMode
@@ -411,6 +412,11 @@ private fun QuickPage(state: CameraState, activity: ComposeCameraActivity, onInf
         QuickEntry("SOF3无损", Icons.Filled.Archive, dngAllowed && state.dngLosslessEnabled, {
             if (dngAllowed) activity.setting("dngLosslessEnabled", if (state.dngLosslessEnabled) "0" else "1")
             else onInfoHint("仅JPEG输出 · SOF3 无损已旁路（仅 DNG 可用）")
+        }, enabled = dngAllowed),
+        QuickEntry("黑白108", Icons.Filled.Contrast, dngAllowed && state.rawComputeMode == "mono108", {
+            if (dngAllowed) {
+                activity.rawComputeConfig(if (state.rawComputeMode == "mono108") "off" else "mono108", state.rawComputeStackFrames)
+            } else onInfoHint("仅JPEG输出 · 黑白 108MP 已旁路（仅 DNG 可用）")
         }, enabled = dngAllowed),
         QuickEntry("LSC校正", Icons.Filled.Tune, dngAllowed && state.lscEnabled, {
             if (dngAllowed) activity.setting("lscEnabled", if (state.lscEnabled) "0" else "1")

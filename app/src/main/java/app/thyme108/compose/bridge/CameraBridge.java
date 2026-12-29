@@ -237,4 +237,7 @@ public interface CameraBridge {
 
     /** Selects a library LUT, persists active_lut_id and activates look=custom preview. */
     String selectLut(String id);
+
+    /** v1.2.0 additive: selects the mono108 linear optical filter (neutral/yellow/orange/red/green). */
+    void rawMonoFilterConfig(String filter);
 }

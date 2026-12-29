@@ -242,6 +242,12 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val rawComputeActive: Boolean get() = rawCompute.optBoolean("active", false)
     val rawComputePhase: String get() = rawCompute.optString("phase", "idle")
     val rawComputeLabel: String get() = rawCompute.optString("label", "OFF · 108MP")
+    val rawMonoFilter: String get() = rawCompute.optString("monoFilter", "neutral").let { f ->
+        if (MONO_FILTER_OPTIONS.any { it.first == f }) f else "neutral"
+    }
+    val rawMonoFilterLabel: String get() = rawCompute.optString("monoFilterLabel", "中性 · Rec.709")
+    val rawMonoActive: Boolean get() = dngFeaturesAvailable && rawComputeMode == "mono108"
+    val rawMonoDisclaimer: String get() = rawCompute.optString("monoDisclaimer", "单通道线性黑白 DNG（由 S5KHMX CFA 线性合成）")
 
     val focusBracketArmed: Boolean get() = focusBracket.optBoolean("armed", false)
     val focusBracketActive: Boolean get() = focusBracket.optBoolean("active", false)
@@ -281,6 +287,7 @@ class CameraState(val json: JSONObject = JSONObject()) {
         lookIntensity, lookBakeJpeg, activeLutId, lookLabel, lutCount,
         safCubeSeq, safCubeState, safCubeResult, lookError,
         rawComputeActive, rawComputeLabel, rawComputeMode, rawComputePhase, rawComputeStackFrames,
+        rawMonoFilter, rawMonoFilterLabel, rawMonoDisclaimer,
         rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, outputMode, outputModeLabel, dngFeaturesAvailable,
         rootAuthSeq, rootAuthStatus, rootAuthFeature, rootAuthReason, rootAuthElapsedMs,
         splashSpeedTier, status,
@@ -297,6 +304,16 @@ class CameraState(val json: JSONObject = JSONObject()) {
         }
         @JvmStatic
         fun empty(): CameraState = CameraState()
+
+        /** Short labels for the compact five-way mono108 filter selector. */
+        @JvmField
+        val MONO_FILTER_OPTIONS: List<Pair<String, String>> = listOf(
+            "neutral" to "中性",
+            "yellow" to "黄镜",
+            "orange" to "橙镜",
+            "red" to "红镜",
+            "green" to "绿镜",
+        )
     }
 }
 
