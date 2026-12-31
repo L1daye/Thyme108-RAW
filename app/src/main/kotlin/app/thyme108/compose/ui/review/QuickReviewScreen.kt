@@ -318,11 +318,36 @@ private fun rotateMatrix(ori: Int): android.graphics.Matrix? {
     return m
 }
 
-/** Reads only IFD0 from the DNG header and decodes its embedded JPEG preview (reference parity). */
-private fun loadDngEmbeddedPreview(cr: android.content.ContentResolver, uri: Uri): PreviewLoad {
+/**
+ * Reads only IFD0 from the DNG header and decodes its embedded JPEG preview (reference parity).
+ * A Linear DNG compressed with SOF3 reuses TIFF compression tag 7 but has no embedded JPEG; when
+ * the session's local paired JPEG exists, decode a scaled copy as the FIT preview instead.
+ */
+private fun loadDngEmbeddedPreview(
+    cr: android.content.ContentResolver,
+    uri: Uri,
+    pairedJpegPath: String = "",
+): PreviewLoad {
     val t0 = SystemClock.elapsedRealtime()
     val out = PreviewLoad()
     var input: InputStream? = null
+    fun pairedFallback(reason: String): PreviewLoad {
+        if (pairedJpegPath.isEmpty() || !File(pairedJpegPath).isFile) return out
+        val pj = loadIndependentJpegPreview(cr, pairedJpegPath, "")
+        if (pj.bitmap != null) {
+            return PreviewLoad(
+                bitmap = pj.bitmap, status = "paired_jpeg_fallback",
+                detail = "paired_jpeg_fallback · $reason · ${pj.detail}",
+                orientation = pj.orientation, width = pj.width, height = pj.height,
+                ms = SystemClock.elapsedRealtime() - t0,
+            )
+        }
+        return PreviewLoad(
+            status = "paired_jpeg_fallback_error",
+            detail = "paired_jpeg_fallback · $reason · ${pj.detail}",
+            orientation = pj.orientation, ms = SystemClock.elapsedRealtime() - t0,
+        )
+    }
     try {
         val first = cr.openInputStream(uri) ?: return out.copy(detail = "无法打开 DNG URI")
         input = first
@@ -367,10 +392,19 @@ private fun loadDngEmbeddedPreview(cr: android.content.ContentResolver, uri: Uri
         }
         out.copy(orientation = ori, width = width, height = height)
         val resolved = PreviewLoad(orientation = ori, width = width, height = height)
-        if (comp == 1 || (comp == 7 && (len > 8L * 1024 * 1024 || (width == 12032 && height == 9024)))) {
+        if (comp == 1) {
+            return resolved.copy(status = "single_ifd_no_embedded", width = 0, height = 0, ms = SystemClock.elapsedRealtime() - t0)
+        }
+        if (comp == 7 && (len > 8L * 1024 * 1024 || (width == 12032 && height == 9024))) {
+            val fallback = pairedFallback("IFD0 comp=7 非 JPEG，SOF3 Linear DNG 无内嵌 JPEG")
+            if (fallback.bitmap != null || fallback.status == "paired_jpeg_fallback_error") return fallback
             return resolved.copy(status = "single_ifd_no_embedded", width = 0, height = 0, ms = SystemClock.elapsedRealtime() - t0)
         }
         if (comp != 7 || off <= 0 || len <= 0 || len > 8L * 1024 * 1024) {
+            if (comp == 7) {
+                val fallback = pairedFallback("IFD0 comp=7 非 JPEG，SOF3 Linear DNG 无内嵌 JPEG")
+                if (fallback.bitmap != null || fallback.status == "paired_jpeg_fallback_error") return fallback
+            }
             return resolved.copy(detail = "IFD0 非 JPEG 内嵌预览 (comp=$comp)", ms = SystemClock.elapsedRealtime() - t0)
         }
         val second = cr.openInputStream(uri) ?: return resolved.copy(detail = "无法重新打开 DNG URI")
@@ -391,6 +425,11 @@ private fun loadDngEmbeddedPreview(cr: android.content.ContentResolver, uri: Uri
             got += r
         }
         if (got != jpg.size) return resolved.copy(detail = "内嵌 JPEG 读取不完整 $got/$len")
+        if (jpg.size < 2 || (jpg[0].toInt() and 0xff) != 0xff || (jpg[1].toInt() and 0xff) != 0xd8) {
+            val fallback = pairedFallback("IFD0 comp=7 非 JPEG，SOF3 Linear DNG 无内嵌 JPEG")
+            if (fallback.bitmap != null || fallback.status == "paired_jpeg_fallback_error") return fallback
+            return resolved.copy(detail = "IFD0 非 JPEG 内嵌预览 (comp=$comp)", ms = SystemClock.elapsedRealtime() - t0)
+        }
         var bm = BitmapFactory.decodeByteArray(jpg, 0, jpg.size) ?: return resolved.copy(detail = "内嵌 JPEG 解码失败")
         val m = rotateMatrix(ori)
         if (m != null) {
@@ -538,7 +577,11 @@ private fun formatQuickStats(rec: QuickReviewRecord): String {
     if (rec.linearFactor > 0) {
         return buildString {
             append(rec.rawComputeLabel).append('\n')
-            append("RGB16 chunky · Compression 1 · 非 SOF3 压缩（无 SOF3 倍率）\n")
+            if (rec.compression == 7) {
+                append(String.format(Locale.US, "RGB16 chunky · SOF3 ON · %.2f× · 省 %.1f%%\n", rec.compressionRatio, rec.savingPct))
+            } else {
+                append("RGB16 chunky · Compression 1 · 非 SOF3 压缩（无 SOF3 倍率）\n")
+            }
             append("LinearRaw · ").append(rec.linearOutW).append('×').append(rec.linearOutH).append(" · ")
             append(if (rec.stackFrames > 1) "静态平均 ${rec.stackFrames} 帧" else "单帧 Pixel Binning").append('\n')
             append("ISO ").append(rec.iso).append("   SHUTTER ").append(quickShutterText(rec.exposureNs))
@@ -546,7 +589,11 @@ private fun formatQuickStats(rec: QuickReviewRecord): String {
             append("WB ").append(rec.wbMode).append(' ').append(rec.wbKelvin).append("K / tint ")
             append(String.format(Locale.US, "%+d", rec.wbTint)).append("   CROP ").append(rec.cropAspect)
             append("   LOOK ").append(quickLookLabel(rec.look)).append('\n')
-            append(String.format(Locale.US, "LINEAR DNG · %.2f MB · 1.00× storage · totalSaveMs=%d · LSC Bayer Opcode skipped", rec.fileBytes / 1_000_000.0, rec.totalSaveMs))
+            if (rec.compression == 7) {
+                append(String.format(Locale.US, "LINEAR DNG · %.2f MB · %.2f× storage · totalSaveMs=%d · LSC Bayer Opcode skipped", rec.fileBytes / 1_000_000.0, rec.compressionRatio, rec.totalSaveMs))
+            } else {
+                append(String.format(Locale.US, "LINEAR DNG · %.2f MB · 1.00× storage · totalSaveMs=%d · LSC Bayer Opcode skipped", rec.fileBytes / 1_000_000.0, rec.totalSaveMs))
+            }
         }
     }
     if (!rec.hasStats) {
@@ -859,13 +906,15 @@ fun QuickReviewScreen(
         val pl = withContext(Dispatchers.IO) {
             if (independentJpeg) loadIndependentJpegPreview(activity.contentResolver, rec.jpegPath, rec.jpegUri)
             else if (rec.dngUri.isEmpty()) PreviewLoad(status = "no_uri", detail = "无 DNG URI")
-            else loadDngEmbeddedPreview(activity.contentResolver, Uri.parse(rec.dngUri))
+            else loadDngEmbeddedPreview(activity.contentResolver, Uri.parse(rec.dngUri), rec.jpegPath)
         }
         preview = pl
         loading = false
         if (pl.orientation > 0) previewOrientation = pl.orientation
         fitReadout = if (pl.bitmap != null && independentJpeg) {
             "独立 JPEG 全分辨率预览 ${pl.width}×${pl.height} · loadPreviewMs=${pl.ms} · 双击进入 100% 验焦"
+        } else if (pl.bitmap != null && pl.status == "paired_jpeg_fallback") {
+            "来源 paired_jpeg_fallback · 配对 JPEG 缩放预览 ${pl.width}×${pl.height} · loadPreviewMs=${pl.ms} · 双击进入 100% 验焦"
         } else if (pl.bitmap != null) {
             "IFD0 内嵌预览 ${pl.width}×${pl.height} · loadPreviewMs=${pl.ms} · 双击图像进入 100% 验焦"
         } else {
@@ -1104,7 +1153,11 @@ fun QuickReviewScreen(
                     } else if (!zoom100 && pv != null) {
                         Image(
                             bitmap = remember(pv) { pv.asImageBitmap() },
-                            contentDescription = if (independentJpeg) "独立全分辨率 JPEG 预览" else "DNG IFD0 内嵌预览",
+                            contentDescription = when {
+                                independentJpeg -> "独立全分辨率 JPEG 预览"
+                                preview?.status == "paired_jpeg_fallback" -> "配对 JPEG 缩放回退预览"
+                                else -> "DNG IFD0 内嵌预览"
+                            },
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
