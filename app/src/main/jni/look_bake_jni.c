@@ -12,18 +12,18 @@
  *  - mode 2 (grain_y): pure Y-plane fast path. Only luma bytes are rewritten; U/V are never read
  *    or written and no YUV<->RGB conversion happens.
  *  - mode 0/1 fused: grade_pixel computes oy, then adds the same luma delta before quantisation.
- *  - Stateless non-periodic two-layer value noise: every integer lattice corner is evaluated
- *    directly by the same float hash used in GRAIN_AGSL, with smoothstep interpolation. There is
- *    no lattice table, no malloc and no per-call scratch: grain memory is O(1) / zero heap bytes,
- *    independent of frequency, frame size or seed.
+ *  - Stateless non-periodic three-layer rotated equilateral-triangle 2D Simplex noise. Each layer
+ *    evaluates three triangular vertices through a radial kernel (R^2 = 0.5) and the pure-float
+ *    two-round cross hash shared line-for-line with GRAIN_AGSL. There is no lattice table, no
+ *    malloc and no per-call scratch: grain memory is O(1) / zero heap bytes, independent of
+ *    frequency, frame size or seed.
  *  - Short-edge normalised frequencies: both ~1080p preview and 12032x9024 JPEG use cells as a
- *    fraction of min(width,height).
+ *    fraction of min(width,height); three rotated layers avoid axis-aligned square cells.
  *  - Asymmetric BT.601 Y weight: smooth shadow rise, midtone plateau, fast highlight roll-off.
- *  - Symmetric zero-mean: each uniform hash is mapped by the odd function h -> 2h-1 around 0.5,
- *    so the lattice distribution is symmetric about zero and its expected mean is exactly zero
- *    without any fitted DC term. Large seeds are reduced to 24 fractional bits before use, so
- *    random 32-bit seeds cannot collapse the float hash. Output is clamped only by the final
- *    0..255 quantiser.
+ *  - Symmetric zero-mean: the cross hash returns 2*fract(...)-1, an odd mapping around zero.
+ *    Large seeds are reduced to 24 fractional bits, multiplied by 1021 and added to each layer's
+ *    salt before fract(), so adjacent seeds such as 0 and 1 still produce distinct offsets in
+ *    float32. Output is clamped only by the final 0..255 quantiser.
  */
 #include <jni.h>
 #include <stdint.h>
@@ -40,8 +40,10 @@
 #define BAKE_MAX_THREADS 8
 #define BAKE_MAX_SIZE 33
 
-#define GRAIN_LAYERS 2
-#define GRAIN_LATTICE_BIAS 1024.0f
+#define GRAIN_LAYERS 3
+#define GRAIN_SIMPLEX_F2 0.36602540378f
+#define GRAIN_SIMPLEX_G2 0.21132486540f
+#define GRAIN_SIMPLEX_GAIN 1.635f
 
 typedef struct {
     float freq;
@@ -49,8 +51,8 @@ typedef struct {
     float offx, offy;
     float weight;
     float salt;
-    /* Precomputed fract(seed * k) terms for the stateless hash; O(1) per layer. */
-    float sx0, sy0;
+    /* Per-layer seed offset: fract(seedf * 1021 + salt). O(1) per layer. */
+    float s;
 } GrainLayer;
 
 typedef struct {
@@ -103,19 +105,26 @@ static inline float grain_fract(float v) {
 }
 
 /*
- * Float-only hash (no uint: AGSL on API 33 rejects the uint type). Two independent fractional
- * coordinate streams are multiplied by irrational constants and folded by fract(); the final
- * 80.61391 multiplier avalanches the product across [0,1). The same arithmetic is mirrored in
- * GRAIN_AGSL. Input coordinates are lattice indices up to ~5000, exactly representable in
- * highp float; seed terms are reduced to fractional offsets first, so large random 32-bit seeds
- * never multiply a huge integer and cannot collapse precision.
+ * Pure-float two-round cross hash (no uint and no sin: AGSL on API 33 rejects uint). Two rotated
+ * coordinate projections seed a cross-coupled nonlinear fold, then a second a/b cross mix and
+ * final fract() avalanche produce a symmetric value in [-1,1). The same operations and constants
+ * are mirrored line-for-line in GRAIN_AGSL. The per-layer s is already reduced with
+ * fract(seedf * 1021 + salt), keeping adjacent small seeds distinct in float32.
  */
-static inline float grain_hash_xy(float px, float py) {
-    return grain_fract((px - 2.23029f) * (py + 2.27309f) * 80.61391f);
+static inline float grain_hash(float ix, float iy, float s) {
+    float a = grain_fract(ix * 0.3183099f + iy * 0.3678794f + s * 0.2718282f);
+    float b = grain_fract(ix * 0.1732051f - iy * 0.2236068f + s * 0.4142136f);
+    float c = grain_fract((a + 1.618034f) * (b + 2.718282f) * 17.31f);
+    float a2 = grain_fract(a + c * 7.13f + b * 3.71f);
+    float b2 = grain_fract(b + c * 11.37f + a * 5.19f);
+    return 2.0f * grain_fract((a2 * b2 + c) * 43.7585f) - 1.0f;
 }
 
-static inline float grain_fade(float t) {
-    return t * t * (3.0f - 2.0f * t);
+/* Radial simplex kernel: R^2 = 0.5, q = max(0, 0.5 - r^2), w = q^4 * 16. */
+static inline float grain_kernel(float dx, float dy) {
+    float q = 0.5f - (dx * dx + dy * dy);
+    q = q > 0.0f ? q : 0.0f;
+    return q * q * q * q * 16.0f;
 }
 
 /* Asymmetric perceptual weight on BT.601 Y in [0,1]: zero at black, plateau 0.16..0.76, zero at >=0.90. */
@@ -139,17 +148,17 @@ static inline float grain_amp_for(int strength, int size) {
 }
 
 static inline float grain_u(const GrainLayer *l, float x, float y, float invShort) {
-    return ((x * l->ca - y * l->sa) * invShort * l->freq) + l->offx + GRAIN_LATTICE_BIAS;
+    return ((x * l->ca - y * l->sa) * invShort * l->freq) + l->offx;
 }
 
 static inline float grain_v(const GrainLayer *l, float x, float y, float invShort) {
-    return ((x * l->sa + y * l->ca) * invShort * l->freq) + l->offy + GRAIN_LATTICE_BIAS;
+    return ((x * l->sa + y * l->ca) * invShort * l->freq) + l->offy;
 }
 
 /*
  * Validates the request and fills a small fixed-size stack descriptor. No heap allocation is
- * performed here or anywhere else in the grain path: lattice values are recomputed on demand by
- * grain_layer_sample()/grain_hash_xy(), so the memory footprint is O(1) regardless of frequency.
+ * performed here or anywhere else in the grain path: vertex values are recomputed on demand by
+ * grain_layer_sample()/grain_hash(), so the memory footprint is O(1) regardless of frequency.
  */
 static int grain_prepare(BakeJob *job) {
     GrainField *g = &job->grain;
@@ -164,45 +173,51 @@ static int grain_prepare(BakeJob *job) {
     g->amp = grain_amp_for(g->strength, g->size);
     g->shortSide = job->w < job->h ? job->w : job->h;
     for (int i = 0; i < 256; i++) g->weightLut[i] = grain_weight((float)i * (1.f / 255.f));
-    float f1 = g->size == 0 ? 1400.0f : 750.0f;
-    float f2 = g->size == 0 ? 2300.0f : 1250.0f;
-    /* layer 0: +0.34 rad, layer 1: -0.62 rad. Angles/offsets/salts are fixed and mirrored in AGSL. */
+    float f0 = g->size == 0 ? 1400.0f : 750.0f;
+    float f1 = g->size == 0 ? 2300.0f : 1250.0f;
+    float f2 = g->size == 0 ? 3550.0f : 1950.0f;
+    /* Three fixed rotations/offsets/salts; frequencies select fine or coarse. Mirrored in AGSL. */
     GrainLayer *l0 = &g->layers[0];
-    l0->freq = f1; l0->ca = 0.94275467f; l0->sa = 0.33348709f;
-    l0->offx = 11.3f; l0->offy = 47.9f; l0->weight = 0.78f; l0->salt = 0.0f;
+    l0->freq = f0; l0->ca = 0.94275467f; l0->sa = 0.33348709f;
+    l0->offx = 11.3f; l0->offy = 47.9f; l0->weight = 0.50f; l0->salt = 0.0f;
     GrainLayer *l1 = &g->layers[1];
-    l1->freq = f2; l1->ca = 0.81387846f; l1->sa = -0.58103516f;
-    l1->offx = 73.7f; l1->offy = 19.1f; l1->weight = 0.30f; l1->salt = 0.61803399f;
+    l1->freq = f1; l1->ca = -0.30901699f; l1->sa = 0.95105652f;
+    l1->offx = 73.7f; l1->offy = 19.1f; l1->weight = 0.38f; l1->salt = 0.61803399f;
+    GrainLayer *l2 = &g->layers[2];
+    l2->freq = f2; l2->ca = -0.80901699f; l2->sa = -0.58778525f;
+    l2->offx = 37.1f; l2->offy = 91.7f; l2->weight = 0.28f; l2->salt = 0.38196601f;
     for (int k = 0; k < GRAIN_LAYERS; k++) {
         GrainLayer *l = &g->layers[k];
-        float s = g->seedf + l->salt;
-        l->sx0 = grain_fract(s * 12.9898f);
-        l->sy0 = grain_fract(s * 78.233f);
+        l->s = grain_fract(g->seedf * 1021.0f + l->salt);
     }
     return 0;
 }
 
 /*
- * Stateless bilinear value-noise lookup at the four integer lattice corners of (u,v).
- * Algebraically identical to four direct grain_hash_xy corner evaluations, but shares the x/y coordinate
- * fractions between corners: moving ix or iy by one only adds 0.1031 modulo one. Every corner
- * maps its uniform hash through h -> 2h-1 (odd, symmetric, expected zero). No memory read other
- * than the fixed GrainLayer descriptor and no per-pixel state.
+ * Stateless 2D Simplex sample at rotated/scaled layer coordinates (x,y). Skew to an equilateral
+ * triangle lattice, locate the simplex and sum its three vertices with radial kernel weights:
+ * (w0*h(i,j,s) + w1*h(i+i1,j+j1,s) + w2*h(i+1,j+1,s)). No square-grid corners, no tables, no
+ * memory read other than the fixed GrainLayer descriptor and no per-pixel state.
  */
-static inline float grain_layer_sample(const GrainLayer *l, float u, float v) {
-    float fu = floorf(u), fv = floorf(v);
-    float sx = grain_fade(u - fu), sy = grain_fade(v - fv);
-    float px0 = grain_fract(fu * 0.1031f + l->sx0);
-    float py0 = grain_fract(fv * 0.1031f + l->sy0);
-    float px1 = grain_fract(px0 + 0.1031f);
-    float py1 = grain_fract(py0 + 0.1031f);
-    float a = 2.0f * grain_hash_xy(px0, py0) - 1.0f;
-    float b = 2.0f * grain_hash_xy(px1, py0) - 1.0f;
-    float c = 2.0f * grain_hash_xy(px0, py1) - 1.0f;
-    float d = 2.0f * grain_hash_xy(px1, py1) - 1.0f;
-    float top = a + (b - a) * sx;
-    float bot = c + (d - c) * sx;
-    return top + (bot - top) * sy;
+static inline float grain_layer_sample(const GrainLayer *l, float x, float y) {
+    float t = (x + y) * GRAIN_SIMPLEX_F2;
+    float i = floorf(x + t);
+    float j = floorf(y + t);
+    float tt = (i + j) * GRAIN_SIMPLEX_G2;
+    float x0 = x - (i - tt);
+    float y0 = y - (j - tt);
+    float i1 = x0 > y0 ? 1.0f : 0.0f;
+    float j1 = x0 > y0 ? 0.0f : 1.0f;
+    float x1 = x0 - i1 + GRAIN_SIMPLEX_G2;
+    float y1 = y0 - j1 + GRAIN_SIMPLEX_G2;
+    float x2 = x0 - 1.0f + 2.0f * GRAIN_SIMPLEX_G2;
+    float y2 = y0 - 1.0f + 2.0f * GRAIN_SIMPLEX_G2;
+    float w0 = grain_kernel(x0, y0);
+    float w1 = grain_kernel(x1, y1);
+    float w2 = grain_kernel(x2, y2);
+    return w0 * grain_hash(i, j, l->s)
+            + w1 * grain_hash(i + i1, j + j1, l->s)
+            + w2 * grain_hash(i + 1.0f, j + 1.0f, l->s);
 }
 
 static inline float grain_noise(const BakeJob *job, int x, int y) {
@@ -216,7 +231,7 @@ static inline float grain_noise(const BakeJob *job, int x, int y) {
         float v = grain_v(l, px, py, invShort);
         sum += l->weight * grain_layer_sample(l, u, v);
     }
-    return sum;
+    return sum * GRAIN_SIMPLEX_GAIN;
 }
 
 static inline float grain_delta(const BakeJob *job, int x, int y, float oyf) {
@@ -332,8 +347,8 @@ static void *bake_worker(void *arg) {
 
 /*
  * mode 2: only the first w*h bytes (Y) are touched; U/V are never read or written.
- * Coordinates advance incrementally along each row and the asymmetric weight is a 256-entry
- * LUT, keeping the pure-luma path well below the colour-matrix grade cost.
+ * Coordinates advance incrementally along each row (all three Simplex layers) and the asymmetric
+ * weight is a 256-entry LUT, keeping the pure-luma path well below the colour-matrix grade cost.
  */
 static void *grain_y_worker(void *arg) {
     BakeJob *job = (BakeJob *)arg;
@@ -341,9 +356,12 @@ static void *grain_y_worker(void *arg) {
     uint8_t *nv = job->nv;
     const GrainField *g = &job->grain;
     const float invShort = 1.0f / (float)g->shortSide;
-    const GrainLayer *l0 = &g->layers[0], *l1 = &g->layers[1];
-    const float du0 = l0->ca * invShort * l0->freq, dv0 = l0->sa * invShort * l0->freq;
-    const float du1 = l1->ca * invShort * l1->freq, dv1 = l1->sa * invShort * l1->freq;
+    const GrainLayer *layers = g->layers;
+    float du[GRAIN_LAYERS], dv[GRAIN_LAYERS];
+    for (int k = 0; k < GRAIN_LAYERS; k++) {
+        du[k] = layers[k].ca * invShort * layers[k].freq;
+        dv[k] = layers[k].sa * invShort * layers[k].freq;
+    }
     const float amp = g->amp;
     for (;;) {
         int y = __sync_fetch_and_add(&job->nextRow, 1);
@@ -351,26 +369,30 @@ static void *grain_y_worker(void *arg) {
         uint8_t *row = nv + (size_t)y * (size_t)w;
         const float py = (float)y + 0.5f;
         const float px0 = 0.5f;
-        float u0 = (px0 * l0->ca - py * l0->sa) * invShort * l0->freq + l0->offx + GRAIN_LATTICE_BIAS;
-        float v0 = (px0 * l0->sa + py * l0->ca) * invShort * l0->freq + l0->offy + GRAIN_LATTICE_BIAS;
-        float u1 = (px0 * l1->ca - py * l1->sa) * invShort * l1->freq + l1->offx + GRAIN_LATTICE_BIAS;
-        float v1 = (px0 * l1->sa + py * l1->ca) * invShort * l1->freq + l1->offy + GRAIN_LATTICE_BIAS;
+        float u[GRAIN_LAYERS], v[GRAIN_LAYERS];
+        for (int k = 0; k < GRAIN_LAYERS; k++) {
+            const GrainLayer *l = &layers[k];
+            u[k] = (px0 * l->ca - py * l->sa) * invShort * l->freq + l->offx;
+            v[k] = (px0 * l->sa + py * l->ca) * invShort * l->freq + l->offy;
+        }
         for (int x = 0; x < w; x++) {
             float wgt = g->weightLut[row[x]];
             if (wgt > 0.f) {
-                float n0 = grain_layer_sample(l0, u0, v0);
-                float n1 = grain_layer_sample(l1, u1, v1);
-                float delta = amp * wgt * (l0->weight * n0 + l1->weight * n1);
+                float sum = 0.f;
+                for (int k = 0; k < GRAIN_LAYERS; k++)
+                    sum += layers[k].weight * grain_layer_sample(&layers[k], u[k], v[k]);
+                float delta = amp * wgt * (sum * GRAIN_SIMPLEX_GAIN);
                 row[x] = to_u8((float)row[x] + delta);
             }
-            u0 += du0; v0 += dv0; u1 += du1; v1 += dv1;
+            for (int k = 0; k < GRAIN_LAYERS; k++) { u[k] += du[k]; v[k] += dv[k]; }
             if ((x & 127) == 127) {
                 /* Re-anchor every 128 pixels so float accumulation cannot drift along a row. */
                 float nx = (float)(x + 1) + 0.5f;
-                u0 = (nx * l0->ca - py * l0->sa) * invShort * l0->freq + l0->offx + GRAIN_LATTICE_BIAS;
-                v0 = (nx * l0->sa + py * l0->ca) * invShort * l0->freq + l0->offy + GRAIN_LATTICE_BIAS;
-                u1 = (nx * l1->ca - py * l1->sa) * invShort * l1->freq + l1->offx + GRAIN_LATTICE_BIAS;
-                v1 = (nx * l1->sa + py * l1->ca) * invShort * l1->freq + l1->offy + GRAIN_LATTICE_BIAS;
+                for (int k = 0; k < GRAIN_LAYERS; k++) {
+                    const GrainLayer *l = &layers[k];
+                    u[k] = (nx * l->ca - py * l->sa) * invShort * l->freq + l->offx;
+                    v[k] = (nx * l->sa + py * l->ca) * invShort * l->freq + l->offy;
+                }
             }
         }
     }

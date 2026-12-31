@@ -673,6 +673,124 @@ final class V110DebugHarness {
         return den > 0.0 ? num / den : 0.0;
     }
 
+    /** In-place radix-2 complex FFT on one strided row/column. */
+    private static void grainFft1d(double[] re, double[] im, int off, int stride, int n) {
+        for (int i = 1, j = 0; i < n; i++) {
+            int bit = n >> 1;
+            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) {
+                int a = off + i * stride, b = off + j * stride;
+                double t = re[a]; re[a] = re[b]; re[b] = t;
+                t = im[a]; im[a] = im[b]; im[b] = t;
+            }
+        }
+        for (int len = 2; len <= n; len <<= 1) {
+            double ang = -2.0 * Math.PI / len;
+            double wlenR = Math.cos(ang), wlenI = Math.sin(ang);
+            int half = len >> 1;
+            for (int i = 0; i < n; i += len) {
+                double wr = 1.0, wi = 0.0;
+                for (int j = 0; j < half; j++) {
+                    int a = off + (i + j) * stride, b = off + (i + j + half) * stride;
+                    double vr = re[b] * wr - im[b] * wi;
+                    double vi = re[b] * wi + im[b] * wr;
+                    double ur = re[a], ui = im[a];
+                    re[a] = ur + vr; im[a] = ui + vi;
+                    re[b] = ur - vr; im[b] = ui - vi;
+                    double nwr = wr * wlenR - wi * wlenI;
+                    wi = wr * wlenI + wi * wlenR;
+                    wr = nwr;
+                }
+            }
+        }
+    }
+
+    private static int grainWrap(int v, int n) {
+        int r = v % n;
+        return r < 0 ? r + n : r;
+    }
+
+    /**
+     * 2D FFT diagnostics for a square midtone noise field. Power is radially sampled at
+     * 0/22.5/.../157.5 degrees over integer radii 6..180 cycles/frame (bilinear in spectrum
+     * space), and anisotropy is max(mean directional power)/min(mean directional power).
+     * Autocorrelation is the circular inverse transform of the power spectrum, normalised by
+     * r(0,0); the reported maximum covers every signed lag whose Chebyshev length is >= 32.
+     */
+    private static JSONObject grainSpectralMetrics(byte[] out, byte[] base, int n) throws Exception {
+        int nn = n * n;
+        double[] re = new double[nn], im = new double[nn];
+        double mean = 0.0;
+        for (int i = 0; i < nn; i++) {
+            re[i] = (out[i] & 255) - (base[i] & 255);
+            mean += re[i];
+        }
+        mean /= nn;
+        for (int i = 0; i < nn; i++) re[i] -= mean;
+        for (int y = 0; y < n; y++) grainFft1d(re, im, y * n, 1, n);
+        for (int x = 0; x < n; x++) grainFft1d(re, im, x, n, n);
+        double[] power = new double[nn];
+        for (int i = 0; i < nn; i++) power[i] = re[i] * re[i] + im[i] * im[i];
+
+        JSONArray dirs = new JSONArray(), radialMeans = new JSONArray();
+        double minP = Double.MAX_VALUE, maxP = 0.0;
+        for (int k = 0; k < 8; k++) {
+            double th = k * Math.PI / 8.0;
+            double sum = 0.0;
+            int count = 0;
+            for (int r = 6; r <= 180; r++) {
+                double fx = r * Math.cos(th), fy = r * Math.sin(th);
+                int x0 = (int) Math.floor(fx), y0 = (int) Math.floor(fy);
+                double tx = fx - x0, ty = fy - y0;
+                int xa = grainWrap(x0, n), xb = grainWrap(x0 + 1, n);
+                int ya = grainWrap(y0, n), yb = grainWrap(y0 + 1, n);
+                double v = power[ya * n + xa] * (1.0 - tx) * (1.0 - ty)
+                        + power[ya * n + xb] * tx * (1.0 - ty)
+                        + power[yb * n + xa] * (1.0 - tx) * ty
+                        + power[yb * n + xb] * tx * ty;
+                sum += v;
+                count++;
+            }
+            double m = sum / count;
+            dirs.put(k * 22.5);
+            radialMeans.put(m);
+            if (m < minP) minP = m;
+            if (m > maxP) maxP = m;
+        }
+
+        double[] acRe = power.clone(), acIm = new double[nn];
+        for (int y = 0; y < n; y++) grainFft1d(acRe, acIm, y * n, 1, n);
+        for (int x = 0; x < n; x++) grainFft1d(acRe, acIm, x, n, n);
+        double ac0 = acRe[0] / nn;
+        double maxAbs = 0.0;
+        int maxDx = 0, maxDy = 0;
+        for (int dy = 0; dy < n; dy++) {
+            int sy = dy <= n / 2 ? dy : dy - n;
+            for (int dx = 0; dx < n; dx++) {
+                int sx = dx <= n / 2 ? dx : dx - n;
+                if (Math.max(Math.abs(sx), Math.abs(sy)) < 32) continue;
+                double r = Math.abs((acRe[dy * n + dx] / nn) / ac0);
+                if (r > maxAbs) { maxAbs = r; maxDx = sx; maxDy = sy; }
+            }
+        }
+        JSONObject o = new JSONObject();
+        o.put("fftSize", n);
+        o.put("meanDelta", mean);
+        o.put("fftRadialBandMin", 6);
+        o.put("fftRadialBandMax", 180);
+        o.put("fft8DirectionsDeg", dirs);
+        o.put("fft8DirectionMeanPower", radialMeans);
+        o.put("fft8MinDirectionPower", minP);
+        o.put("fft8MaxDirectionPower", maxP);
+        o.put("fft8Anisotropy", maxP / minP);
+        o.put("autocorrMinLagChebyshev", 32);
+        o.put("autocorrMaxAbsLagGe32", maxAbs);
+        o.put("autocorrMaxAbsLagDx", maxDx);
+        o.put("autocorrMaxAbsLagDy", maxDy);
+        return o;
+    }
+
     /** Copies a luma-only crop out of an NV21 frame. */
     private static byte[] cropLuma(byte[] src, int srcW, int x0, int y0, int cw, int ch) {
         byte[] out = new byte[cw * ch];
@@ -739,6 +857,23 @@ final class V110DebugHarness {
                 int seedDiff = countDifferentY(seedA1, seedB, w, h);
                 check(checks, "same_seed_reproducible", reproducible, "seed=111 equal=" + reproducible);
                 check(checks, "different_seed_changes_grain_positions", s3 >= 0 && seedDiff > w * h / 4, "diffBytes=" + seedDiff + "/" + (w * h));
+                // Adjacent small seeds 0 and 1 must stay distinct after the 24-bit normalisation
+                // and float32 fract(seedf * 1021 + salt) layer offsets.
+                byte[] seedZero = Arrays.copyOf(midBase, midBase.length);
+                byte[] seedOne = Arrays.copyOf(midBase, midBase.length);
+                long nsSeedZero = ThymeLookBaker.nativeBakeGrainY(seedZero, w, h, 2, 1, 0L);
+                long nsSeedOne = ThymeLookBaker.nativeBakeGrainY(seedOne, w, h, 2, 1, 1L);
+                int seedDiff01 = countDifferentY(seedZero, seedOne, w, h);
+                int seedMaxAbs01 = 0;
+                for (int i = 0; i < w * h; i++) {
+                    seedMaxAbs01 = Math.max(seedMaxAbs01, Math.abs((seedZero[i] & 255) - (seedOne[i] & 255)));
+                }
+                check(checks, "adjacent_seed_zero_one_outputs_differ",
+                        nsSeedZero >= 0 && nsSeedOne >= 0 && seedDiff01 > w * h / 10 && seedMaxAbs01 > 0,
+                        "seed0NativeNs=" + nsSeedZero + " seed1NativeNs=" + nsSeedOne
+                                + " diffPixels=" + seedDiff01 + "/" + (w * h) + " maxAbsDelta=" + seedMaxAbs01);
+                metrics.put("seed0VsSeed1DiffPixels512", seedDiff01);
+                metrics.put("seed0VsSeed1MaxAbsDelta512", seedMaxAbs01);
 
                 // 4) weak < strong variance monotonic (same seed, fine).
                 byte[] weak = Arrays.copyOf(midBase, midBase.length);
@@ -750,10 +885,9 @@ final class V110DebugHarness {
                         "weakVar=" + weakSt[1] + " strongVar=" + strongSt[1] + " ratio=" + (strongSt[1] / Math.max(1e-9, weakSt[1])));
                 metrics.put("weakFineStd", weakSt[2]); metrics.put("strongFineStd", strongSt[2]);
 
-                // 5) coarse spatial autocorrelation length > fine. The new calibrated grain is
-                // tuned for a 108MP short edge (9024 px); a 512 px frame aliases both layers above
-                // Nyquist. Evaluate a central 512x512 ROI inside a 2048 px short-edge field so the
-                // normalized cells remain resolvable, then report normalized half-lengths and lag-1.
+                // 5) coarse retains stronger short-lag coherence than fine. The radial Simplex
+                // kernel decorrelates quickly, so both half-lengths are near one pixel; compare
+                // normalised lag-1 correlation (and retain half-lengths as diagnostics).
                 final int aw = 2048, ah = 2048, aroi = 512, aoff = (aw - aroi) / 2, amaxLag = 64;
                 byte[] autoBase = flatNv21(aw, ah, 125, 128, 128);
                 byte[] fine = Arrays.copyOf(autoBase, autoBase.length);
@@ -770,8 +904,8 @@ final class V110DebugHarness {
                 double coarseLag1 = autocorrAtLag(coarseRoi, flatRoi, aroi, aroi, 1);
                 double coarseLag2 = autocorrAtLag(coarseRoi, flatRoi, aroi, aroi, 2);
                 double[] coarseSt = lumaDeltaStats(coarseRoi, flatRoi, aroi, aroi);
-                check(checks, "coarse_autocorr_longer_than_fine",
-                        nsFine >= 0 && nsCoarse >= 0 && coarseLen > fineLen && coarseLag1 > fineLag1 + 0.15,
+                check(checks, "coarse_autocorr_lag1_exceeds_fine",
+                        nsFine >= 0 && nsCoarse >= 0 && coarseLag1 > 0.20 && coarseLag1 > fineLag1 + 0.15,
                         "fieldShortEdgePx=" + aw + " roi=" + aroi + " fineHalfLengthPx=" + fineLen + " coarseHalfLengthPx=" + coarseLen
                                 + " fineLag1=" + fineLag1 + " coarseLag1=" + coarseLag1);
                 metrics.put("autocorrFieldShortEdgePx", aw); metrics.put("autocorrRoiPx", aroi);
@@ -783,6 +917,30 @@ final class V110DebugHarness {
                 metrics.put("grainStatelessHash", true); metrics.put("grainLatticeTableBytes", 0);
                 metrics.put("grainHeapAllocBytes", 0);
                 fine = null; coarse = null; autoBase = null; fineRoi = null; coarseRoi = null; flatRoi = null;
+
+                // 5a) New Simplex hard assertions on a 512x512 midtone field: isotropic 2D FFT
+                // directional power (max/min <= 2.2) and no long-range correlation (max |r| <=
+                // 0.08 at every lag with Chebyshev length >= 32). Both coarse and fine are checked.
+                byte[] fineSpec = Arrays.copyOf(midBase, midBase.length);
+                long nsFineSpec = ThymeLookBaker.nativeBakeGrainY(fineSpec, w, h, 2, 0, 0L);
+                JSONObject specCoarse = grainSpectralMetrics(seedZero, midBase, w);
+                JSONObject specFine = grainSpectralMetrics(fineSpec, midBase, w);
+                double anisoCoarse = specCoarse.optDouble("fft8Anisotropy", Double.NaN);
+                double anisoFine = specFine.optDouble("fft8Anisotropy", Double.NaN);
+                double acCoarse = specCoarse.optDouble("autocorrMaxAbsLagGe32", Double.NaN);
+                double acFine = specFine.optDouble("autocorrMaxAbsLagGe32", Double.NaN);
+                double worstAniso = Math.max(anisoCoarse, anisoFine);
+                double worstAc = Math.max(acCoarse, acFine);
+                check(checks, "simplex_512_fft8_aniso_le_2_2_and_autocorr_lag32_le_0_08",
+                        nsSeedZero >= 0 && nsFineSpec >= 0 && Double.isFinite(worstAniso) && Double.isFinite(worstAc)
+                                && worstAniso <= 2.2 && worstAc <= 0.08,
+                        "coarseFft8Aniso=" + anisoCoarse + " coarseAutocorrMaxAbsLagGe32=" + acCoarse
+                                + " fineFft8Aniso=" + anisoFine + " fineAutocorrMaxAbsLagGe32=" + acFine);
+                metrics.put("simplex512StrongCoarseFftMetrics", specCoarse);
+                metrics.put("simplex512StrongFineFftMetrics", specFine);
+                metrics.put("simplexKernel", "3-layer rotated equilateral 2D Simplex, R^2=0.5, q^4*16, gain1.635");
+                metrics.put("grainHash", "pure-float two-round cross hash; seed fract(seedf*1021+salt)");
+                fineSpec = null;
 
                 // 5b) seed robustness: every random seed (including values that stressed the first
                 // float-hash draft) must keep the same midtone variance.

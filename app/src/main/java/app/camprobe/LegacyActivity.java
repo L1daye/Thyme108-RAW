@@ -304,12 +304,14 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "  return half4(half3(clamp(outColor, 0.0, 1.0)), src.a);\n" +
             "}\n";
     /**
-     * v1.3.0 GRAIN_AGSL. Same model as look_bake_jni.c: stateless float hash at integer lattice
-     * corners, smoothstep-softened value noise, two rotated layers (1400/2300 fine, 750/1250
-     * coarse cells per short edge), weights 0.78/0.30, asymmetric midtone weight and the same
-     * strength/size amplitude table. Uniform resolution supplies min(w,h) normalisation. The
-     * preview uses a fixed seed so the live image never crawls like video noise; baked JPEG uses
-     * a fresh per-shutter seed.
+     * v1.3.0 GRAIN_AGSL. Same model as look_bake_jni.c: stateless three-layer rotated
+     * equilateral-triangle 2D Simplex noise (fine 1400/2300/3550, coarse 750/1250/1950 cells per
+     * short edge), radial R^2=0.5 kernel, pure-float two-round cross hash, layer weights
+     * 0.50/0.38/0.28 and gain 1.635. Seed offsets use fract(seedf * 1021 + salt), matching the
+     * native 24-bit-normalised seed. Asymmetric BT.601 Y weight and the strength/size amplitude
+     * table are unchanged. Uniform resolution supplies min(w,h) normalisation. The preview uses a
+     * fixed seed so the live image never crawls like video noise; baked JPEG uses a fresh
+     * per-shutter seed.
      */
     private static final String GRAIN_AGSL =
             "uniform shader inputShader;\n" +
@@ -318,26 +320,31 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "uniform float grainSize;\n" +
             "uniform float grainSeed;\n" +
             "float grainFract(float v) { return v - floor(v); }\n" +
-            "float grainHash(float x, float y, float s) {\n" +
-            "  float px = grainFract(x * 0.1031 + grainFract(s * 12.9898));\n" +
-            "  float py = grainFract(y * 0.1031 + grainFract(s * 78.233));\n" +
-            "  return grainFract((px - 2.23029) * (py + 2.27309) * 80.61391);\n" +
+            "float grainHash(float ix, float iy, float s) {\n" +
+            "  float a = grainFract(ix * 0.3183099 + iy * 0.3678794 + s * 0.2718282);\n" +
+            "  float b = grainFract(ix * 0.1732051 - iy * 0.2236068 + s * 0.4142136);\n" +
+            "  float c = grainFract((a + 1.618034) * (b + 2.718282) * 17.31);\n" +
+            "  float a2 = grainFract(a + c * 7.13 + b * 3.71);\n" +
+            "  float b2 = grainFract(b + c * 11.37 + a * 5.19);\n" +
+            "  return 2.0 * grainFract((a2 * b2 + c) * 43.7585) - 1.0;\n" +
             "}\n" +
-            "float grainValue(float ix, float iy, float seed) {\n" +
-            "  return 2.0 * grainHash(ix, iy, seed) - 1.0;\n" +
+            "float grainKernel(float dx, float dy) {\n" +
+            "  float q = max(0.0, 0.5 - (dx * dx + dy * dy));\n" +
+            "  return q * q * q * q * 16.0;\n" +
             "}\n" +
-            "float grainFade(float t) { return t * t * (3.0 - 2.0 * t); }\n" +
             "float grainLayer(float2 p, float freq, float ca, float sa, float2 off, float salt, float seed, float invShort) {\n" +
-            "  float u = (p.x * ca - p.y * sa) * invShort * freq + off.x + 1024.0;\n" +
-            "  float v = (p.x * sa + p.y * ca) * invShort * freq + off.y + 1024.0;\n" +
-            "  float fu = floor(u); float fv = floor(v);\n" +
-            "  float ix = fu; float iy = fv;\n" +
-            "  float sx = grainFade(u - fu); float sy = grainFade(v - fv);\n" +
-            "  float s = seed + salt;\n" +
-            "  float a = grainValue(ix, iy, s); float b = grainValue(ix + 1.0, iy, s);\n" +
-            "  float c = grainValue(ix, iy + 1.0, s); float d = grainValue(ix + 1.0, iy + 1.0, s);\n" +
-            "  float top = a + (b - a) * sx; float bot = c + (d - c) * sx;\n" +
-            "  return top + (bot - top) * sy;\n" +
+            "  float u = (p.x * ca - p.y * sa) * invShort * freq + off.x;\n" +
+            "  float v = (p.x * sa + p.y * ca) * invShort * freq + off.y;\n" +
+            "  float t = (u + v) * 0.36602540378;\n" +
+            "  float i = floor(u + t); float j = floor(v + t);\n" +
+            "  float tt = (i + j) * 0.21132486540;\n" +
+            "  float x0 = u - (i - tt); float y0 = v - (j - tt);\n" +
+            "  float i1 = x0 > y0 ? 1.0 : 0.0; float j1 = x0 > y0 ? 0.0 : 1.0;\n" +
+            "  float x1 = x0 - i1 + 0.21132486540; float y1 = y0 - j1 + 0.21132486540;\n" +
+            "  float x2 = x0 - 1.0 + 2.0 * 0.21132486540; float y2 = y0 - 1.0 + 2.0 * 0.21132486540;\n" +
+            "  float w0 = grainKernel(x0, y0); float w1 = grainKernel(x1, y1); float w2 = grainKernel(x2, y2);\n" +
+            "  float s = grainFract(seed * 1021.0 + salt);\n" +
+            "  return w0 * grainHash(i, j, s) + w1 * grainHash(i + i1, j + j1, s) + w2 * grainHash(i + 1.0, j + 1.0, s);\n" +
             "}\n" +
             "float grainWeight(float y) {\n" +
             "  if (y <= 0.0 || y >= 1.0) return 0.0;\n" +
@@ -354,13 +361,16 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "  float shortSide = max(min(resolution.x, resolution.y), 1.0);\n" +
             "  float invShort = 1.0 / shortSide;\n" +
             "  bool fine = grainSize < 0.5;\n" +
-            "  float f1 = fine ? 1400.0 : 750.0;\n" +
-            "  float f2 = fine ? 2300.0 : 1250.0;\n" +
+            "  float f0 = fine ? 1400.0 : 750.0;\n" +
+            "  float f1 = fine ? 2300.0 : 1250.0;\n" +
+            "  float f2 = fine ? 3550.0 : 1950.0;\n" +
             "  float amp = grainStrength < 1.5 ? (fine ? 5.0 : 5.2) : (fine ? 11.5 : 12.0);\n" +
             "  float seed = grainSeed;\n" +
-            "  float n1 = grainLayer(coord, f1, 0.94275467, 0.33348709, float2(11.3, 47.9), 0.0, seed, invShort);\n" +
-            "  float n2 = grainLayer(coord, f2, 0.81387846, -0.58103516, float2(73.7, 19.1), 0.61803399, seed, invShort);\n" +
-            "  float delta = amp * w * (0.78 * n1 + 0.30 * n2) / 255.0;\n" +
+            "  float n0 = grainLayer(coord, f0, 0.94275467, 0.33348709, float2(11.3, 47.9), 0.0, seed, invShort);\n" +
+            "  float n1 = grainLayer(coord, f1, -0.30901699, 0.95105652, float2(73.7, 19.1), 0.61803399, seed, invShort);\n" +
+            "  float n2 = grainLayer(coord, f2, -0.80901699, -0.58778525, float2(37.1, 91.7), 0.38196601, seed, invShort);\n" +
+            "  float sum = 0.50 * n0 + 0.38 * n1 + 0.28 * n2;\n" +
+            "  float delta = amp * w * (sum * 1.635) / 255.0;\n" +
             "  rgb = clamp(rgb + float3(delta), 0.0, 1.0);\n" +
             "  return half4(half3(rgb), src.a);\n" +
             "}\n";
