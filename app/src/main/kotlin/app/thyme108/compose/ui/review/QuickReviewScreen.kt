@@ -1,5 +1,7 @@
 package app.thyme108.compose.ui.review
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
@@ -39,8 +41,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -66,6 +73,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -285,6 +293,19 @@ private data class DeleteResult(
     val ok: Boolean, val deletedMedia: Int, val deletedPrivate: Int,
     val dngOk: Boolean, val jpgOk: Boolean, val privOk: Boolean,
 )
+
+private const val SPEKTRA_LAB_PACKAGE = "app.spektralab"
+private const val SPEKTRA_LAB_MIME_DNG = "image/x-adobe-dng"
+private const val SPEKTRA_LAB_MIME_FALLBACK = "image/*"
+private const val SPEKTRA_LAB_UNAVAILABLE =
+    "未安装 SpektraLab（包名 app.spektralab），安装后即可一键传送 108MP DNG 进行物理光谱显影"
+
+/** Explicit external darkroom handoff: SpektraLab accepts only ACTION_VIEW + content:// + image MIME. */
+private fun buildSpektraLabIntent(dngUri: String, mime: String): Intent =
+    Intent(Intent.ACTION_VIEW)
+        .setPackage(SPEKTRA_LAB_PACKAGE)
+        .setDataAndType(Uri.parse(dngUri), mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
 private fun rotateMatrix(ori: Int): android.graphics.Matrix? {
     val m = android.graphics.Matrix()
@@ -733,8 +754,54 @@ fun QuickReviewScreen(
     var confirmVisible by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var lastDeleteError by remember { mutableStateOf("") }
+    var spektraNotice by remember { mutableStateOf<String?>(null) }
+    var spektraLastResult by remember { mutableStateOf("idle") }
+    var spektraLastType by remember { mutableStateOf("") }
     val rawW = 12032
     val rawH = 9024
+    val hasRealDng = !rec.jpegOnly && rec.dngUri.isNotEmpty()
+
+    fun spektraUnavailable(reason: String) {
+        spektraLastResult = reason
+        spektraNotice = SPEKTRA_LAB_UNAVAILABLE
+        readout = "SpektraLab 不可用 · $reason · 未传送任何文件"
+        Log.i("THYME108", "SPEKTRA_LAUNCH result=$reason package=$SPEKTRA_LAB_PACKAGE action=${Intent.ACTION_VIEW} dngUri=${rec.dngUri}")
+    }
+
+    fun launchSpektraLabWash() {
+        if (!hasRealDng) {
+            readout = "仅 DNG 支持外部暗房冲洗"
+            return
+        }
+        val pm = activity.packageManager
+        var mime = SPEKTRA_LAB_MIME_DNG
+        var intent = buildSpektraLabIntent(rec.dngUri, mime)
+        if (intent.resolveActivity(pm) == null) {
+            mime = SPEKTRA_LAB_MIME_FALLBACK
+            intent = buildSpektraLabIntent(rec.dngUri, mime)
+        }
+        spektraLastType = mime
+        if (intent.resolveActivity(pm) == null) {
+            spektraUnavailable("no_activity")
+            return
+        }
+        try {
+            activity.startActivity(intent)
+            spektraLastResult = "launched"
+            spektraNotice = null
+            readout = "已请求 SpektraLab 冲洗 · ACTION_VIEW · $mime · 只读 URI 授权"
+            Log.i(
+                "THYME108",
+                "SPEKTRA_LAUNCH result=launched action=${intent.action} package=${intent.`package`} " +
+                    "type=${intent.type} data=${intent.data} flags=0x${Integer.toHexString(intent.flags)} " +
+                    "grantRead=${(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0}"
+            )
+        } catch (e: ActivityNotFoundException) {
+            spektraUnavailable("activity_not_found")
+        } catch (e: SecurityException) {
+            spektraUnavailable("security_exception")
+        }
+    }
 
     val statsText = remember(rec) { formatQuickStats(rec) }
     val pathsText = remember(rec) { formatQuickPaths(rec) }
@@ -856,6 +923,14 @@ fun QuickReviewScreen(
             .put("regionWidth", regionW).put("regionHeight", regionH)
             .put("pinch", pinch).put("confirmVisible", confirmVisible).put("deleting", deleting)
             .put("lastDeleteError", lastDeleteError)
+            .put("spektraButtonVisible", true).put("spektraDngAvailable", hasRealDng)
+            .put("spektraButtonEnabled", hasRealDng && !deleting)
+            .put("spektraButtonText", if (hasRealDng) "用 SpektraLab 冲洗" else "仅 DNG 支持外部暗房冲洗")
+            .put("spektraAction", Intent.ACTION_VIEW).put("spektraPackage", SPEKTRA_LAB_PACKAGE)
+            .put("spektraMimePreferred", SPEKTRA_LAB_MIME_DNG).put("spektraMimeFallback", SPEKTRA_LAB_MIME_FALLBACK)
+            .put("spektraFlagGrantReadUriPermission", Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .put("spektraLastType", spektraLastType).put("spektraLastResult", spektraLastResult)
+            .put("spektraNotice", spektraNotice ?: "")
         QuickReviewUi.publishSnapshot(info.toString())
     }
 
@@ -1087,6 +1162,19 @@ fun QuickReviewScreen(
                     }
                 }
 
+                Spacer(Modifier.height((6f * unit).dp))
+                QuickReviewPillButton(
+                    text = if (hasRealDng) "用 SpektraLab 冲洗" else "仅 DNG 支持外部暗房冲洗",
+                    leadingIcon = if (hasRealDng) Icons.Filled.Science else null,
+                    bg = if (hasRealDng) cs.tertiaryContainer else cs.surfaceContainerHighest.copy(alpha = .55f),
+                    fg = if (hasRealDng) cs.onTertiaryContainer else cs.onSurfaceVariant.copy(alpha = .72f),
+                    fontSize = (12.4f * unit).sp,
+                    radius = (18f * unit).dp,
+                    modifier = Modifier.fillMaxWidth().height((40f * unit).dp),
+                    enabled = hasRealDng && !deleting,
+                    description = if (hasRealDng) "用 SpektraLab 冲洗：以只读权限把真实 DNG 传送给 app.spektralab" else "仅 DNG 支持外部暗房冲洗",
+                ) { launchSpektraLabWash() }
+
                 // Parameter card
                 Column(
                     Modifier.fillMaxWidth().padding(top = (9f * unit).dp)
@@ -1247,6 +1335,36 @@ fun QuickReviewScreen(
                 }
             }
         }
+        val spektraDialog = spektraNotice
+        if (spektraDialog != null) {
+            AlertDialog(
+                onDismissRequest = { spektraNotice = null },
+                containerColor = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
+                title = {
+                    Text(
+                        "需要 SpektraLab",
+                        color = cs.onSurface,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
+                    Text(
+                        spektraDialog,
+                        color = cs.onSurfaceVariant,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 13.2.sp,
+                        lineHeight = 19.sp,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { spektraNotice = null }) {
+                        Text("知道了", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -1258,6 +1376,7 @@ private fun QuickReviewPillButton(
     fontSize: androidx.compose.ui.unit.TextUnit,
     radius: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
     enabled: Boolean = true,
     description: String = text,
     onClick: () -> Unit,
@@ -1276,12 +1395,27 @@ private fun QuickReviewPillButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text, color = fg, fontSize = fontSize, lineHeight = fontSize * 1.12f,
-            fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    leadingIcon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text, color = fg, fontSize = fontSize, lineHeight = fontSize * 1.12f,
+                fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = if (leadingIcon == null) 4.dp else 0.dp),
+            )
+        }
     }
 }
 

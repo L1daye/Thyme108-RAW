@@ -76,7 +76,53 @@ their published artifacts. No third-party source code is copied into this
 repository.
 
 =====================================================================
-3. Components intentionally not distributed
+3. spektrafilm spectral LUT assets (CC BY-SA 4.0)
+====================================================================
+
+The read-only spectral film LUT pack under app/src/main/assets/luts/ is
+derived from spektrafilm profiles and its LUT exporter:
+
+  Author: Andrea Volpato
+  Source: https://github.com/andreavolpato/spektrafilm
+  Baked upstream commit: 3bb2c2d2801ff68b92019cf1dbcbb133d60832bc
+  License: Creative Commons Attribution-ShareAlike 4.0 International
+           (CC BY-SA 4.0)
+
+Upstream publishes its film profiles, LUTs and direct derivatives under
+CC BY-SA 4.0 in SPEKTRAFILM_LICENSE.txt. That file is copied byte-for-byte,
+without modification, to LICENSE-SPEKTRAFILM.txt at the repository root and
+to app/src/main/assets/luts/LICENSE-SPEKTRAFILM.txt. Its SHA-256 is
+7a492239d6c6dd419f5ab730e43501bf7c2bcf6465003ca1f89ee62854f6b7e3.
+
+The following eight files are direct derivative works (baked offline from
+the upstream spectral model, not supplied by the upstream repository):
+
+  builtin_fuji_provia_100f.cube  (Fujifilm Provia 100F, reversal, direct scan)
+  builtin_fuji_velvia_100.cube   (Fujifilm Velvia 100, reversal, direct scan)
+  builtin_fuji_pro_400h.cube     (Fujifilm Pro 400H + Crystal Archive Type II)
+  builtin_fuji_c200.cube         (Fujifilm C200 + Crystal Archive Type II)
+  builtin_kodak_portra_400.cube  (Kodak Portra 400 + Endura Premier)
+  builtin_kodak_vision3_250d.cube (Kodak Vision3 250D + Kodak Vision 2383)
+  builtin_kodak_gold_200.cube    (Kodak Gold 200 + Endura Premier)
+  builtin_kodak_vision3_500t.cube (Kodak Vision3 500T + Kodak Vision 2383)
+
+Modifications for this project: deterministic offline baking with
+spektrafilm 0.3.4 at 25x25x25, display-referred sRGB input and sRGB [0,1]
+output, 3.0 stops above midgray, cam16ucs output gamut compression, direct
+film scan for reversal stocks (no negative paper) and matched negative paper
+profiles for negative stocks. The comment/TITLE header of each upstream
+export was rewritten for accurate provenance; numeric LUT rows are preserved
+verbatim. app/src/main/assets/luts/manifest.json records the parameters and
+SHA-256 digests. No spektrafilm source code is vendored in this repository.
+
+These LUT assets remain under CC BY-SA 4.0. Attribution to Andrea Volpato
+and the source repository, a link to the license, and an indication of the
+modifications are required when redistributing them. The app's own original
+code/artwork remains GPL-3.0; CC BY-SA 4.0 applies to this derived LUT pack.
+Use of the author's name does not imply endorsement.
+
+====================================================================
+4. Components intentionally not distributed
 =====================================================================
 
 This repository does not contain or license the Xiaomi proprietary remosaic

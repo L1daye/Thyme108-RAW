@@ -112,6 +112,33 @@ final class V110DebugHarness {
 
             JSONObject init = new JSONObject(host.listLuts());
             result.put("initial", init);
+            int builtinCount = init.optInt("builtinCount", 0);
+            JSONArray initLuts = init.getJSONArray("luts");
+            int builtinParsed = 0, builtinReadOnly = 0, builtinCachedHits = 0;
+            String firstBuiltinId = "";
+            for (int i = 0; i < initLuts.length(); i++) {
+                JSONObject e = initLuts.getJSONObject(i);
+                if (!e.optBoolean("builtIn", false)) continue;
+                if (firstBuiltinId.isEmpty()) firstBuiltinId = e.getString("id");
+                if (e.optBoolean("readOnly", false) && e.getString("id").startsWith("builtin_")) builtinReadOnly++;
+                try {
+                    ThymeCube a = host.lutLibrary.readCubeCached(e.getString("id"));
+                    ThymeCube b = host.lutLibrary.readCubeCached(e.getString("id"));
+                    if (a != null && a == b && a.size == 25 && a.values.length == 25 * 25 * 25 * 3
+                            && e.getLong("bytes") <= ThymeCube.MAX_BYTES) builtinParsed++;
+                } catch (Throwable ignored) {}
+            }
+            int cacheSizeBefore = host.lutLibrary.cubeCacheStats().optInt("size", 0);
+            if (builtinParsed == 8 && cacheSizeBefore <= ThymeLutLibrary.CUBE_CACHE_CAPACITY) builtinCachedHits = 1;
+            check(checks, "builtin_pack_count_and_flags", builtinCount == 8 && builtinReadOnly == 8, "builtinCount=" + builtinCount + " readOnly=" + builtinReadOnly);
+            check(checks, "builtin_pack_strict_parse_lru", builtinParsed == 8 && builtinCachedHits == 1, "parsed=" + builtinParsed + " cache=" + cacheSizeBefore);
+            String firstBefore = firstBuiltinId;
+            JSONObject bro = new JSONObject(host.renameLut(firstBuiltinId, "should_not_rename"));
+            JSONObject bfa = new JSONObject(host.toggleFavoriteLut(firstBuiltinId));
+            JSONObject bmo = new JSONObject(host.moveLutOrder(firstBuiltinId, 3));
+            JSONObject bde = new JSONObject(host.deleteLut(firstBuiltinId));
+            check(checks, "builtin_readonly_mutations_rejected", !bro.optBoolean("ok") && !bfa.optBoolean("ok") && !bmo.optBoolean("ok") && !bde.optBoolean("ok")
+                    && host.lutLibrary.exists(firstBefore) && firstBefore.equals(host.lutLibrary.get(firstBefore).id), bro.toString());
             ThymeLutLibrary.Entry legacy = null;
             for (int i = 0; i < init.getJSONArray("luts").length(); i++) {
                 JSONObject e = init.getJSONArray("luts").getJSONObject(i);
@@ -153,12 +180,24 @@ final class V110DebugHarness {
             check(checks, "move_order_zero", mv.optBoolean("ok") && mv.getJSONObject("lut").optInt("order") == 0, mv.toString());
             JSONObject listBefore = new JSONObject(host.listLuts());
             JSONArray order = new JSONArray();
-            for (int i = listBefore.getJSONArray("luts").length() - 1; i >= 0; i--) order.put(listBefore.getJSONArray("luts").getJSONObject(i).getString("id"));
+            JSONArray beforeLuts = listBefore.getJSONArray("luts");
+            for (int i = beforeLuts.length() - 1; i >= 0; i--) {
+                JSONObject e = beforeLuts.getJSONObject(i);
+                if (!e.optBoolean("builtIn", false)) order.put(e.getString("id"));
+            }
             JSONObject re = new JSONObject(host.reorderLuts(order.toString()));
             JSONObject listAfter = new JSONObject(host.listLuts());
-            boolean orderOk = re.optBoolean("ok") && listAfter.getJSONArray("luts").length() == order.length();
-            for (int i = 0; orderOk && i < order.length(); i++) orderOk = order.getString(i).equals(listAfter.getJSONArray("luts").getJSONObject(i).getString("id"))
-                    && listAfter.getJSONArray("luts").getJSONObject(i).getInt("order") == i;
+            JSONArray afterLuts = listAfter.getJSONArray("luts");
+            int expectedTotal = builtinCount + order.length();
+            boolean orderOk = re.optBoolean("ok") && afterLuts.length() == expectedTotal;
+            for (int i = 0; orderOk && i < afterLuts.length(); i++) {
+                JSONObject e = afterLuts.getJSONObject(i);
+                if (i < builtinCount) orderOk = e.optBoolean("builtIn", false) && initLuts.getJSONObject(i).getString("id").equals(e.getString("id"));
+                else {
+                    int userIdx = i - builtinCount;
+                    orderOk = !e.optBoolean("builtIn", false) && order.getString(userIdx).equals(e.getString("id")) && e.getInt("order") == userIdx;
+                }
+            }
             check(checks, "reorder_full_permutation", orderOk, re.toString());
             JSONObject badOrder = new JSONObject(host.reorderLuts("[\"unknown\"]"));
             check(checks, "reorder_reject_invalid", !badOrder.optBoolean("ok"), badOrder.toString());
@@ -201,7 +240,8 @@ final class V110DebugHarness {
                 check(checks, "reject_" + f.getName(), !bad.optBoolean("ok") && host.lutLibrary.size() == stableCount, bad.optString("message"));
             }
             JSONObject manifest = new JSONObject(new String(java.nio.file.Files.readAllBytes(new File(new File(host.getFilesDir(), "luts"), "manifest.json").toPath()), StandardCharsets.UTF_8));
-            boolean fieldsOk = manifest.getJSONArray("luts").length() == stableCount;
+            int expectedUserEntries = stableCount - builtinCount;
+            boolean fieldsOk = manifest.getJSONArray("luts").length() == expectedUserEntries;
             for (int i = 0; i < manifest.getJSONArray("luts").length(); i++) {
                 JSONObject e = manifest.getJSONArray("luts").getJSONObject(i);
                 for (String key : new String[]{"id", "displayName", "fileName", "size", "bytes", "favorite", "order", "createdAt"}) if (!e.has(key)) fieldsOk = false;

@@ -146,7 +146,12 @@ private val FILTER_STRIP_FIXED_SEAT = FilterStripSeat(
 /** All four snapshot rotations deliberately share one identical framebuffer seat. */
 internal fun filterStripSeat(rotation: Int): FilterStripSeat = FILTER_STRIP_FIXED_SEAT
 
-internal data class StripLut(val id: String, val displayName: String)
+internal data class StripLut(
+    val id: String,
+    val displayName: String,
+    val builtIn: Boolean = false,
+    val shortName: String = "",
+)
 
 /** mode: 0 = original/off, 1 = built-in ColorMatrix, 2 = library .cube by id. */
 internal data class FilterStripItem(
@@ -197,7 +202,12 @@ internal fun buildFilterStripItems(luts: List<StripLut>): List<FilterStripItem> 
     STRIP_BUILTINS.forEach { (id, label) ->
         add(FilterStripItem("look:$id", 1, id, label, label))
     }
-    luts.forEachIndexed { i, lut ->
+    // Read-only spectral pack sits between the eight ColorMatrix presets and user imports.
+    luts.filter { it.builtIn }.forEach { lut ->
+        val label = lut.shortName.trim().ifEmpty { stripLutAlias(lut.displayName, 0) }
+        add(FilterStripItem("lut:${lut.id}", 2, lut.id, label, lut.displayName))
+    }
+    luts.filterNot { it.builtIn }.forEachIndexed { i, lut ->
         add(FilterStripItem("lut:${lut.id}", 2, lut.id, stripLutAlias(lut.displayName, i), lut.displayName))
     }
 }
@@ -210,7 +220,14 @@ private fun readStripLuts(activity: ComposeCameraActivity): List<StripLut> = run
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id", "")
-            if (id.isNotEmpty()) add(StripLut(id, o.optString("displayName", id)))
+            if (id.isNotEmpty()) add(
+                StripLut(
+                    id = id,
+                    displayName = o.optString("displayName", id),
+                    builtIn = o.optBoolean("builtIn", false),
+                    shortName = o.optString("shortName", ""),
+                )
+            )
         }
     }
 }.getOrDefault(emptyList())

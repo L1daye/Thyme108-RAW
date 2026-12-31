@@ -15,7 +15,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
 
-**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.3.0-beta / versionCode 22 Pre-release** 在 v1.1 滤镜/LUT/JPEG 烘焙与 v1.2 108MP mono108 Linear DNG 之上，新增富士风纯亮度有机胶片颗粒。它专注单一设备，并非通用相机应用。
+**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.3.0-beta / versionCode 22 Pre-release** 在 v1.1 滤镜/LUT/JPEG 烘焙与 v1.2 108MP mono108 Linear DNG 之上，新增富士风纯亮度有机胶片颗粒、只读八支 spektrafilm 光谱胶片 LUT 包，以及可选的 Quick Review → SpektraLab DNG 联动。它专注单一设备，并非通用相机应用。
 
 ## 目录
 
@@ -24,6 +24,7 @@
 - [滤镜预设与 LUT 库（v1.1.0-beta）](#滤镜预设与-lut-库v110beta)
 - [108MP 单通道黑白 Linear DNG（v1.2.0-beta）](#108mp-单通道黑白-linear-dngv120beta)
 - [有机胶片颗粒（v1.3.0-beta）](#有机胶片颗粒v130beta)
+- [SpektraLab 联动与光谱胶片 LUT 包（v1.3.0-beta）](#spektralab-联动与光谱胶片-lut-包v130beta)
 - [架构](#架构)
 - [Beta 版能做什么](#beta-版能做什么)
 - [截图导览](#截图导览)
@@ -205,6 +206,39 @@ neutral/red/green 为不同真实拍摄帧，因此每帧先除以同帧中性�
 - **持久化与预设**：新增 `grain_strength`（默认 off）、`grain_size`（默认 fine）、`grain_bake_jpeg`（默认 false，独立于 `look_bake_jpeg`）。三者是 schemaVersion=1 预设的可选字段，旧备份可导入，缺省回退 off/fine/false；新导出 47 字段。
 - **Mi 10S 实测（Debug v1.3.0-beta）**：原生 harness **15/15**；mode 2 U/V 逐字节差 **0**；中调 delta 标准差 强细 **4.13**、强粗 **4.32**、暗部 Y=10 **0.60**、高光 Y=240 **0**；弱<强方差单调、同 seed 可复现、异 seed 不同；九个 stress seed 的标准差均保持 **4.30–4.32**。在可分辨的 2048 像素短边场上，自相关半长为细 **1 px** / 粗 **2 px**，lag-1 为 **0.421 / 0.770**；精确 12032×9024 强粗 ROI 标准差 **4.306**、自相关半长 **8 px**、lag-1 **0.982**。8192×6144 上最终 clean 安装版实测 mode 2 **962 ms**，同颗粒融合矩阵路径 **2134 ms**（快 **2.22×**）；纯矩阵对照参考 917 ms。真机 108MP mode 2 native **1265–1355 ms**（含编码总耗时 **2.72–2.80 s**，Java 堆增量 **3.44–4.41 MB**）；旧 ddabc66 表格实现为 766–798 ms / 2.23–2.28 s——去掉全部格点分配、改为无状态重算后，以原生耗时换取 O(1) 内存，JPEG 编码耗时基本不变。真实 `jpeg_only` 文件体积相对主 off 帧变化 **−0.17% … +3.25%**，相对四张 off 帧均值 **+0.55% … +3.99%**（JPEG q95，体积克制，没有吹爆）。颗粒 shader 开启时预览 **29.3–30.1 fps**、`grainError` 为空。白墙 100% 的 k8 低通差异能量按 弱/细 → 弱/粗 → 强/细 → 强/粗 单调上升；旧版 ddabc66 在 k32/k64 的长程云团能量约减半。设置卡片已验证显示映射后的中文状态，原图加颗粒与 film_warm 串联预览均真机通过。**真实 DNG 对照**：用最终构建重拍 `dng_jpeg`（film_warm + 弱/细 + 双烘焙）与 mono108（中性 + 强/粗 + 颗粒烘焙）。常规 DNG RAW16 payload 与保留的同帧 B2 raw 临时文件逐字节相同（217,153,536 bytes，SHA-256 `94b2b763…6c145`）；IFD0 预览为未调色 `yuv_fast` RGB（267,002 bytes）。mono108 DNG RAW16 为 217,153,536 bytes（`PhotometricInterpretation=34892`），IFD0 预览为无颗粒 `mono_yuv_fast` 中性灰（258,001 bytes）。mono 配对 JPEG 带强/粗颗粒：墙面 k1/k2/k4/k8 低通标准差 **4.63 / 3.45 / 2.23 / 1.53**，IFD0 预览为 **3.98 / 2.84 / 1.81 / 1.34**，证明颗粒只留在 JPEG。
 
+## SpektraLab 联动与光谱胶片 LUT 包（v1.3.0-beta）
+
+### Quick Review → SpektraLab 外部暗房
+
+Quick Review 在原有三个操作按钮下方新增一条全宽 Material 3 胶囊按钮：烧瓶图标 + **「用 SpektraLab 冲洗」**。只有真实 DNG 记录（`dngUri` 非空且非 `jpeg_only`）才可用；仅 JPEG 时按钮置灰并显示 **「仅 DNG 支持外部暗房冲洗」**，点击不会启动任何组件。Manifest 仅追加 `<queries><package android:name="app.spektralab" /></queries>`，其余权限、导出 Activity、FileProvider 与仅回环明文配置逐项未动。
+
+点击后构造 `Intent(ACTION_VIEW)`：`setPackage("app.spektralab")`、`setDataAndType(Uri.parse(dngUri), "image/x-adobe-dng")`、`addFlags(FLAG_GRANT_READ_URI_PERMISSION)`。若精确 DNG MIME 的 `resolveActivity` 为空，再以 `image/*` 重试；捕获 `ActivityNotFoundException` / `SecurityException`。两者均不匹配时弹出主题化 M3 对话框：**「未安装 SpektraLab（包名 app.spektralab），安装后即可一键传送 108MP DNG 进行物理光谱显影」**。联动不调用 `onClose`，QuickReview 的返回、关闭与联动删除逻辑保持原样。Mi 10S 已安装 SpektraLab **v1.7.4t**，真机日志：`SPEKTRA_LAUNCH result=launched action=android.intent.action.VIEW package=app.spektralab type=image/x-adobe-dng data=content://media/external/images/media/1000070404 flags=0x1 grantRead=true`；经 MIUI 应用联动确认后，前台为 SpektraLab `MainActivity` 并显示所收 DNG 的桌面缩略图。返回后 QuickReview 记录与提示仍在，源 DNG SHA-256 未变化（`52663527…f4fc6a`）。本工作未从网络下载或安装任何第三方 APK。
+
+### 只读 spektrafilm 光谱包（CC BY-SA 4.0）
+
+APK 内置八支由 **Andrea Volpato** 的 [spektrafilm](https://github.com/andreavolpato/spektrafilm) 离线确定性烘焙的 `.cube` 衍生作品；上游精确 commit **`3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`**（spektrafilm 0.3.4）。上游以 **CC BY-SA 4.0** 发布胶片档案、LUT 及直接衍生作品，许可证原文为其 `SPEKTRAFILM_LICENSE.txt`；该文件逐字节原样复制为仓库根目录 [`LICENSE-SPEKTRAFILM.txt`](LICENSE-SPEKTRAFILM.txt)，并原样置于 `app/src/main/assets/luts/`（SHA-256 `7a492239d6c6dd419f5ab730e43501bf7c2bcf6465003ca1f89ee62854f6b7e3`）。[`NOTICE`](NOTICE) 记录作者、来源、commit、修改内容，并区分本项目原创代码/美术的 GPL-3.0 与本光谱资产包的 CC BY-SA 4.0；仓库不包含 spektrafilm 源码。
+
+| 稳定内置 id | 短名 | 胶片与冲印 |
+|---|---|---|
+| `builtin_fuji_provia_100f` | Provia | Fujifilm Provia 100F 反转片——直接透射扫描，**不套负片相纸** |
+| `builtin_fuji_velvia_100` | Velvia | Fujifilm Velvia 100 反转片——直接透射扫描，**不套负片相纸** |
+| `builtin_fuji_pro_400h` | 400H | Fujifilm Pro 400H 负片 → Crystal Archive Type II |
+| `builtin_fuji_c200` | C200 | Fujifilm C200 负片 → Crystal Archive Type II |
+| `builtin_kodak_portra_400` | Portra | Kodak Portra 400 负片 → Endura Premier |
+| `builtin_kodak_vision3_250d` | 250D | Kodak Vision3 250D 负片 → Kodak Vision 2383 |
+| `builtin_kodak_gold_200` | Gold | Kodak Gold 200 负片 → Endura Premier |
+| `builtin_kodak_vision3_500t` | 500T | Kodak Vision3 500T 负片 → Kodak Vision 2383 |
+
+八支均为 **25×25×25**、**display-referred sRGB 输入 → sRGB `[0,1]` 输出**、`1lut`、`stops_above_midgray=3.0`、`cam16ucs` 输出色域压缩，并写明 `DOMAIN_MIN 0 0 0` / `DOMAIN_MAX 1 1 1`。sRGB CCTF 解码/编码由上游导出器负责；上游对 encoded-SDR 的默认 `auto`（4.0 stops）在标准静帧上偏亮发灰，3.0 在保持接近源图平均亮度的同时保住胶片层次。上游 GUI 会对正片设置 `io.scan_film=True`，但此 commit 的 CLI builder 总是走相纸链；离线烘焙脚本只覆盖这一管线选择：反转片直接扫描胶片，负片使用匹配相纸。上游数值 LUT 行逐字保留，仅重写注释/TITLE 以准确标注来源。复现脚本、commit、许可证哈希与每支参数在证据目录；运行时只读清单为 [`app/src/main/assets/luts/manifest.json`](app/src/main/assets/luts/manifest.json)。
+
+### 集成与实测
+
+- **复用同一条管线，零重复编码。** `ThymeLutLibrary` 先读取 APK 资产清单，把内置项排在未改动的私有 `files/luts/` 用户库之前。内置读取同样走 16 表上限的 LRU `readCubeCached`、`renderLutStripPreview`、`CUBE_AGSL` GPU 预览及 `nativeBakeCube` / `nativeBakeCubeGrain`，因此 0–100% 强度、融合 O(1) 颗粒与 JPEG 烘焙自动可用，没有第二套编码器。缓存未命中时校验资产长度与 SHA-256。`builtin_*` 为保留前缀，重命名、收藏、移动/重排与删除均被拒绝；用户导入、编辑、排序、删除行为不变。预设 JSON 的 `activeLutId` 沿用既有恢复校验：存在的 `builtin_*` id 正常恢复，缺失/未知 id 回退 `off`。
+- **顺序与界面。** 展开滤镜条顺序为 **原图 → 8 款内置矩阵 → 8 支光谱胶片 → 用户 `.cube`**，短标签 `Provia / Velvia / 400H / C200 / Portra / 250D / Gold / 500T`。`SettingsLookPage` 新增紧凑四列卡 **「光谱胶片预设 · spektrafilm · CC BY-SA 4.0」**，卡内写明作者、来源仓库与许可，点击即可选中，强度、颗粒、JPEG 烘焙仍由原有控件管理。
+- **离线色调对比。** 对合成 ColorChecker 24、宇航员肤色、户外建筑/蓝天与咖啡桌面四类标准 sRGB 图逐一渲染：Provia 中性；Velvia 比 Provia 明显更饱和、蓝色更深；Pro 400H 更清透偏青绿；Portra/Gold 肤色与金黄更暖；Vision3 250D 更暗、带电影青暖调。八支在 ColorChecker 上均为 **0 真黑裁切 / 0 高光白裁切**，真实照片无高光白裁切；Vision3 暗部趾部会压暗部分本就接近纯黑的背景，这是低键胶片响应而非反转错误。对比板在证据 `crops/`。
+- **构建与真机检查。** 最终 `clean assembleRelease assembleDebug` 在 R8、`isShrinkResources=true`、`lintVitalRelease`、`buildThymeSof3 -O3` 下成功。Release APK **6,169,351 B**，较 8f2e189 基线 3,987,212 B 增加 **2,182,139 B（+54.7284%）**，仍低于 7 MiB；八个 cube、manifest 与 license 均完好打包且与源文件逐字节一致。33³ 试验原始体积 11,431,188 B（deflate 约 4.83 MB），因此采用 25³：原始 4,988,409 B，APK 内压缩 **2,154,792 B**。Release DEX 调试标记 **0 命中**、生产标记 **35**；`libthyme_sof3.so` 与 v1.3.0 基线逐字节相同（`F40A08E6…9B6BC0`）。真机内置 **8/8** 载入，严格解析 + LRU、只读拒绝均通过，缓存套件 **24/24**、颗粒套件 **15/15**；LUT 套件 **34/35**，唯一未过为当前设备状态缺少旧版 `legacy_migration_entry` 夹具，新增内置项、用户顺序与 manifest 检查全部通过。
+- **真实 108MP 证明。** 对 PC 桌面实拍六组 `dng_jpeg`：原图、Provia 100F、Pro 400H、Portra 400、Vision3 250D，以及 **Portra 400 + 强/粗 O(1) 颗粒 + JPEG 烘焙**。带色 JPEG 确实携带对应 LUT；`LOOK_JPEG_BAKE` 记录所选的 `builtin_*` id、`dngUntouched=true`、100% 强度，无颗粒光谱帧变换+编码约 3.8–4.1 s。带颗粒帧日志 `THYME_LOOK_BAKE native mode=cube+grain … grainStrength=2 grainSize=1 grainSeed=925017780 … grainStateless=1 grainAllocBytes=0`，融合 `GRAIN_JPEG_BAKE mode=1 … ok=true dngUntouched=true`（native 4612.78 ms，总计 5861.17 ms，堆增量 17.974 MB）。该 DNG RAW16 payload 为 **217,153,536 B**，SHA-256 **`da0c6e116fa42dd27bd446ebdb3f29d1997900f943c322c0d24b8bd3dc86c4a8`**，与保留的同帧 B2 raw 临时文件逐字节相同；其 IFD0 预览保持中性未调色。光滑墙面 ROI 中，100% 原始像素高通残差标准差由干净 Portra JPEG 的 **0.700** 升至带颗粒 JPEG 的 **0.951（1.359×）**；配对 100×100 的 k4 低通标准差 **1.312 → 1.598（1.218×）**，而 DNG 预览几乎不变 **5.846 → 5.952（1.018×）**。六组原始对、DNG 预览、100% 颗粒裁切与分析 JSON 全部留存证据目录；手机端测试行/文件已清理，tombstones 保持 **64/64 一致**。
+
 ## 架构
 
 | 层 | 主要路径 | 职责 |
@@ -233,7 +267,7 @@ neutral/red/green 为不同真实拍摄帧，因此每帧先除以同帧中性�
 | **曝光监看** | 六区 Rec.709 假色曝光 IRE 图例，其位置适配四个阅读方向；另有带 0/25/50/75/100% IRE 刻度的实时亮度波形卡。二者都能与水平仪、MF 放大镜同屏共享取景器。假色会暂时让位于斑马纹；峰值对焦图层始终位于最上层。 | `01`, `05` |
 | **手动对焦工具** | 拖动 `F` 标尺可显示 **3.33× 表观中心放大镜**，画面取自受租约保护的预览 ROI，松手后不久收回——它是观察辅助，不会裁切所保存的 RAW。全宽对焦标尺估算景深；在无穷远处，截图状态显示琥珀色菱形及内联说明 `景深 3.21m–∞ · ◆超焦距3.21m · 估CoC≈0.0083mm`。DOF 是光学估算，并非对场景的测量。 | `05`, `06` |
 | **计算 RAW 面板** | 原位形变展开 OFF / BIN / STACK / HDR，BIN 系数 2×2·27MP 或 3×3·12MP，以及堆叠帧数。这是上文原生 LinearRaw 的入口。最终 Release 实测：BIN 2×2；STACK3/HDR 未重拍。 | `02` |
-| **Quick Review** | 原生 Compose 叠层从真实缩略图矩形形变至全屏，提供 FIT 预览、加载状态，随后在全分辨率 JPEG 上进行 100% 区域检查与平移。三种随输出模式变化的信息卡，以及联动删除。最终 Release 视频重新演示了完整的打开 → FIT → 100% 加载/平移 → 关闭流程。 | `07`, `08`, `12` |
+| **Quick Review** | 原生 Compose 叠层从真实缩略图矩形形变至全屏，提供 FIT 预览、加载状态，随后在全分辨率 JPEG 上进行 100% 区域检查与平移。三种随输出模式变化的信息卡、联动删除，以及可选的 **用 SpektraLab 冲洗**：以 `ACTION_VIEW` + `content://` + 只读授权传送真实 DNG；仅 JPEG 时显示置灰的仅 DNG 提示。 | `07`, `08`, `10`, `12` |
 | **外观与三页设置** | 三页签：相机设置 / 专业控制 / 滤镜预设。六套深色调色板——**Iris 鸢尾、Lagoon 潮汐、Graphite 石墨、Pine 松针、Ember 赤陶、Blueprint 蓝图**——为整套 UI 重新着色。动效提供 `expressive ↔ standard` 节奏与 `fast / medium / slow` 速度；开屏速度单独设置。 | `09`, `14` |
 | **专业控制** | Blueprint 主题的 Pro 页面包括画幅标记、假色/波形图、预览 Look（黑白、暖调/冷调胶片、哑光、受支持 API 上的自定义 3D LUT；仅预览）、可选 DNG Look 元数据、校准手动 WB + 灰卡采样、AWB-L、AE-L、独立测光、最低快门、半自动 ETTR 高光保护、陀螺仪防抖提醒、三脚架稳态快门、包围对焦和计算 RAW。已实现的控制项并非都在最终 R8 包上逐项重新验收；参见限制。 | `10` |
 | **预设与 SAF** | C1–C3 保存具名参数预设。Pro 设置可通过 Android 系统文档选择器将它们导出为严格的 `schemaVersion=1` JSON，并可重新导入。Phase 5A 在重置后往返验证了一个真实 C3；导入参数与导出的 JSON 匹配，且当前相机状态保持不变。备份是普通 JSON，并非经过签名或加密的秘密数据。 | `03`, `10`（入口） |
@@ -404,4 +438,5 @@ Phase 5A 验收在 **`v1.0.0-beta` / versionCode 18**、application id `app.thym
 - **项目许可证：** [GNU General Public License v3.0](LICENSE)（GPL-3.0）。完整许可证文本位于 [`LICENSE`](LICENSE)。源码与再分发必须遵守其条款；本 Beta 不提供任何担保。
 - **版权与美术作品：** Copyright (C) 2026 **L1daye (@L1daye)**。启动器前景图、自适应图标各密度版本、`ic_thyme_splash.png`、官方 RGBA 封面美术作品及派生横幅均为项目美术作品，按 [`NOTICE`](NOTICE) 中记录的署名随本仓库发布。冷启动图标由 `app/src/main/res/raw/keep.xml` 保留；原始 RGBA 封面源图位于 [`docs/media/camera_raw_s2_final_transparent.png`](docs/media/camera_raw_s2_final_transparent.png)。
 - **第三方软件：** Jetpack Compose、Material 3 / AndroidX、Kotlin 与 Gradle 依据 Apache License 2.0 在 [`NOTICE`](NOTICE) 中署名。它们仍受各自许可证约束；本项目的 GPL 声明不会替代这些许可证。本 Git 仓库不捆绑第三方源码，也不包含 Xiaomi 专有 remosaic 库。单独托管的 KernelSU 模块包含 RAW 拍摄所需的设备专用运行时组件，不属于应用源码。
+- **spektrafilm 光谱 LUT 包（CC BY-SA 4.0）：** `app/src/main/assets/luts/builtin_*.cube` 八支文件是 **Andrea Volpato** 的 spektrafilm 胶片档案/LUT 输出的直接衍生作品，来源 [github.com/andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm)，commit `3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`，许可证 **Creative Commons Attribution-ShareAlike 4.0 International**。上游许可证原文见 [`LICENSE-SPEKTRAFILM.txt`](LICENSE-SPEKTRAFILM.txt)；署名、烘焙参数与修改记录见 [`NOTICE`](NOTICE)、资产清单及设置第三页。该资产包保持 CC BY-SA 4.0，本项目原创代码与美术仍为 GPL-3.0。
 - **发布历史：** 有关可追溯至 commit 的 `v1.0.0-beta` 变更、实测打包/性能结果与 Pre-release 注意事项，请参见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)。有关源码快照、单独托管的演示视频、已签名 APK 及必需的 **Thyme108 B2 Proxy v0.3** KernelSU 模块资产，请参见 [GitHub Releases 页面](https://github.com/L1daye/Thyme108-RAW/releases)。

@@ -3,3 +3,6 @@
 *.sh text eol=lf
 gradlew text eol=lf
 *.jar binary
+*.cube -text
+LICENSE-SPEKTRAFILM.txt -text
+app/src/main/assets/luts/manifest.json -text

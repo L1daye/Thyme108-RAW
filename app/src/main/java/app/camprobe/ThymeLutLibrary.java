@@ -9,10 +9,13 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -34,13 +37,20 @@ final class ThymeLutLibrary {
     static final int MANIFEST_SCHEMA = 1;
     static final int MAX_NAME_CHARS = 96;
     static final int MAX_ENTRIES = 256;
+    static final int MAX_BUILTINS = 16;
+    static final String BUILTIN_PREFIX = "builtin_";
+    static final String ASSET_DIR_NAME = "luts";
+    static final String BUILTIN_LICENSE = "CC BY-SA 4.0";
+    static final String BUILTIN_AUTHOR = "Andrea Volpato";
     private static final String LEGACY_ID = "lut_legacy_imported";
 
     static final class Entry {
         String id, displayName, fileName;
+        String shortName = "", kind = "", description = "", filmProfile = "", printProfile = "";
+        String processMode = "", sha256 = "";
         int size;
         long bytes, createdAt;
-        boolean favorite;
+        boolean favorite, builtIn;
         int order;
         String migratedFrom = "";
 
@@ -56,12 +66,25 @@ final class ThymeLutLibrary {
         JSONObject toPublicJson(boolean selected) throws Exception {
             JSONObject o = toJson();
             o.put("selected", selected);
+            o.put("builtIn", builtIn);
+            if (builtIn) {
+                o.put("shortName", shortName);
+                o.put("kind", kind);
+                o.put("description", description);
+                o.put("filmProfile", filmProfile);
+                if (printProfile != null && !printProfile.isEmpty()) o.put("printProfile", printProfile);
+                o.put("processMode", processMode);
+                o.put("readOnly", true);
+                o.put("author", BUILTIN_AUTHOR);
+                o.put("license", BUILTIN_LICENSE);
+            }
             return o;
         }
     }
 
     private final Context app;
     private final File dir, manifestFile, legacyFile;
+    private final List<Entry> builtins = new ArrayList<>();
     private final List<Entry> entries = new ArrayList<>();
     // Batch B: parsed cube cache for the live filter strip. The table is immutable once parsed;
     // a small access-ordered LRU keeps the Java heap bounded even for a full 256-entry library.
@@ -76,7 +99,8 @@ final class ThymeLutLibrary {
     private long cubeCacheHits = 0L, cubeCacheMisses = 0L, cubeCacheInvalidations = 0L;
     private long cubeCacheEvictions = 0L;
     private boolean loaded = false, legacyMigrated = false;
-    private String loadError = "", legacyMigratedId = "";
+    private String loadError = "", legacyMigratedId = "", builtinError = "";
+    private String builtinPackId = "", builtinCommit = "";
 
     ThymeLutLibrary(Context context) {
         app = context.getApplicationContext();
@@ -89,6 +113,13 @@ final class ThymeLutLibrary {
     synchronized boolean initialize() {
         if (loaded) return loadError.isEmpty();
         loaded = true;
+        try {
+            loadBuiltInManifest();
+        } catch (Throwable t) {
+            builtins.clear();
+            builtinError = "内置光谱 LUT 清单损坏: " + t.getMessage();
+            ThymeLogger.w("THYME108", "LOOK_LUT_BUILTIN_FAIL " + t);
+        }
         try {
             if (!manifestFile.isFile()) {
                 entries.clear();
@@ -111,7 +142,12 @@ final class ThymeLutLibrary {
             o.put("ok", loadError.isEmpty());
             o.put("loaded", loaded);
             o.put("error", loadError);
-            o.put("count", entries.size());
+            o.put("count", builtins.size() + entries.size());
+            o.put("userCount", entries.size());
+            o.put("builtinCount", builtins.size());
+            o.put("builtinError", builtinError);
+            o.put("builtinPackId", builtinPackId);
+            o.put("builtinCommit", builtinCommit);
             o.put("legacyMigrated", legacyMigrated);
             o.put("legacyMigratedId", legacyMigratedId);
             o.put("dir", DIR_NAME);
@@ -121,12 +157,93 @@ final class ThymeLutLibrary {
 
     synchronized boolean hasLoadError() { return !loadError.isEmpty(); }
     synchronized String loadError() { return loadError; }
+    synchronized String builtinError() { return builtinError; }
+    synchronized int builtinCount() { return builtins.size(); }
     synchronized boolean legacyMigrated() { return legacyMigrated; }
     synchronized String legacyMigratedId() { return legacyMigratedId; }
 
     private void ensureReady() {
         if (!loaded) initialize();
         if (!loadError.isEmpty()) throw new IllegalStateException(loadError);
+    }
+
+    private static byte[] readAllBounded(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 65536));
+        byte[] buf = new byte[8192];
+        int total = 0, n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) throw new IOException("数据超过大小上限");
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+
+    private static String sha256Hex(byte[] data) throws Exception {
+        byte[] d = MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder sb = new StringBuilder(d.length * 2);
+        for (byte b : d) sb.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    /** Immutable APK-bundled spectral LUT pack; read-only and never written to files/luts. */
+    private void loadBuiltInManifest() throws Exception {
+        builtins.clear();
+        builtinError = "";
+        final byte[] raw;
+        try (InputStream in = app.getAssets().open(ASSET_DIR_NAME + "/" + MANIFEST_NAME)) {
+            raw = readAllBounded(in, 256 * 1024);
+        }
+        JSONObject root = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+        if (root.optInt("schemaVersion", -1) != 1) throw new IOException("builtin schemaVersion invalid");
+        if (!root.optBoolean("builtIn", false)) throw new IOException("builtin flag missing");
+        if (!BUILTIN_AUTHOR.equals(root.optString("author", ""))) throw new IOException("builtin author invalid");
+        if (!BUILTIN_LICENSE.equals(root.optString("license", ""))) throw new IOException("builtin license invalid");
+        String commit = root.optString("sourceCommit", "");
+        if (!commit.matches("[0-9a-f]{40}")) throw new IOException("builtin sourceCommit invalid");
+        Object lo = root.opt("luts");
+        if (!(lo instanceof JSONArray)) throw new IOException("builtin luts missing");
+        JSONArray arr = (JSONArray) lo;
+        if (arr.length() < 1 || arr.length() > MAX_BUILTINS) throw new IOException("builtin count invalid");
+        List<Entry> parsed = new ArrayList<>();
+        Set<String> ids = new HashSet<>(), files = new HashSet<>();
+        for (int i = 0; i < arr.length(); i++) {
+            Object oo = arr.opt(i);
+            if (!(oo instanceof JSONObject)) throw new IOException("builtin entry " + i + " not object");
+            JSONObject o = (JSONObject) oo;
+            String id = o.getString("id"), name = cleanName(o.getString("displayName"), "");
+            String shortName = cleanName(o.getString("shortName"), "");
+            String fn = o.getString("fileName");
+            if (!id.matches(BUILTIN_PREFIX + "[A-Za-z0-9_]{1,72}") || id.length() > 80)
+                throw new IOException("builtin id invalid");
+            if (!fn.matches("[A-Za-z0-9_-]{1,80}\\.cube") || !fn.equals(id + ".cube"))
+                throw new IOException("builtin fileName invalid");
+            if (name.isEmpty() || shortName.isEmpty() || shortName.length() > 24)
+                throw new IOException("builtin name invalid");
+            if (!ids.add(id) || !files.add(fn)) throw new IOException("builtin duplicate id/fileName");
+            int size = o.getInt("size");
+            long bytes = o.getLong("bytes");
+            if (size < 2 || size > ThymeCube.MAX_SIZE) throw new IOException("builtin size invalid");
+            if (bytes <= 0 || bytes > ThymeCube.MAX_BYTES) throw new IOException("builtin bytes invalid");
+            String sha = o.getString("sha256");
+            if (!sha.matches("[0-9a-f]{64}")) throw new IOException("builtin sha256 invalid");
+            if (!o.optBoolean("builtIn", false)) throw new IOException("builtin item flag missing");
+            String film = o.optString("filmProfile", "");
+            if (!film.matches("[a-z0-9_]{1,80}")) throw new IOException("builtin filmProfile invalid");
+            String print = o.optString("printProfile", "");
+            if (!print.isEmpty() && !print.matches("[a-z0-9_]{1,80}")) throw new IOException("builtin printProfile invalid");
+            Entry e = new Entry();
+            e.id = id; e.displayName = name; e.shortName = shortName; e.fileName = fn;
+            e.size = size; e.bytes = bytes; e.sha256 = sha; e.builtIn = true;
+            e.favorite = false; e.order = i; e.createdAt = 0L;
+            e.kind = o.optString("kind", ""); e.description = o.optString("description", "");
+            e.filmProfile = film; e.printProfile = print; e.processMode = o.optString("processMode", "");
+            if (e.description.length() > 240) e.description = e.description.substring(0, 240);
+            parsed.add(e);
+        }
+        builtins.addAll(parsed);
+        builtinPackId = root.optString("packId", "");
+        builtinCommit = commit;
     }
 
     private void loadManifest() throws Exception {
@@ -145,6 +262,7 @@ final class ThymeLutLibrary {
             JSONObject o = (JSONObject) oo;
             String id = o.getString("id"), name = o.getString("displayName"), fn = o.getString("fileName");
             if (!id.matches("[A-Za-z0-9_-]{1,80}")) throw new IOException("manifest id invalid");
+            if (id.startsWith(BUILTIN_PREFIX)) throw new IOException("manifest id uses reserved builtin prefix");
             if (!fn.matches("[A-Za-z0-9_-]{1,80}\\.cube") || !fn.equals(id + ".cube")) throw new IOException("manifest fileName invalid");
             if (!ids.add(id) || !files.add(fn)) throw new IOException("manifest duplicate id/fileName");
             int size = o.getInt("size");
@@ -259,6 +377,7 @@ final class ThymeLutLibrary {
         String candidate = base;
         for (int n = 2; ; n++) {
             boolean clash = false;
+            for (Entry e : builtins) if (e.displayName.equalsIgnoreCase(candidate)) { clash = true; break; }
             for (Entry e : entries) if (!e.id.equals(exceptId) && e.displayName.equalsIgnoreCase(candidate)) { clash = true; break; }
             if (!clash) return candidate;
             String suffix = " (" + n + ")";
@@ -269,16 +388,19 @@ final class ThymeLutLibrary {
     }
 
     private Entry find(String id) {
+        if (id != null) for (Entry e : builtins) if (e.id.equals(id)) return e;
         if (id != null) for (Entry e : entries) if (e.id.equals(id)) return e;
         return null;
     }
 
     synchronized List<Entry> list() {
         ensureReady();
-        return Collections.unmodifiableList(new ArrayList<>(entries));
+        List<Entry> all = new ArrayList<>(builtins.size() + entries.size());
+        all.addAll(builtins); all.addAll(entries);
+        return Collections.unmodifiableList(all);
     }
 
-    synchronized int size() { ensureReady(); return entries.size(); }
+    synchronized int size() { ensureReady(); return builtins.size() + entries.size(); }
 
     synchronized Entry get(String id) { ensureReady(); return find(id); }
 
@@ -287,18 +409,37 @@ final class ThymeLutLibrary {
     synchronized JSONObject listJson(String activeLutId) throws Exception {
         ensureReady();
         JSONObject o = new JSONObject();
-        o.put("ok", true); o.put("count", entries.size()); o.put("activeLutId", activeLutId == null ? "" : activeLutId);
+        o.put("ok", true); o.put("count", builtins.size() + entries.size());
+        o.put("userCount", entries.size()); o.put("builtinCount", builtins.size());
+        o.put("builtinPackId", builtinPackId); o.put("builtinCommit", builtinCommit);
+        o.put("activeLutId", activeLutId == null ? "" : activeLutId);
         o.put("legacyMigrated", legacyMigrated); o.put("legacyMigratedId", legacyMigratedId);
         JSONArray arr = new JSONArray();
+        for (Entry e : builtins) arr.put(e.toPublicJson(e.id.equals(activeLutId)));
         for (Entry e : entries) arr.put(e.toPublicJson(e.id.equals(activeLutId)));
         o.put("luts", arr);
         return o;
+    }
+
+    private byte[] readBuiltInBytes(Entry e) throws Exception {
+        final byte[] bytes;
+        try (InputStream in = app.getAssets().open(ASSET_DIR_NAME + "/" + e.fileName)) {
+            bytes = readAllBounded(in, ThymeCube.MAX_BYTES);
+        }
+        if (bytes.length != e.bytes) throw new IOException("内置 LUT 文件长度与清单不一致");
+        if (!sha256Hex(bytes).equalsIgnoreCase(e.sha256)) throw new IOException("内置 LUT SHA-256 校验失败");
+        return bytes;
     }
 
     synchronized ThymeCube readCube(String id) throws Exception {
         ensureReady();
         Entry e = find(id);
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
+        if (e.builtIn) {
+            ThymeCube cube = ThymeCube.parse(readBuiltInBytes(e), e.displayName);
+            if (cube.size != e.size) throw new IOException("LUT 网格尺寸与清单不一致");
+            return cube;
+        }
         File f = dataFile(e);
         if (!f.isFile()) throw new IOException("LUT 数据文件缺失");
         long len = f.length();
@@ -382,6 +523,7 @@ final class ThymeLutLibrary {
         ensureReady();
         Entry e = find(id);
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
+        if (e.builtIn) throw new IllegalStateException("内置光谱胶片为只读，不能重命名");
         String old = e.displayName;
         e.displayName = uniqueName(cleanName(rawName, ""), id);
         try { saveManifest(); } catch (Throwable t) { e.displayName = old; throw t; }
@@ -393,6 +535,7 @@ final class ThymeLutLibrary {
         ensureReady();
         Entry e = find(id);
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
+        if (e.builtIn) throw new IllegalStateException("内置光谱胶片为只读，不能收藏或排序");
         e.favorite = !e.favorite;
         try { saveManifest(); } catch (Throwable t) { e.favorite = !e.favorite; throw t; }
         invalidateCubeCache(id);
@@ -405,6 +548,7 @@ final class ThymeLutLibrary {
         ensureReady();
         Entry e = find(id);
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
+        if (e.builtIn) throw new IllegalStateException("内置光谱胶片为只读，不能移动顺序");
         List<Entry> before = new ArrayList<>(entries);
         entries.remove(e);
         int target = Math.max(0, Math.min(entries.size(), newIndex));
@@ -424,6 +568,7 @@ final class ThymeLutLibrary {
             if (id == null || !seen.add(id)) throw new IllegalArgumentException("排序 id 重复或为空");
             Entry e = find(id);
             if (e == null) throw new IllegalArgumentException("排序包含未知 LUT: " + id);
+            if (e.builtIn) throw new IllegalStateException("内置光谱胶片为只读，不能重排");
             next.add(e);
         }
         List<Entry> before = new ArrayList<>(entries);
@@ -436,6 +581,7 @@ final class ThymeLutLibrary {
         ensureReady();
         Entry e = find(id);
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
+        if (e.builtIn) throw new IllegalStateException("内置光谱胶片为只读，不能删除");
         List<Entry> before = new ArrayList<>(entries);
         File src = dataFile(e), trash = new File(dir, e.fileName + ".deleting");
         if (trash.exists()) Files.deleteIfExists(trash.toPath());

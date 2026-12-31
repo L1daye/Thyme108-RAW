@@ -81,12 +81,16 @@ internal fun lookDisplayName(state: CameraState): String {
 private data class LutListItem(
     val id: String,
     val displayName: String,
+    val shortName: String,
     val size: Int,
     val bytes: Long,
     val favorite: Boolean,
     val order: Int,
     val selected: Boolean,
     val migratedFrom: String,
+    val builtIn: Boolean,
+    val kind: String,
+    val description: String,
 )
 
 private fun parseLutList(json: String): List<LutListItem> {
@@ -100,12 +104,16 @@ private fun parseLutList(json: String): List<LutListItem> {
             LutListItem(
                 id = o.optString("id"),
                 displayName = o.optString("displayName"),
+                shortName = o.optString("shortName", ""),
                 size = o.optInt("size"),
                 bytes = o.optLong("bytes"),
                 favorite = o.optBoolean("favorite", false),
                 order = o.optInt("order", i),
                 selected = o.optBoolean("selected", false),
                 migratedFrom = o.optString("migratedFrom", ""),
+                builtIn = o.optBoolean("builtIn", false),
+                kind = o.optString("kind", ""),
+                description = o.optString("description", ""),
             )
         )
     }
@@ -461,6 +469,8 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
     }
 
     val previewLook = state.previewLook.ifEmpty { "off" }
+    val builtinLuts = remember(luts) { luts.filter { it.builtIn } }
+    val userLuts = remember(luts) { luts.filterNot { it.builtIn } }
     val intensity = state.lookIntensity.coerceIn(0, 100)
     var sliderLocal by remember { mutableFloatStateOf(intensity.toFloat()) }
     var lastSentIntensity by remember { mutableIntStateOf(intensity) }
@@ -483,7 +493,7 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
             SettingsKicker("LOOK PRESETS · ${displayVersionName(state.versionName)}")
             Text("滤镜预设", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.6).sp)
             Text(
-                "取景预览、8 款内置胶片风格、有机胶片颗粒与 3D LUT 库集中管理。JPEG 可按需直出烘焙；DNG RAW16 像素与内嵌预览始终保持原色无损、无颗粒。",
+                "取景预览、8 款内置胶片矩阵、8 支只读光谱胶片 LUT、有机胶片颗粒与用户 3D LUT 库集中管理。JPEG 可按需直出烘焙；DNG RAW16 像素与内嵌预览始终保持原色无损、无颗粒。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontFamily = FontFamily.Serif,
                 fontSize = 11.5.sp,
@@ -574,13 +584,47 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
         }
         Spacer(Modifier.height(12.dp))
 
+        // 1.2 — Read-only spektrafilm spectral pack (CC BY-SA 4.0) ------------------------------
+        ProCard("光谱胶片预设", "spektrafilm · CC BY-SA 4.0") {
+            ProHint("光谱模型与派生 LUT：Andrea Volpato · spektrafilm（https://github.com/andreavolpato/spektrafilm）· CC BY-SA 4.0。内置只读、随 APK 分发；点击即可选中，强度滑杆、O(1) 胶片颗粒与 JPEG 烘焙照常联动，DNG 保持纯净。")
+            if (builtinLuts.isEmpty()) {
+                ProHint("内置光谱包未加载，请检查 APK 的 assets/luts/ 清单与完整性。")
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    builtinLuts.chunked(4).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { item ->
+                                BuiltinPresetTile(
+                                    id = item.id,
+                                    label = item.shortName.ifEmpty { item.displayName },
+                                    selected = previewLook == "custom" && state.activeLutId == item.id,
+                                    onClick = {
+                                        notice = ""
+                                        showOpResult(activity.selectLut(item.id))
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+            ProHint("上游 3bb2c2d · 25³ · display-referred sRGB → sRGB [0,1]。反转片 Provia / Velvia 直接透射扫描，不套负片相纸；负片配对应 Crystal Archive、Endura Premier 或 Vision 2383 相纸。")
+            ProReadout(
+                "内置光谱 LUT ${builtinLuts.size} 支 · 只读 · 来源 Andrea Volpato / spektrafilm · CC BY-SA 4.0 · 不写入 files/luts/",
+                serifNum = true,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+
         // 1.5 — v1.3.0 organic film grain -----------------------------------------------------
         FilmGrainCard(activity, state)
         Spacer(Modifier.height(12.dp))
 
         // 2 — Persistent 3D LUT library --------------------------------------------------------
-        ProCard("3D LUT 预设库", "${luts.size} 个 · files/luts/") {
-            ProHint("严格解析 Adobe .cube：2–33³、文件 ≤ 4 MB、有限十进制输出 [0,1]。支持一次多选与重复导入；库文件保存在应用私有 files/luts/，.cube 实体不写入预设 JSON。")
+        ProCard("3D LUT 预设库", "${userLuts.size} 个用户导入 · files/luts/") {
+            ProHint("严格解析 Adobe .cube：2–33³、文件 ≤ 4 MB、有限十进制输出 [0,1]。支持一次多选与重复导入；用户库保存在应用私有 files/luts/，可增删改排与收藏；APK 内置的 8 支光谱 LUT 只读，不在此处改写。.cube 实体不写入预设 JSON。")
             ProButton("导入 .cube…", primary = true, modifier = Modifier.fillMaxWidth()) {
                 notice = "已打开系统文件选择器：可单选、多选或重复导入 .cube…"
                 noticeError = false
@@ -613,7 +657,7 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                 )
-            } else if (luts.isEmpty()) {
+            } else if (userLuts.isEmpty()) {
                 val shape = RoundedCornerShape(18.dp)
                 Column(
                     Modifier
@@ -637,12 +681,12 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
                 }
             } else {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    luts.forEachIndexed { index, item ->
+                    userLuts.forEachIndexed { index, item ->
                         val actualSelected = previewLook == "custom" && item.id == state.activeLutId
                         LutLibraryRow(
                             item = item,
                             index = index,
-                            count = luts.size,
+                            count = userLuts.size,
                             actuallySelected = actualSelected,
                             onSelect = { showOpResult(activity.selectLut(item.id)) },
                             onFavorite = { showOpResult(activity.toggleFavoriteLut(item.id)) },

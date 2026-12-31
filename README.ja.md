@@ -15,7 +15,7 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong></p>
 
-**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ演算出力を加えます。本 **v1.3.0-beta / versionCode 22 プレリリース**は、v1.1 のフィルター／LUT／JPEG ベイクと v1.2 の 108MP mono108 Linear DNG に、フジ調の純輝度オーガニックフィルムグレインを追加します。特定デバイス向けであり、汎用カメラではありません。
+**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ演算出力を加えます。本 **v1.3.0-beta / versionCode 22 プレリリース**は、v1.1 のフィルター／LUT／JPEG ベイクと v1.2 の 108MP mono108 Linear DNG に、フジ調の純輝度オーガニックフィルムグレイン、読み取り専用の spektrafilm スペクトル LUT 8 本、任意の Quick Review → SpektraLab DNG 連携を追加します。特定デバイス向けであり、汎用カメラではありません。
 
 ## 目次
 
@@ -24,6 +24,7 @@
 - [フィルタープリセットと LUT ライブラリ（v1.1.0-beta）](#フィルタープリセットと-lut-ライブラリv110beta)
 - [108MP モノクロ Linear DNG（v1.2.0-beta）](#108mp-モノクロ-linear-dngv120beta)
 - [オーガニックフィルムグレイン（v1.3.0-beta）](#オーガニックフィルムグレインv130-beta)
+- [SpektraLab 連携とスペクトルフィルム LUT パック（v1.3.0-beta）](#spektralab-連携とスペクトルフィルム-lut-パックv130beta)
 - [アーキテクチャ](#アーキテクチャ)
 - [この Beta でできること](#この-beta-でできること)
 - [スクリーンショットツアー](#スクリーンショットツアー)
@@ -205,6 +206,39 @@ neutral/red/green は別々の実撮影フレームなので、各フレーム�
 - **永続化とプリセット**：`grain_strength`（既定 off）、`grain_size`（既定 fine）、`grain_bake_jpeg`（既定 false、`look_bake_jpeg` と独立）を追加。schemaVersion=1 プリセットの任意フィールドで、旧バックアップも有効、新規書き出しは 47 フィールドです。
 - **Mi 10S 実測（Debug v1.3.0-beta）**：ネイティブ harness **15/15**、mode 2 の U/V バイト差 **0**、中間調デルタ標準偏差は強・細 **4.13**、強・粗 **4.32**、暗部 Y=10 **0.60**、ハイライト Y=240 **0**。弱<強の分散単調、同一 seed 再現可能・別 seed で変化、9 個の stress seed はすべて std **4.30–4.32**。解像できる 2048 px 短辺場で自己相関半長は細 **1 px**／粗 **2 px**、lag-1 は **0.421／0.770**。厳密な 12032×9024 強・粗 ROI は std **4.306**、自己相関半長 **8 px**、lag-1 **0.982**。8192×6144 の最終 clean インストール版実測では mode 2 が **962 ms**、同グレインの融合行列経路が **2134 ms**（**2.22× 高速**）、純行列参照は 917 ms。実機 108MP mode 2 native **1265–1355 ms**（エンコード込み **2.72–2.80 s**、Java ヒープ増分 **3.44–4.41 MB**）。旧 ddabc66 の表実装は 766–798 ms／2.23–2.28 s で、格子割当を全廃して無状態再計算にした結果、O(1) メモリと引き換えにネイティブ時間が増え、JPEG エンコード時間はほぼ不変です。実撮影 `jpeg_only` のサイズは主 off フレーム比 **−0.17% … +3.25%**、4 枚の off 平均比 **+0.55% … +3.99%**（q95、抑制的で肥大化なし）。グレインシェーダー有効時のプレビューは **29.3–30.1 fps**、`grainError` は空。壁 100% の k8 低域差分エネルギーは弱・細 → 弱・粗 → 強・細 → 強・粗で単調増加し、旧 ddabc66 の k32/k64 長距離クラウドエネルギーは約半減しました。設定カードの中国語状態、グレイン ON/OFF、film_warm 連結プレビューを実機確認済み。**実 DNG 対照**：最終ビルドで `dng_jpeg`（film_warm＋弱・細＋両ベイク）と mono108（neutral＋強・粗＋グレインベイク）を再撮影。通常 DNG の RAW16 payload は保持した同一フレームの B2 raw 一時ファイルとバイト一致（217,153,536 bytes、SHA-256 `94b2b763…6c145`）、IFD0 プレビューは未グレードの `yuv_fast` RGB（267,002 bytes）。mono108 DNG RAW16 は 217,153,536 bytes（`PhotometricInterpretation=34892`）、IFD0 はグレインなしの `mono_yuv_fast` 中性グレー（258,001 bytes）。mono ペア JPEG は強・粗グレインを持ち、壁 ROI の k1/k2/k4/k8 低域 std は **4.63 / 3.45 / 2.23 / 1.53**、IFD0 プレビューは **3.98 / 2.84 / 1.81 / 1.34** で、グレインが JPEG のみに留まることを示します。
 
+## SpektraLab 連携とスペクトルフィルム LUT パック（v1.3.0-beta）
+
+### Quick Review → SpektraLab 外部ダークルーム
+
+Quick Review の既存 3 操作の下に、フラスコアイコン＋**「用 SpektraLab 冲洗」**の全幅 Material 3 ピルを 1 本追加しました。実 DNG レコード（`dngUri` 非空かつ `jpeg_only` でない）でのみ有効、JPEG のみでは灰色の **「仅 DNG 支持外部暗房冲洗」**となり何も起動しません。Manifest の変更は `<queries><package android:name="app.spektralab" /></queries>` の追加だけで、権限、exported Activity、FileProvider、loopback 限定の network security config は不変です。
+
+タップ時は `Intent(ACTION_VIEW)` に `setPackage("app.spektralab")`、`setDataAndType(Uri.parse(dngUri), "image/x-adobe-dng")`、`FLAG_GRANT_READ_URI_PERMISSION` を設定。厳密な DNG MIME で `resolveActivity` が空なら `image/*` を再試行し、`ActivityNotFoundException`／`SecurityException` を捕捉します。どちらも不可ならテーマ付き M3 ダイアログで **「未安装 SpektraLab（包名 app.spektralab），安装后即可一键传送 108MP DNG 进行物理光谱显影」**と案内します。`onClose` は呼ばないため、QuickReview の戻る・閉じる・連動削除は維持されます。SpektraLab **v1.7.4t** 導入済みの Mi 10S で実ログは `SPEKTRA_LAUNCH result=launched action=android.intent.action.VIEW package=app.spektralab type=image/x-adobe-dng data=content://media/external/images/media/1000070404 flags=0x1 grantRead=true`。MIUI のアプリ連携確認後、SpektraLab `MainActivity` が前面に出て撮影した PC デスクのサムネイルを表示しました。戻ると QuickReview のレコードと通知はそのまま残り、元 DNG の SHA-256 は不変（`52663527…f4fc6a`）。本作業で第三者の APK をダウンロード・インストールしていません。
+
+### 読み取り専用 spektrafilm スペクトルパック（CC BY-SA 4.0）
+
+APK には **Andrea Volpato** の [spektrafilm](https://github.com/andreavolpato/spektrafilm) からオフラインで決定論的に焼いた 8 本の `.cube` 派生作品を内蔵します。上流 commit は **`3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`**（spektrafilm 0.3.4）。上流はプロファイル／LUT／直接派生作品を **CC BY-SA 4.0** で公開しており、原文 `SPEKTRAFILM_LICENSE.txt` をバイト単位で [`LICENSE-SPEKTRAFILM.txt`](LICENSE-SPEKTRAFILM.txt) としてリポジトリ直下と `app/src/main/assets/luts/` に配置しました（SHA-256 `7a492239d6c6dd419f5ab730e43501bf7c2bcf6465003ca1f89ee62854f6b7e3`）。[`NOTICE`](NOTICE) に作者、出典、commit、変更、そしてオリジナルコード／アートの GPL-3.0 と本アセットパックの CC BY-SA 4.0 の区別を明記しています。上流ソースは同梱しません。
+
+| 安定した内蔵 id | 短名 | フィルムと処理 |
+|---|---|---|
+| `builtin_fuji_provia_100f` | Provia | Fujifilm Provia 100F リバーサル — 直接透過スキャン、**ネガ印画紙不使用** |
+| `builtin_fuji_velvia_100` | Velvia | Fujifilm Velvia 100 リバーサル — 直接透過スキャン、**ネガ印画紙不使用** |
+| `builtin_fuji_pro_400h` | 400H | Fujifilm Pro 400H ネガ → Crystal Archive Type II |
+| `builtin_fuji_c200` | C200 | Fujifilm C200 ネガ → Crystal Archive Type II |
+| `builtin_kodak_portra_400` | Portra | Kodak Portra 400 ネガ → Endura Premier |
+| `builtin_kodak_vision3_250d` | 250D | Kodak Vision3 250D ネガ → Kodak Vision 2383 |
+| `builtin_kodak_gold_200` | Gold | Kodak Gold 200 ネガ → Endura Premier |
+| `builtin_kodak_vision3_500t` | 500T | Kodak Vision3 500T ネガ → Kodak Vision 2383 |
+
+8 本すべて **25×25×25**、**display-referred sRGB 入力 → sRGB `[0,1]` 出力**、`1lut`、`stops_above_midgray=3.0`、`cam16ucs` 出力色域圧縮、`DOMAIN_MIN 0 0 0`／`DOMAIN_MAX 1 1 1` です。sRGB CCTF のデコード／エンコードは上流エクスポーターが担当します。encoded-SDR 向け上流既定 `auto`（4.0 stops）は標準スチルで白っぽく見えたため、平均輝度を源画像に近づけつつフィルムの分離を保つ 3.0 を採用しました。上流 GUI はポジに `io.scan_film=True` を設定しますが、本 commit の CLI builder は常に印画紙工程を通るため、オフライン焼成スクリプトはその工程選択だけを上書きします。リバーサルはフィルム直接スキャン、ネガは対応印画紙です。上流の数値 LUT 行はそのまま保持し、正確な来歴のためコメント／TITLE のみ書き換えました。再現スクリプト、commit、ライセンスハッシュ、各フィルムのパラメーターはエビデンスに、実行時の読み取り専用マニフェストは [`app/src/main/assets/luts/manifest.json`](app/src/main/assets/luts/manifest.json) にあります。
+
+### 統合と実測
+
+- **既存パイプラインを再利用し、エンコーダーを重複させない。** `ThymeLutLibrary` は APK アセットのマニフェストを先に読み、未変更のプライベート `files/luts/` ユーザーライブラリより前に内蔵項目を並べます。内蔵読み込みも 16 表上限の LRU `readCubeCached`、`renderLutStripPreview`、`CUBE_AGSL` GPU プレビュー、`nativeBakeCube`／`nativeBakeCubeGrain` を通るため、0–100% 強度、融合 O(1) グレイン、JPEG ベイクが自動で使え、第二のエンコーダーはありません。キャッシュミス時にアセット長と SHA-256 を検証します。`builtin_*` は予約接頭辞で、リネーム、お気に入り、移動／並べ替え、削除は拒否されます。ユーザーの import／編集／並べ替え／削除は不変です。プリセット JSON の `activeLutId` は既存の復元検査をそのまま使い、存在する `builtin_*` は復元、欠落／未知は `off` にフォールバックします。
+- **順序と UI。** 展開ストリップは **原画 → 8 つの内蔵行列 → 8 本のスペクトルフィルム → ユーザー `.cube`**、短名は `Provia / Velvia / 400H / C200 / Portra / 250D / Gold / 500T`。`SettingsLookPage` に 4 列のコンパクトな **「光谱胶片预设 · spektrafilm · CC BY-SA 4.0」**カードを追加し、作者・リポジトリ・ライセンスを表示、タップで選択でき、強度・グレイン・JPEG ベイクは従来どおりです。
+- **オフライン色評価。** 合成 ColorChecker 24、宇宙飛行士の肌、屋外建築／青空、コーヒーデスクの標準 sRGB 画像で確認。Provia は中立、Velvia は Provia より明らかに高彩度で青が深く、Pro 400H は涼しく青緑寄り、Portra／Gold は肌と金色が暖かく、Vision3 250D は暗めで青暖色の映画的バランスでした。ColorChecker では 8 本すべて **真黒クリップ 0／白クリップ 0**、実写でも白飛びクリップなし。Vision3 の暗部トゥは元から黒い背景の一部を締めますが、反転ミスではなく低キーなフィルム応答です。比較ボードはエビデンス `crops/` にあります。
+- **ビルドと実機。** 最終 `clean assembleRelease assembleDebug` は R8、`isShrinkResources=true`、`lintVitalRelease`、`buildThymeSof3 -O3` で成功。Release APK は **6,169,351 B**、8f2e189 基準 3,987,212 B から **+2,182,139 B（+54.7284%）**、7 MiB 未満です。8 本の cube、manifest、license はすべて同梱されソースとバイト一致。33³ 実験は生 11,431,188 B（deflate 約 4.83 MB）だったため 25³ を採用し、生 4,988,409 B／APK 内圧縮 **2,154,792 B**。Release DEX のデバッグマーカー **0 ヒット**、本番マーカー **35**、`libthyme_sof3.so` は v1.3.0 基準とバイト一致（`F40A08E6…9B6BC0`）。実機で内蔵 **8/8** 読込、厳密解析＋LRU、読み取り専用拒否、キャッシュ **24/24**、グレイン **15/15**。LUT スイートは **34/35** で、唯一の未通過はこの端末状態に旧 `legacy_migration_entry` フィクスチャが無いことによるもので、新しい内蔵・ユーザー順序・manifest 検査はすべて合格です。
+- **実 108MP 証明。** PC デスクを 6 組の `dng_jpeg` で実写：原画、Provia 100F、Pro 400H、Portra 400、Vision3 250D、そして **Portra 400＋強／粗 O(1) グレイン＋JPEG ベイク**。色付き JPEG は対応 LUT を実際に持ち、`LOOK_JPEG_BAKE` は選択した `builtin_*` id、`dngUntouched=true`、100% 強度、クリーンなスペクトルフレームで変換＋エンコード約 3.8–4.1 s を記録。グレイン付きフレームは `THYME_LOOK_BAKE native mode=cube+grain … grainStrength=2 grainSize=1 grainSeed=925017780 … grainStateless=1 grainAllocBytes=0`、融合 `GRAIN_JPEG_BAKE mode=1 … ok=true dngUntouched=true`（native 4612.78 ms、合計 5861.17 ms、ヒープ増分 17.974 MB）。その DNG RAW16 payload は **217,153,536 B**、SHA-256 **`da0c6e116fa42dd27bd446ebdb3f29d1997900f943c322c0d24b8bd3dc86c4a8`** で、保持した同一フレーム B2 raw 一時ファイルとバイト一致し、IFD0 プレビューは中性・未グレードのままでした。滑らかな壁 ROI の 100% 生画素ハイパス残差 std はクリーン Portra JPEG **0.700** → グレイン付き **0.951（1.359×）**、ペア 100×100 の k4 低域 std は **1.312 → 1.598（1.218×）**、一方 DNG プレビューはほぼ不変 **5.846 → 5.952（1.018×）**。6 組の原本ペア、DNG プレビュー、100% グレインクロップ、解析 JSON をエビデンスに保持し、端末のテスト行／ファイルは削除、tombstone は **64/64 一致**でした。
+
 ## アーキテクチャ
 
 | レイヤー | 主なパス | 責務 |
@@ -233,7 +267,7 @@ neutral/red/green は別々の実撮影フレームなので、各フレーム�
 | **露出モニタリング** | 読み取り方向 4 方向に応じて配置が変わる、6 ゾーンの Rec.709 偽色 IRE 凡例と、0／25／50／75／100% IRE 目盛り付きのライブ輝度波形カード。どちらも水準器や MF ルーペとファインダーを共有できます。偽色をオンにするとゼブラは一時的に退き、フォーカスピーキングの描画は最上位に残ります。 | `01`、`05` |
 | **マニュアルフォーカスツール** | `F` ルーラーをドラッグすると、リースで保護されたプレビュー ROI から取り出した **見かけ倍率 3.33× の中央拡大ルーペ**を表示でき、指を離すとほどなく引っ込みます。保存 RAW をクロップするのではなく、表示の補助です。全幅フォーカスルーラーは被写界深度を推定し、無限遠でのスクリーンショット状態では琥珀色のダイヤモンドが `景深 3.21m–∞ · ◆超焦距3.21m · 估CoC≈0.0083mm` とインラインで表示されます。DOF は光学上の推定値であり、シーンの実測値ではありません。 | `05`、`06` |
 | **計算 RAW パネル** | その場でモーフするパネルから OFF／BIN／STACK／HDR、BIN 係数 2×2·27MP または 3×3·12MP、スタックフレーム数を選べます。前述のネイティブ LinearRaw への入口です。最終 Release の実測は BIN 2×2 のみで、STACK3／HDR は再撮影していません。 | `02` |
-| **Quick Review** | 実際のサムネイル矩形から全画面へ広がるネイティブ Compose オーバーレイ。FIT プレビュー、読み込み状態、その後の 100% 領域検査とフル解像度 JPEG のパン。出力モードを認識する 3 種の情報カードと連動削除を備えます。最終 Release の動画では、開く → FIT → 100% 読み込み／パン → 閉じるの一連の流れを再実演しました。 | `07`、`08`、`12` |
+| **Quick Review** | 実際のサムネイル矩形から全画面へ広がるネイティブ Compose オーバーレイ。FIT プレビュー、読み込み状態、その後の 100% 領域検査とフル解像度 JPEG のパン。出力モードを認識する 3 種の情報カード、連動削除、そして任意の **用 SpektraLab 冲洗**（`ACTION_VIEW`＋`content://`＋読み取り専用許可で実 DNG を送る。JPEG のみでは灰色の DNG 専用ヒント）。 | `07`、`08`、`10`、`12` |
 | **外観と 3 ページ設定** | カメラ設定／プロ制御／フィルタープリセットの 3 タブ。6 つのダークパレット — **Iris 鸢尾、Lagoon 潮汐、Graphite 石墨、Pine 松针、Ember 赤陶、Blueprint 蓝图** — が UI 全体を染め替えます。モーションは `expressive ↔ standard` と `fast / medium / slow` を永続化し、スプラッシュ速度は別設定です。 | `09`, `14` |
 | **プロ仕様コントロール** | Blueprint テーマの Pro ページには、フレームマーク、偽色／波形、プレビュー Look（B&W、暖色／寒色フィルム、マット、対応 API でのカスタム 3D LUT。いずれもプレビュー専用）、オプトインの DNG Look メタデータ、手動キャリブレーション WB＋グレーカードサンプリング、AWB-L、AE-L、独立測光、最低シャッター速度、セミオート ETTR ハイライト保護、ジャイロ手ぶれ注意、三脚安定判定シャッター、フォーカスブラケット、計算 RAW があります。実装済みの全コントロールが最終 R8 パッケージで個別に再検収されたわけではありません。制限を参照してください。 | `10` |
 | **プリセットと SAF** | C1–C3 に名前付きパラメータープリセットを保存します。Pro 設定では Android のシステムドキュメントピッカーを通じて厳格な `schemaVersion=1` JSON として書き出し、再び読み込めます。Phase 5A ではリセット後の実 C3 を往復させ、取り込んだパラメーターが書き出した JSON と一致し、現在のカメラ状態が変わらないことを確認しました。バックアップは平文 JSON で、署名や暗号化された秘密情報ではありません。 | `03`、`10`（入口） |
@@ -404,4 +438,5 @@ Phase 5A の受け入れは **`v1.0.0-beta`／versionCode 18**、application id 
 - **プロジェクトのライセンス：** [GNU General Public License v3.0](LICENSE)（GPL-3.0）。ライセンス全文は [`LICENSE`](LICENSE) にあります。ソースと再配布はその条件に従う必要があり、この Beta には保証がありません。
 - **著作権とアートワーク：** Copyright (C) 2026 **L1daye (@L1daye)**。ランチャーのフォアグラウンド、アダプティブアイコンの各解像度、`ic_thyme_splash.png`、公式 RGBA カバー原画、そこから派生したバナーは、[`NOTICE`](NOTICE) に記録された帰属のもと、このリポジトリとともに公開されるプロジェクトのアートワークです。コールドスタートアイコンは `app/src/main/res/raw/keep.xml` で固定され、RGBA カバー原画は [`docs/media/camera_raw_s2_final_transparent.png`](docs/media/camera_raw_s2_final_transparent.png) で参照できます。
 - **サードパーティソフトウェア：** Jetpack Compose、Material 3／AndroidX、Kotlin、Gradle は、Apache License 2.0 のもと [`NOTICE`](NOTICE) に帰属が記載されています。これらは独自のライセンスのままであり、プロジェクトの GPL 表示がそれらを置き換えることはありません。この Git リポジトリにはサードパーティソースも Xiaomi の専有リモザイクライブラリーも同梱されていません。別途ホストされる KernelSU モジュールには RAW 撮影に必要なデバイス固有の実行時コンポーネントが含まれ、アプリのソースの一部ではありません。
+- **spektrafilm スペクトル LUT パック（CC BY-SA 4.0）：** `app/src/main/assets/luts/builtin_*.cube` の 8 本は **Andrea Volpato** の spektrafilm プロファイル／LUT 出力の直接派生作品で、出典 [github.com/andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm)、commit `3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`、ライセンス **Creative Commons Attribution-ShareAlike 4.0 International** です。上流ライセンス原文は [`LICENSE-SPEKTRAFILM.txt`](LICENSE-SPEKTRAFILM.txt)、帰属・焼成パラメーター・変更は [`NOTICE`](NOTICE)、アセットマニフェスト、設定第 3 ページに記載しています。本パックは CC BY-SA 4.0 のままで、プロジェクトのオリジナルコード／アートは GPL-3.0 です。
 - **リリース履歴：** `v1.0.0-beta` のコミットまで追跡可能な変更、計測したパッケージング／性能結果、プレリリースの注意事項は [`RELEASE_NOTES.md`](RELEASE_NOTES.md) を参照してください。[GitHub Releases ページ](https://github.com/L1daye/Thyme108-RAW/releases) では、ソーススナップショット、別途ホストされるデモ動画、署名済み APK、必須の **Thyme108 B2 Proxy v0.3** KernelSU モジュール資産を確認できます。
