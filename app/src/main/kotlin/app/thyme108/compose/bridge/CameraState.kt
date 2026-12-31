@@ -219,6 +219,11 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val lookCubeName: String get() = json.optString("lookCubeName", "")
     val lookCubeSize: Int get() = json.optInt("lookCubeSize", 0)
     val lookError: String get() = json.optString("lookError", "")
+    val grainStrength: String get() = json.optString("grainStrength", "off").let { if (it == "weak" || it == "strong") it else "off" }
+    val grainSize: String get() = json.optString("grainSize", "fine").let { if (it == "coarse") "coarse" else "fine" }
+    val grainBakeJpeg: Boolean get() = json.optBoolean("grainBakeJpeg", false)
+    val grainRenderMode: String get() = json.optString("grainRenderMode", "off")
+    val grainError: String get() = json.optString("grainError", "")
     val quickReviewOpen: Boolean get() = json.optBoolean("quickReviewOpen", false)
     val captureRecordCount: Int get() = json.optInt("captureRecordCount", 0)
     val captureSavedSeq: Long get() = json.optLong("captureSavedSeq", 0L)
@@ -286,6 +291,7 @@ class CameraState(val json: JSONObject = JSONObject()) {
         presetC1Saved, presetC2Name, presetC2Saved, presetC3Name, presetC3Saved, previewLook,
         lookIntensity, lookBakeJpeg, activeLutId, lookLabel, lutCount,
         safCubeSeq, safCubeState, safCubeResult, lookError,
+        grainStrength, grainSize, grainBakeJpeg, grainRenderMode, grainError,
         rawComputeActive, rawComputeLabel, rawComputeMode, rawComputePhase, rawComputeStackFrames,
         rawMonoFilter, rawMonoFilterLabel, rawMonoDisclaimer,
         rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, outputMode, outputModeLabel, dngFeaturesAvailable,

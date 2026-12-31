@@ -48,6 +48,14 @@ final class ThymeSettings {
     static final String PREF_ACTIVE_LUT_ID = "active_lut_id";
     static final int DEFAULT_LOOK_INTENSITY = 100;
     static final String PREF_DNG_LOOK_METADATA_ENABLED = "dng_look_metadata_enabled";
+    /** v1.3.0 organic film grain: pure-luma, midtone-weighted, zero chroma noise. */
+    static final String PREF_GRAIN_STRENGTH = "grain_strength";
+    static final String PREF_GRAIN_SIZE = "grain_size";
+    static final String PREF_GRAIN_BAKE_JPEG = "grain_bake_jpeg";
+    static final String GRAIN_OFF = "off", GRAIN_WEAK = "weak", GRAIN_STRONG = "strong";
+    static final String GRAIN_FINE = "fine", GRAIN_COARSE = "coarse";
+    static final String[] GRAIN_STRENGTHS = {GRAIN_OFF, GRAIN_WEAK, GRAIN_STRONG};
+    static final String[] GRAIN_SIZES = {GRAIN_FINE, GRAIN_COARSE};
     static final String PREF_AUTO_QUICK_REVIEW = "auto_quick_review";
     /** v0.9.15 batch 4: conservative focus-bracket configuration. Armed/running state is never persisted. */
     static final String PREF_FOCUS_BRACKET_SHOTS = "focus_bracket_shots";
@@ -233,6 +241,49 @@ final class ThymeSettings {
 
     static boolean getLookBakeJpeg(SharedPreferences p) {
         return p.getBoolean(PREF_LOOK_BAKE_JPEG, false);
+    }
+
+    static boolean isValidGrainStrength(String value) {
+        for (String v : GRAIN_STRENGTHS) if (v.equals(value)) return true;
+        return false;
+    }
+
+    static boolean isValidGrainSize(String value) {
+        for (String v : GRAIN_SIZES) if (v.equals(value)) return true;
+        return false;
+    }
+
+    static String normalizeGrainStrength(String value) {
+        return isValidGrainStrength(value) ? value : GRAIN_OFF;
+    }
+
+    static String normalizeGrainSize(String value) {
+        return isValidGrainSize(value) ? value : GRAIN_FINE;
+    }
+
+    static String getGrainStrength(SharedPreferences p) {
+        return normalizeGrainStrength(p.getString(PREF_GRAIN_STRENGTH, GRAIN_OFF));
+    }
+
+    static String getGrainSize(SharedPreferences p) {
+        return normalizeGrainSize(p.getString(PREF_GRAIN_SIZE, GRAIN_FINE));
+    }
+
+    static boolean getGrainBakeJpeg(SharedPreferences p) {
+        return p.getBoolean(PREF_GRAIN_BAKE_JPEG, false);
+    }
+
+    /** Native/AGSL strength code: 0 off, 1 weak, 2 strong. */
+    static int grainStrengthCode(String value) {
+        String v = normalizeGrainStrength(value);
+        if (GRAIN_WEAK.equals(v)) return 1;
+        if (GRAIN_STRONG.equals(v)) return 2;
+        return 0;
+    }
+
+    /** Native/AGSL size code: 0 fine, 1 coarse. */
+    static int grainSizeCode(String value) {
+        return GRAIN_COARSE.equals(normalizeGrainSize(value)) ? 1 : 0;
     }
 
     static String normalizeLevelStyle(String value) {

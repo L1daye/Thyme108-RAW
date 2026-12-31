@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.2.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="バージョン v1.2.0-beta"></a>
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.3.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="バージョン v1.3.0-beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="ライセンス GPL-3.0"></a>
   <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="スタック: Kotlin + Jetpack Compose M3E">
   <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="デバイス: Xiaomi thyme / S5KHMX">
@@ -15,7 +15,7 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong></p>
 
-**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ演算出力を加えます。本 **v1.2.0-beta / versionCode 21 プレリリース**は、v1.1 のフィルタープリセット、マルチ LUT ライブラリ、ライブサムネイルストリップ、JPEG 専用ネイティブベイクに加え、v1.2 の 108MP 単チャンネルモノクロ Linear DNG を追加します。特定デバイス向けであり、汎用カメラではありません。
+**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ演算出力を加えます。本 **v1.3.0-beta / versionCode 22 プレリリース**は、v1.1 のフィルター／LUT／JPEG ベイクと v1.2 の 108MP mono108 Linear DNG に、フジ調の純輝度オーガニックフィルムグレインを追加します。特定デバイス向けであり、汎用カメラではありません。
 
 ## 目次
 
@@ -23,6 +23,7 @@
 - [RAW と画像処理パイプライン](#raw-と画像処理パイプライン)
 - [フィルタープリセットと LUT ライブラリ（v1.1.0-beta）](#フィルタープリセットと-lut-ライブラリv110beta)
 - [108MP モノクロ Linear DNG（v1.2.0-beta）](#108mp-モノクロ-linear-dngv120beta)
+- [オーガニックフィルムグレイン（v1.3.0-beta）](#オーガニックフィルムグレインv130-beta)
 - [アーキテクチャ](#アーキテクチャ)
 - [この Beta でできること](#この-beta-でできること)
 - [スクリーンショットツアー](#スクリーンショットツアー)
@@ -193,6 +194,16 @@ neutral/red/green は別々の実撮影フレームなので、各フレーム�
 </p>
 
 上の 100% チャートクロップは **1000×1000 ネイティブ画素をリサンプルせず**表示しています。リポジトリ容量のため文書用コピーは 128 階調グレーパレットに圧縮しています。非圧縮と SOF3 の neutral チャートは同じターゲットの別撮影であり（Pearson r 0.9997367、MAE 0.729/255）、同一フレームの bit-exact コーデック比較ではありません。
+
+## オーガニックフィルムグレイン（v1.3.0-beta）
+
+**v1.3.0-beta / versionCode 22** は任意のフジ調・純輝度オーガニックフィルムグレインを追加します。設定の第 3 ページ「滤镜预设」に「胶片颗粒」カードがあり、強度 **オフ／弱／強**、粒の大きさ **細／粗**、独立した **JPEG にグレインを焼き込む**スイッチを備えます。右下フィルターストリップのレイアウトは不変、Pro の Look 要約はグレイン ON のときだけ `· 颗粒 弱/强` を付記します。**DNG RAW16 画素と DNG IFD0 プレビューは常に 100% グレインなし**で、JPEG のみに書き込みます。
+
+- **共通モデル**：回転した 2 層の非周期 float-hash バリューノイズを smoothstep 補間。周波数は短辺 `min(w,h)` あたりのセル数で、細 **340 / 590**、粗 **170 / 295**、重み **0.78 / 0.30**。8-bit 輝度振幅は弱 **4.0（細）/ 4.2（粗）**、強 **9.5（細）/ 10.0（粗）**。非対称 BT.601 Y 重みは黒と Y≥0.90 で 0、0..0.18 で滑らかに立ち上がり中間調（約 0.16–0.76）でプラトー、各格子表は直流成分を除去して加算項は零平均です。シャッターごとに独立した 32-bit seed、GPU プレビューは固定 seed で這うようなノイズを防ぎます。
+- **ネイティブベイク**：`look_bake_jni.c` の **mode 2** は純 Y 高速路で先頭 `w*h` バイトのみを書き換え U/V を読み書きしません。**mode 0/1** は行列／`.cube` グレード後の輝度へ同じ走査で加算し、mono108 の無彩色グレースケールにも適用します。`jpeg_only`、`dng_jpeg` のペア JPEG、mono108 のペアグレー JPEG を対象に、`GRAIN_JPEG_BAKE` 構造化ログへ mode／strength／size／seed／幅高さ／elapsed・native・encode ミリ秒／ヒープ増分／`uvUntouched`／`dngUntouched=true` を記録します。失敗時は元色（またはグレインなしの mono グレー）JPEG にフォールバックし DNG を捨てません。
+- **GPU プレビュー**：API 33+ は `GRAIN_AGSL` を `RuntimeShader` としてコンパイルし、`RenderEffect.createChainEffect` で先に色（オフ／ColorMatrix／`CUBE_AGSL`／mono108 グレースケール）、次にグレインを適用します。API 29–32 は従来の色プレビューを維持しグレインだけオフ、UI に明示します。ヒストグラム／波形／偽色／ETTR／グレーカードは未グレードの解析フレームを読み続けます。
+- **永続化とプリセット**：`grain_strength`（既定 off）、`grain_size`（既定 fine）、`grain_bake_jpeg`（既定 false、`look_bake_jpeg` と独立）を追加。schemaVersion=1 プリセットの任意フィールドで、旧バックアップも有効、新規書き出しは 47 フィールドです。
+- **Mi 10S 実測（Debug v1.3.0-beta）**：ネイティブ harness **15/15**、mode 2 の U/V バイト差 **0**、中間調デルタ標準偏差は強・細 **3.41**、強・粗 **3.60**、暗部 Y=10 **0.51**、ハイライト Y=240 **0**。弱<強の分散単調、粗の自己相関長>細、同一 seed 再現可能・別 seed で変化、12032×9024 強・粗 ROI 標準偏差 **3.44**。実機 108MP の mode 2 native **766–798 ms**（エンコード込み約 **2.23–2.28 s**、ヒープ増分 3.7–4.2 MB）に対し色行列のみの native **1547 ms**（合計約 3.05 s）。グレインシェーダー有効時のプレビューは **29.6–29.8 fps**。実撮影 `jpeg_only` のファイルサイズ変化は約 **−2.5% … +0.1%**（q95、低周波のため肥大化しない）。設定カード、グレイン ON/OFF プレビュー、解析不変性、mono108 グレースケール＋グレインプレビューは実機確認済み。**実 DNG 対照**：`dng_jpeg`（film_warm＋弱・細＋両ベイク）と mono108（neutral＋強・粗＋グレインベイク）を実撮影しました。通常 DNG の RAW16 payload は保持した同一フレームの B2 raw 一時ファイルとバイト一致（217,153,536 bytes、SHA-256 `90ef2495…f6768`）、IFD0 プレビューは未グレードの `yuv_fast` RGB。mono108 DNG RAW16 は 217,153,536 bytes（`PhotometricInterpretation=34892`）、IFD0 はグレインなしの `mono_yuv_fast` 中性グレー。一方 mono ペア JPEG は強・粗グレインを持ちます（壁 ROI の k4 低域 std **3.42**、IFD0 プレビュー **1.77**）。
 
 ## アーキテクチャ
 

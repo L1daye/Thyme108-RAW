@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.2.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="Version v1.2.0-beta"></a>
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.3.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="Version v1.3.0-beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="License GPL-3.0"></a>
   <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="Stack: Kotlin + Jetpack Compose M3E">
   <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="Device: Xiaomi thyme / S5KHMX">
@@ -15,7 +15,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a></p>
 
-**Thyme108 RAW is an open-source native Android camera for Xiaomi Mi 10S (`thyme`, S5KHMX).** It preserves full-resolution Bayer sensor samples as real DNG raw instead of accepting only a vendor-processed JPEG as the source of truth, then adds lossless compression, calibrated metadata and optional native compute output. This **v1.2.0-beta / versionCode 21 Pre-release** adds the v1.1 filter presets, multi-LUT library, live thumbnail strip and JPEG-only native bake, plus the v1.2 108MP single-channel monochrome Linear DNG. It is a focused, device-specific camera app, not a universal one.
+**Thyme108 RAW is an open-source native Android camera for Xiaomi Mi 10S (`thyme`, S5KHMX).** It preserves full-resolution Bayer sensor samples as real DNG raw instead of accepting only a vendor-processed JPEG as the source of truth, then adds lossless compression, calibrated metadata and optional native compute output. This **v1.3.0-beta / versionCode 22 Pre-release** adds Fuji-inspired pure-luminance organic film grain on top of the v1.1 filter/LUT/JPEG bake and v1.2 108MP mono108 Linear DNG. It is a focused, device-specific camera app, not a universal one.
 
 ## Contents
 
@@ -23,6 +23,7 @@
 - [RAW and imaging pipeline](#raw-and-imaging-pipeline)
 - [Filter presets and LUT library (v1.1.0-beta)](#filter-presets-and-lut-library-v110-beta)
 - [108MP monochrome Linear DNG (v1.2.0-beta)](#108mp-monochrome-linear-dng-v120-beta)
+- [Organic film grain (v1.3.0-beta)](#organic-film-grain-v130-beta)
 - [Architecture](#architecture)
 - [What the Beta can do](#what-the-beta-can-do)
 - [Screenshot tour](#screenshot-tour)
@@ -220,6 +221,16 @@ The neutral, red and green frames are separate real captures, so brightness was 
 </p>
 
 The 100% chart crop above is shown at **1000×1000 native pixels without resampling**; the documentation copy is palette-compressed to 128 grey levels for repository size. It shows continuous edges and real sensor grain, with no Bayer checkerboard pattern. The uncompressed and SOF3 neutral chart are separate captures of the same target (Pearson r 0.9997367, MAE 0.729/255), not a same-frame bit-exact codec comparison.
+
+## Organic film grain (v1.3.0-beta)
+
+**v1.3.0-beta / versionCode 22** adds an optional Fuji-inspired organic film grain. The third settings page (`滤镜预设`) now contains a **Film grain / 胶片颗粒** card: strength **Off / Weak / Strong**, size **Fine / Coarse**, and an independent **bake grain into JPEG** switch. The bottom-right filter-strip layout is untouched; Pro's compact Look summary appends `· 颗粒 弱/强` only while grain is on. DNG RAW16 pixels and DNG IFD0 previews stay **100% grain-free**; only JPEG outputs are baked.
+
+- **Shared model.** Two rotated layers of non-periodic, float-hash value noise with smoothstep interpolation. Frequencies are cells per short edge `min(w,h)`: fine **340 / 590**, coarse **170 / 295**; layer weights **0.78 / 0.30**. Midtone amplitude in 8-bit luma levels is weak **4.0 (fine) / 4.2 (coarse)**, strong **9.5 (fine) / 10.0 (coarse)**. The asymmetric BT.601 Y weight is zero at black and at Y ≥ 0.90, rises smoothly over 0..0.18 and plateaus through the midtones (~0.16–0.76); each lattice table is DC-centred so the additive delta is zero-mean. A fresh 32-bit seed is drawn per shutter; the GPU preview uses a fixed seed so the live image does not crawl.
+- **Native bake.** `look_bake_jni.c` adds **mode 2**: a pure Y-plane fast path that rewrites only the first `w*h` bytes and never reads or writes U/V. Fused **mode 0/1** adds the same luminance delta after the matrix / `.cube` grade in one traversal, including mono108 neutral grayscale. It covers `jpeg_only`, the paired JPEG of `dng_jpeg`, and the mono108 paired grayscale JPEG. Structured `GRAIN_JPEG_BAKE` logs record mode, strength, size, seed, dimensions, elapsed/native/encode milliseconds, heap delta, `uvUntouched` and `dngUntouched=true`. A grain failure falls back to original-colour (or no-grain mono gray) JPEG without discarding the DNG.
+- **GPU preview.** API 33+ compiles `GRAIN_AGSL` as a `RuntimeShader`; `RenderEffect.createChainEffect` applies colour first (off / ColorMatrix / `CUBE_AGSL` / mono108 grayscale) then grain. API 29–32 keeps the existing colour preview and leaves grain preview off with explicit UI copy. Histograms, waveform, false-colour, ETTR and grey-card sampling continue to read ungraded camera analysis frames (`bitmapPathUntouched=true`).
+- **Persistence and presets.** New keys `grain_strength` (`off` default), `grain_size` (`fine` default) and `grain_bake_jpeg` (`false` default, independent of `look_bake_jpeg`). They are optional fields in schemaVersion=1 preset backups: old exports still import, missing fields default to off/fine/false, and new exports carry 47 fields.
+- **Measured on Mi 10S (Debug v1.3.0-beta).** Native harness: 15/15 checks. Mode 2 U/V byte diff **0**; midtone delta std strong fine **3.41**, strong coarse **3.60**, dark Y=10 **0.51**, highlight Y=240 **0**; weak &lt; strong variance monotonic; coarse autocorrelation half-length &gt; fine; same seed byte-reproducible, different seeds differ; exact 12032×9024 strong-coarse ROI std **3.44**. Real 108MP mode 2 native bake **766–798 ms** (total transform+encode ≈ **2.23–2.28 s**, heap +3.7–4.2 MB) versus colour-matrix-only native **1547 ms** (total ≈3.05 s). With the grain shader live the preview held **29.6–29.8 fps**. Real `jpeg_only` file sizes changed by about **−2.5% … +0.1%** relative to the baseline (JPEG q95; grain is low-frequency and does not blow up the file). The settings card, grain on/off preview, analyzer invariance and mono108 grayscale + grain preview were verified on device. **Real DNG coverage:** `dng_jpeg` (film_warm + weak/fine + both bake switches) and mono108 (neutral + strong/coarse + grain bake) were captured. The regular DNG RAW16 payload is byte-for-byte identical to the retained same-frame B2 raw temp (217,153,536 bytes, SHA-256 `90ef2495…f6768`); its IFD0 preview is the ungraded `yuv_fast` RGB frame. Mono108 DNG RAW16 is 217,153,536 bytes (`PhotometricInterpretation=34892`) and its IFD0 preview is the grain-free `mono_yuv_fast` neutral gray. The mono paired JPEG carries strong/coarse grain (wall low-pass std at k4 **3.42** vs **1.77** in IFD0 preview), proving the grain stayed in JPEG.
 
 ## Architecture
 

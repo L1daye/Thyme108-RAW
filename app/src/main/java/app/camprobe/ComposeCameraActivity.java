@@ -1578,6 +1578,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("native".equals(suite)) method = "runNativeSuite";
         else if ("stripdump".equals(suite)) method = "runStripDump";
         else if ("cache".equals(suite)) method = "runCacheSuite";
+        else if ("grain".equals(suite)) method = "runGrainSuite";
         else return;
         Class<?> harness = Class.forName("app.camprobe.V110DebugHarness");
         java.lang.reflect.Method entry = harness.getDeclaredMethod(method, ComposeCameraActivity.class);
@@ -1617,6 +1618,13 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             else if ("v110test".equals(p[0]) && p.length >= 2) {
                 runV110DebugHarness(p[1]);
                 res = "v110test " + p[1];
+            }
+            else if ("lookprobe".equals(p[0])) {
+                JSONObject lp = lookProbeJson();
+                java.io.File pf = new java.io.File(ext, "look_probe.json");
+                java.io.FileOutputStream po = new java.io.FileOutputStream(pf);
+                try { po.write(lp.toString().getBytes("UTF-8")); } finally { po.close(); }
+                res = "lookprobe seq=" + lp.optInt("seq");
             }
             else if ("levelFake".equals(p[0]) && p.length >= 2) {
                 if ("off".equals(p[1])) { levelFakeActive = false; res = "levelFake off"; }
@@ -2220,6 +2228,9 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("previewLook".equals(key)) configurePreviewLook(value, "setting");
         else if ("lookIntensity".equals(key)) configureLookIntensity(Integer.parseInt(value), "setting");
         else if ("lookBakeJpeg".equals(key)) configureLookBakeJpeg("1".equals(value) || "true".equalsIgnoreCase(value), "setting");
+        else if ("grainStrength".equals(key)) configureGrainStrength(value, "setting");
+        else if ("grainSize".equals(key)) configureGrainSize(value, "setting");
+        else if ("grainBakeJpeg".equals(key)) configureGrainBakeJpeg("1".equals(value) || "true".equalsIgnoreCase(value), "setting");
         else if ("activeLutId".equals(key) || "selectLut".equals(key)) { if (value != null && !value.isEmpty()) selectLut(value); }
         else if ("filterStripActive".equals(key)) setFilterStripActive("1".equals(value) || "true".equalsIgnoreCase(value));
         else if ("dngLookMetadataEnabled".equals(key)) configureDngLookMetadata("1".equals(value), "setting");
@@ -2531,6 +2542,11 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("lookCubeName", String.valueOf(getVal("cubeName")));
             o.put("lookCubeSize", getInt("cubeSize"));
             o.put("lookError", String.valueOf(getVal("lookLastError")));
+            o.put("grainStrength", ThymeSettings.normalizeGrainStrength(String.valueOf(getVal("grainStrength"))));
+            o.put("grainSize", ThymeSettings.normalizeGrainSize(String.valueOf(getVal("grainSize"))));
+            o.put("grainBakeJpeg", getBool("grainBakeJpeg"));
+            o.put("grainRenderMode", String.valueOf(getVal("grainRenderMode")));
+            o.put("grainError", String.valueOf(getVal("grainLastError")));
             o.put("quickReviewOpen", quickReviewVisible);
             o.put("thumbRefreshSeq", thumbRefreshSeq);
             o.put("captureRecordCount", captureRecordCount());

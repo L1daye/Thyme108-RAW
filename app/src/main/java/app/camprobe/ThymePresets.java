@@ -20,7 +20,8 @@ final class ThymePresets {
             "previewLook", "dngLookMetadataEnabled", "autoQuickReview",
             "lookIntensity", "lookBakeJpeg", "activeLutId",
             "focusBracketShots", "focusBracketStep", "focusBracketDirection",
-            "rawComputeMode", "rawStackFrames", "rawMonoFilter", "outputMode"));
+            "rawComputeMode", "rawStackFrames", "rawMonoFilter", "outputMode",
+            "grainStrength", "grainSize", "grainBakeJpeg"));
     static final Set<String> PARAMS = new LinkedHashSet<>();
     static { PARAMS.addAll(REQUIRED_PARAMS); PARAMS.addAll(OPTIONAL_PARAMS); }
     private static final Set<String> TOP = new LinkedHashSet<>(Arrays.asList("schemaVersion", "kind", "app", "exportedAt", "slots"));
@@ -206,6 +207,22 @@ final class ThymePresets {
             if (!ThymeSettings.isValidOutputMode(outMode)) throw new JSONException("outputMode 只能为 dng_only/dng_jpeg/jpeg_only");
             clean.put("outputMode", outMode);
         } else clean.put("outputMode", ThymeSettings.OUTPUT_DNG_JPEG);
+        if (p.has("grainStrength")) {
+            if (!(p.opt("grainStrength") instanceof String)) throw new JSONException("grainStrength 必须为字符串");
+            String gs = p.getString("grainStrength");
+            if (!ThymeSettings.isValidGrainStrength(gs)) throw new JSONException("grainStrength 只能为 off/weak/strong");
+            clean.put("grainStrength", gs);
+        } else clean.put("grainStrength", ThymeSettings.GRAIN_OFF);
+        if (p.has("grainSize")) {
+            if (!(p.opt("grainSize") instanceof String)) throw new JSONException("grainSize 必须为字符串");
+            String gz = p.getString("grainSize");
+            if (!ThymeSettings.isValidGrainSize(gz)) throw new JSONException("grainSize 只能为 fine/coarse");
+            clean.put("grainSize", gz);
+        } else clean.put("grainSize", ThymeSettings.GRAIN_FINE);
+        if (p.has("grainBakeJpeg")) {
+            if (!(p.opt("grainBakeJpeg") instanceof Boolean)) throw new JSONException("grainBakeJpeg 必须为布尔值");
+            clean.put("grainBakeJpeg", p.getBoolean("grainBakeJpeg"));
+        } else clean.put("grainBakeJpeg", false);
         return clean;
     }
 

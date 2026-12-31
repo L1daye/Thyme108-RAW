@@ -213,6 +213,19 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
     private volatile boolean captureDngLookMetadata = false;
     private volatile int lookIntensity = ThymeSettings.DEFAULT_LOOK_INTENSITY;
     private volatile boolean lookBakeJpeg = false;
+    // v1.3.0 organic film grain: persisted controls, capture snapshot and GPU preview state.
+    private volatile String grainStrength = ThymeSettings.GRAIN_OFF;
+    private volatile String grainSize = ThymeSettings.GRAIN_FINE;
+    private volatile boolean grainBakeJpeg = false;
+    private volatile String grainRenderMode = "off", grainLastError = "";
+    private volatile String captureGrainStrength = ThymeSettings.GRAIN_OFF, captureGrainSize = ThymeSettings.GRAIN_FINE;
+    private volatile boolean captureGrainBakeJpeg = false;
+    private volatile long captureGrainSeed = 0L;
+    private final java.util.concurrent.atomic.AtomicLong grainSeedSeq = new java.util.concurrent.atomic.AtomicLong(0L);
+    private volatile boolean lastPairedJpegGrainBaked = false;
+    private RuntimeShader grainRuntimeShader = null;
+    private RenderEffect grainRenderEffect = null;
+    private static final int GRAIN_PREVIEW_SEED = 0x108A53;
     private volatile String activeLutId = "";
     private String loadedCubeId = "";
     private ThymeCube activeCubeData = null;
@@ -289,6 +302,69 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "  float3 graded = clamp(mix(mix(c00, c10, fg), mix(c01, c11, fg), fb), 0.0, 1.0);\n" +
             "  float3 outColor = mix(original, graded, clamp(intensity, 0.0, 1.0));\n" +
             "  return half4(half3(clamp(outColor, 0.0, 1.0)), src.a);\n" +
+            "}\n";
+    /**
+     * v1.3.0 GRAIN_AGSL. Same model as look_bake_jni.c: float lattice hash, smoothstep-softened value
+     * noise, two rotated layers (340/590 fine, 170/295 coarse cells per short edge), weights
+     * 0.78/0.30, asymmetric midtone weight and the same strength/size amplitude table. Uniform
+     * resolution supplies min(w,h) normalisation. The preview uses a fixed seed so the live image
+     * never crawls like video noise; baked JPEG uses a fresh per-shutter seed.
+     */
+    private static final String GRAIN_AGSL =
+            "uniform shader inputShader;\n" +
+            "uniform float2 resolution;\n" +
+            "uniform float grainStrength;\n" +
+            "uniform float grainSize;\n" +
+            "uniform float grainSeed;\n" +
+            "float grainFract(float v) { return v - floor(v); }\n" +
+            "float grainHash(float x, float y, float s) {\n" +
+            "  float px = grainFract(x * 0.1031 + grainFract(s * 12.9898));\n" +
+            "  float py = grainFract(y * 0.1031 + grainFract(s * 78.233));\n" +
+            "  float pz = grainFract((x + y) * 0.1031 + grainFract(s * 37.719));\n" +
+            "  float d = px * (py + 33.33) + py * (pz + 33.33) + pz * (px + 33.33);\n" +
+            "  px += d; py += d; pz += d;\n" +
+            "  return grainFract((px + py) * pz);\n" +
+            "}\n" +
+            "float grainValue(float ix, float iy, float seed) {\n" +
+            "  return 2.0 * grainHash(ix, iy, seed) - 1.0;\n" +
+            "}\n" +
+            "float grainFade(float t) { return t * t * (3.0 - 2.0 * t); }\n" +
+            "float grainLayer(float2 p, float freq, float ca, float sa, float2 off, float salt, float seed, float invShort) {\n" +
+            "  float u = (p.x * ca - p.y * sa) * invShort * freq + off.x + 1024.0;\n" +
+            "  float v = (p.x * sa + p.y * ca) * invShort * freq + off.y + 1024.0;\n" +
+            "  float fu = floor(u); float fv = floor(v);\n" +
+            "  float ix = fu; float iy = fv;\n" +
+            "  float sx = grainFade(u - fu); float sy = grainFade(v - fv);\n" +
+            "  float s = seed + salt;\n" +
+            "  float a = grainValue(ix, iy, s); float b = grainValue(ix + 1.0, iy, s);\n" +
+            "  float c = grainValue(ix, iy + 1.0, s); float d = grainValue(ix + 1.0, iy + 1.0, s);\n" +
+            "  float top = a + (b - a) * sx; float bot = c + (d - c) * sx;\n" +
+            "  return top + (bot - top) * sy;\n" +
+            "}\n" +
+            "float grainWeight(float y) {\n" +
+            "  if (y <= 0.0 || y >= 1.0) return 0.0;\n" +
+            "  float sh = clamp(y / 0.18, 0.0, 1.0); sh = sh * sh * (3.0 - 2.0 * sh);\n" +
+            "  float hi = clamp((y - 0.74) / 0.16, 0.0, 1.0); hi = hi * hi * (3.0 - 2.0 * hi);\n" +
+            "  return sh * (1.0 - hi);\n" +
+            "}\n" +
+            "half4 main(float2 coord) {\n" +
+            "  half4 src = inputShader.eval(coord);\n" +
+            "  float3 rgb = float3(src.rgb);\n" +
+            "  float y = dot(rgb, float3(0.299, 0.587, 0.114));\n" +
+            "  float w = grainWeight(y);\n" +
+            "  if (w <= 0.0) return src;\n" +
+            "  float shortSide = max(min(resolution.x, resolution.y), 1.0);\n" +
+            "  float invShort = 1.0 / shortSide;\n" +
+            "  bool fine = grainSize < 0.5;\n" +
+            "  float f1 = fine ? 340.0 : 170.0;\n" +
+            "  float f2 = fine ? 590.0 : 295.0;\n" +
+            "  float amp = grainStrength < 1.5 ? (fine ? 4.0 : 4.2) : (fine ? 9.5 : 10.0);\n" +
+            "  float seed = grainSeed;\n" +
+            "  float n1 = grainLayer(coord, f1, 0.94275467, 0.33348709, float2(11.3, 47.9), 0.0, seed, invShort);\n" +
+            "  float n2 = grainLayer(coord, f2, 0.81387846, -0.58103516, float2(73.7, 19.1), 0.61803399, seed, invShort);\n" +
+            "  float delta = amp * w * (0.78 * n1 + 0.30 * n2) / 255.0;\n" +
+            "  rgb = clamp(rgb + float3(delta), 0.0, 1.0);\n" +
+            "  return half4(half3(rgb), src.a);\n" +
             "}\n";
     private volatile float ettrP995 = -1f, ettrP990 = -1f, ettrMeanLin = -1f;
     private final int[] ettrHist = new int[1024];
@@ -2220,6 +2296,14 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
 
         previewView = new TextureView(this);
         previewView.setSurfaceTextureListener(this);
+        previewView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                    applyPreviewEffect("preview_size_changed");
+                }
+            }
+        });
         root.addView(previewView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -2419,36 +2503,42 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         lookSurfaceFps = 0f;
     }
 
-    /** Applies the creative grade only to the TextureView render node; never to ImageReader or camera buffers. */
+    /**
+     * Applies the creative colour grade and, on API 33+, the film-grain RuntimeShader to the
+     * TextureView render node only. Chain order: colour first (ColorMatrix / CUBE_AGSL / mono108
+     * grayscale), then grain. API 29..32 keeps the existing colour path and silently leaves the
+     * preview ungrained; JPEG baking remains available on every API. ImageReader, analysis
+     * bitmaps, histograms, waveform, false-colour, ETTR and grey-card sampling are never touched.
+     */
     private void applyPreviewEffect(String reason) {
         if (previewView == null) return;
         String requested = previewLook;
         String effective = requested;
-        RenderEffect fx = null;
+        RenderEffect colorFx = null;
         String mode = "off";
         int strength = ThymeSettings.normalizeLookIntensity(lookIntensity);
         float mix = strength / 100f;
         boolean monoActive = ThymeLinearRaw.isMonoMode(rawComputeMode);
         String monoFilter = ThymeSettings.normalizeRawMonoFilter(rawMonoFilter);
+        int sdk = android.os.Build.VERSION.SDK_INT;
         try {
             if (monoActive) {
                 // mono108 owns the live preview. previewLook and its intensity/bake settings are
                 // left untouched and resume automatically when RAW OFF/another compute mode is chosen.
-                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                if (sdk >= 31) {
                     float[] monoMatrix = ThymeLooks.monoColorMatrix(monoFilter);
-                    fx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(monoMatrix));
-                    previewView.setRenderEffect(fx);
+                    colorFx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(monoMatrix));
                     mode = "mono108_color_matrix_render_effect";
                     effective = "mono108:" + monoFilter;
                     lookLastError = "";
                 } else {
                     effective = "mono108_unsupported";
-                    mode = "unsupported_api_" + android.os.Build.VERSION.SDK_INT;
+                    mode = "unsupported_api_" + sdk;
                     lookLastError = "mono108 实时黑白预览需要 API 31+；DNG 合成不受影响";
                 }
             } else {
                 if (!ThymeSettings.LOOK_OFF.equals(requested)) {
-                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    if (sdk >= 31) {
                         if (ThymeSettings.LOOK_CUSTOM.equals(requested)) {
                             if (!ensureActiveCubeLoaded()) {
                                 effective = ThymeSettings.LOOK_OFF;
@@ -2457,7 +2547,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                             } else {
                                 cubeRuntimeShader.setFloatUniform("intensity", mix);
                                 if (strength > 0) {
-                                    fx = cubeRenderEffect;
+                                    colorFx = cubeRenderEffect;
                                     mode = "agsl_runtime_shader";
                                 } else {
                                     mode = "identity_intensity_zero";
@@ -2468,7 +2558,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                             if (m != null) {
                                 if (strength > 0) {
                                     float[] finalMatrix = ThymeLooks.interpolateMatrix(m, strength);
-                                    fx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(finalMatrix));
+                                    colorFx = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(finalMatrix));
                                     mode = "color_matrix_render_effect";
                                 } else {
                                     mode = "identity_intensity_zero";
@@ -2478,32 +2568,77 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                 mode = "fallback_none";
                             }
                         }
-                        previewView.setRenderEffect(fx);
                     } else {
                         effective = ThymeSettings.LOOK_OFF;
-                        mode = "unsupported_api_" + android.os.Build.VERSION.SDK_INT;
+                        mode = "unsupported_api_" + sdk;
                         lookLastError = "RenderEffect 需要 API 31+，当前版本安全降级为 off";
                     }
-                } else {
-                    if (android.os.Build.VERSION.SDK_INT >= 31) previewView.setRenderEffect(null);
                 }
                 lookRenderMode = mode;
-                if (fx != null || "identity_intensity_zero".equals(mode)) lookLastError = "";
+                if (colorFx != null || "identity_intensity_zero".equals(mode) || ThymeSettings.LOOK_OFF.equals(requested)) lookLastError = "";
             }
             if (monoActive) lookRenderMode = mode;
         } catch (Throwable t) {
             lookLastError = t.toString();
             lookRenderMode = "fallback_none";
             effective = monoActive ? "mono108_failed" : ThymeSettings.LOOK_OFF;
-            try { if (android.os.Build.VERSION.SDK_INT >= 31) previewView.setRenderEffect(null); } catch (Throwable ignored) {}
+            colorFx = null;
         }
+        RenderEffect fx = colorFx;
+        String gStrength = ThymeSettings.normalizeGrainStrength(grainStrength);
+        String gSize = ThymeSettings.normalizeGrainSize(grainSize);
+        boolean grainWanted = !ThymeSettings.GRAIN_OFF.equals(gStrength);
+        String gMode = "off";
+        if (grainWanted) {
+            if (sdk >= 33) {
+                try {
+                    int gw = previewView.getWidth(), gh = previewView.getHeight();
+                    if (gw <= 0 || gh <= 0) { gw = 1080; gh = 2400; }
+                    RenderEffect grainFx = ensureGrainRenderEffect(gStrength, gSize, gw, gh);
+                    if (monoActive && colorFx == null) {
+                        fx = null;
+                        gMode = "fallback_none";
+                    } else {
+                        fx = colorFx != null ? RenderEffect.createChainEffect(grainFx, colorFx) : grainFx;
+                        gMode = colorFx != null ? "agsl_chain_color_grain" : "agsl_grain_only";
+                        grainLastError = "";
+                    }
+                } catch (Throwable gt) {
+                    grainLastError = gt.toString();
+                    gMode = "fallback_none";
+                    fx = colorFx;
+                }
+            } else {
+                gMode = "unsupported_api_" + sdk;
+                grainLastError = "";
+                fx = colorFx;
+            }
+        } else {
+            grainLastError = "";
+        }
+        grainRenderMode = gMode;
+        try { if (sdk >= 31) previewView.setRenderEffect(fx); } catch (Throwable ignored) {}
         resetLookFpsWindow();
         ThymeLogger.i(TAG, "LOOK_CONFIG requested=" + requested + " effective=" + effective + " renderMode=" + lookRenderMode
                 + " cube=" + (cubeName == null || cubeName.isEmpty() ? "none" : cubeName) + " cubeSize=" + cubeSize
                 + " intensity=" + strength + " activeLutId=" + (activeLutId == null || activeLutId.isEmpty() ? "none" : activeLutId)
                 + " reason=" + reason + " monoActive=" + monoActive + " rawMonoFilter=" + monoFilter
-                + " previewLookPreserved=true gpuOnly=true bitmapPathUntouched=true"
-                + (lookLastError.isEmpty() ? "" : " error=" + lookLastError));
+                + " grainStrength=" + gStrength + " grainSize=" + gSize + " grainRenderMode=" + grainRenderMode
+                + " grainSeed=" + GRAIN_PREVIEW_SEED + " previewLookPreserved=true gpuOnly=true bitmapPathUntouched=true"
+                + (lookLastError.isEmpty() ? "" : " error=" + lookLastError)
+                + (grainLastError.isEmpty() ? "" : " grainError=" + grainLastError));
+    }
+
+    private RenderEffect ensureGrainRenderEffect(String strength, String size, int w, int h) {
+        if (grainRuntimeShader == null) {
+            grainRuntimeShader = new RuntimeShader(GRAIN_AGSL);
+            grainRenderEffect = RenderEffect.createRuntimeShaderEffect(grainRuntimeShader, "inputShader");
+        }
+        grainRuntimeShader.setFloatUniform("resolution", (float) w, (float) h);
+        grainRuntimeShader.setFloatUniform("grainStrength", (float) ThymeSettings.grainStrengthCode(strength));
+        grainRuntimeShader.setFloatUniform("grainSize", (float) ThymeSettings.grainSizeCode(size));
+        grainRuntimeShader.setFloatUniform("grainSeed", (float) (GRAIN_PREVIEW_SEED & 0xFFFFFF) / 16777216.0f);
+        return grainRenderEffect;
     }
 
     protected synchronized boolean configurePreviewLook(String value, String reason) {
@@ -2538,6 +2673,33 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         prefs.edit().putBoolean(ThymeSettings.PREF_LOOK_BAKE_JPEG, on).apply();
         ThymeLogger.i(TAG, "LOOK_BAKE_CONFIG enabled=" + on + " look=" + previewLook + " intensity=" + lookIntensity
                 + " policy=direct_jpeg_only_dng_raw_untouched reason=" + reason);
+    }
+
+    protected synchronized boolean configureGrainStrength(String value, String reason) {
+        String v = ThymeSettings.normalizeGrainStrength(value);
+        grainStrength = v;
+        prefs.edit().putString(ThymeSettings.PREF_GRAIN_STRENGTH, v).apply();
+        ThymeLogger.i(TAG, "GRAIN_CONFIG strength=" + v + " size=" + grainSize + " bakeJpeg=" + grainBakeJpeg
+                + " previewGpuOnly=true dngUntouched=true reason=" + reason);
+        applyPreviewEffect(reason);
+        return true;
+    }
+
+    protected synchronized boolean configureGrainSize(String value, String reason) {
+        String v = ThymeSettings.normalizeGrainSize(value);
+        grainSize = v;
+        prefs.edit().putString(ThymeSettings.PREF_GRAIN_SIZE, v).apply();
+        ThymeLogger.i(TAG, "GRAIN_CONFIG strength=" + grainStrength + " size=" + v + " bakeJpeg=" + grainBakeJpeg
+                + " previewGpuOnly=true dngUntouched=true reason=" + reason);
+        applyPreviewEffect(reason);
+        return true;
+    }
+
+    protected void configureGrainBakeJpeg(boolean on, String reason) {
+        grainBakeJpeg = on;
+        prefs.edit().putBoolean(ThymeSettings.PREF_GRAIN_BAKE_JPEG, on).apply();
+        ThymeLogger.i(TAG, "GRAIN_BAKE_CONFIG enabled=" + on + " strength=" + grainStrength + " size=" + grainSize
+                + " policy=jpeg_only_dng_jpeg_mono108_paired_jpeg_only dngUntouched=true reason=" + reason);
     }
 
     private final Object filterStripLock = new Object();
@@ -2722,6 +2884,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         boolean ok = lutLibrary.initialize();
         lookIntensity = ThymeSettings.getLookIntensity(prefs);
         lookBakeJpeg = ThymeSettings.getLookBakeJpeg(prefs);
+        grainStrength = ThymeSettings.getGrainStrength(prefs);
+        grainSize = ThymeSettings.getGrainSize(prefs);
+        grainBakeJpeg = ThymeSettings.getGrainBakeJpeg(prefs);
         boolean hadStoredActiveId = prefs.contains(ThymeSettings.PREF_ACTIVE_LUT_ID);
         String storedId = prefs.getString(ThymeSettings.PREF_ACTIVE_LUT_ID, "");
         activeLutId = storedId == null ? "" : storedId.trim();
@@ -2755,7 +2920,8 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         ThymeLogger.event("LOOK_LUT_INIT", "ok=" + ok + " count=" + (lutLibrary.loadError().isEmpty() ? lutLibrary.size() : -1)
                 + " legacyMigrated=" + lutLibrary.legacyMigrated() + " legacyMigratedId=" + (migrated == null || migrated.isEmpty() ? "none" : migrated)
                 + " activeLutId=" + (activeLutId.isEmpty() ? "none" : activeLutId) + " previewLook=" + previewLook
-                + " intensity=" + lookIntensity + " bakeJpeg=" + lookBakeJpeg + " error=" + (lutLibrary.loadError().isEmpty() ? "none" : lutLibrary.loadError()));
+                + " intensity=" + lookIntensity + " bakeJpeg=" + lookBakeJpeg + " error=" + (lutLibrary.loadError().isEmpty() ? "none" : lutLibrary.loadError())
+                + " grainStrength=" + grainStrength + " grainSize=" + grainSize + " grainBakeJpeg=" + grainBakeJpeg);
     }
 
     /** Loads the selected library item once; changing only intensity reuses this bundle and updates its uniform. */
@@ -2997,6 +3163,12 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             o.put("intensity", ThymeSettings.normalizeLookIntensity(lookIntensity));
             o.put("activeLutId", activeLutId == null ? "" : activeLutId);
             o.put("bitmapPathUntouched", true); o.put("analysisPathUngraded", true);
+            o.put("grainStrength", ThymeSettings.normalizeGrainStrength(grainStrength));
+            o.put("grainSize", ThymeSettings.normalizeGrainSize(grainSize));
+            o.put("grainBakeJpeg", grainBakeJpeg);
+            o.put("grainRenderMode", grainRenderMode);
+            o.put("grainError", grainLastError);
+            o.put("grainPreviewSeed", GRAIN_PREVIEW_SEED);
             o.put("meanR", (double) lookProbeMeanR); o.put("meanG", (double) lookProbeMeanG); o.put("meanB", (double) lookProbeMeanB); o.put("meanLuma", (double) lookProbeMeanLuma);
             JSONArray r = new JSONArray(), g = new JSONArray(), b = new JSONArray();
             synchronized (lookProbeHistR) { for (int i = 0; i < 64; i++) { r.put(lookProbeHistR[i]); g.put(lookProbeHistG[i]); b.put(lookProbeHistB[i]); } }
@@ -4494,6 +4666,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         p.put("rawComputeMode", rawComputeMode); p.put("rawStackFrames", rawStackFrames);
         p.put("rawMonoFilter", ThymeSettings.normalizeRawMonoFilter(rawMonoFilter));
         p.put("outputMode", outputMode);
+        p.put("grainStrength", ThymeSettings.normalizeGrainStrength(grainStrength));
+        p.put("grainSize", ThymeSettings.normalizeGrainSize(grainSize));
+        p.put("grainBakeJpeg", grainBakeJpeg);
         return p;
     }
 
@@ -4576,6 +4751,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             int presetRawStackFrames = ThymeSettings.normalizeRawStackFrames(p.optInt("rawStackFrames", ThymeSettings.DEFAULT_RAW_STACK_FRAMES));
             String presetRawMonoFilter = ThymeSettings.normalizeRawMonoFilter(p.optString("rawMonoFilter", ThymeSettings.RAW_MONO_NEUTRAL));
             String presetOutputMode = ThymeSettings.normalizeOutputMode(p.optString("outputMode", ThymeSettings.OUTPUT_DNG_JPEG));
+            String presetGrainStrength = ThymeSettings.normalizeGrainStrength(p.optString("grainStrength", ThymeSettings.GRAIN_OFF));
+            String presetGrainSize = ThymeSettings.normalizeGrainSize(p.optString("grainSize", ThymeSettings.GRAIN_FINE));
+            boolean presetGrainBake = p.optBoolean("grainBakeJpeg", false);
             boolean presetJpegOnly = ThymeSettings.OUTPUT_JPEG_ONLY.equals(presetOutputMode);
             if (presetJpegOnly) { presetRawComputeMode = ThymeSettings.RAW_COMPUTE_OFF; lsc = false; sof3 = false; }
             prefs.edit().putString(ThymeSettings.PREF_OUTPUT_MODE, presetOutputMode)
@@ -4600,7 +4778,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     .putString(ThymeSettings.PREF_FOCUS_BRACKET_DIRECTION, presetFocusBracketDirection)
                     .putString(ThymeSettings.PREF_RAW_COMPUTE_MODE, presetRawComputeMode)
                     .putInt(ThymeSettings.PREF_RAW_STACK_FRAMES, presetRawStackFrames)
-                    .putString(ThymeSettings.PREF_RAW_MONO_FILTER, presetRawMonoFilter).apply();
+                    .putString(ThymeSettings.PREF_RAW_MONO_FILTER, presetRawMonoFilter)
+                    .putString(ThymeSettings.PREF_GRAIN_STRENGTH, presetGrainStrength)
+                    .putString(ThymeSettings.PREF_GRAIN_SIZE, presetGrainSize)
+                    .putBoolean(ThymeSettings.PREF_GRAIN_BAKE_JPEG, presetGrainBake).apply();
             falseColorEnabled = presetFalseColor;
             waveformMode = presetWaveform;
             cropAspect = presetCrop;
@@ -4617,6 +4798,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             if (presetJpegOnly) { lastRawStatsJson = "{}"; lastRawStatsResult = null; rawStatsSeq = 0; }
             rawComputeMode = presetRawComputeMode; rawStackFrames = presetRawStackFrames;
             rawMonoFilter = presetRawMonoFilter;
+            grainStrength = presetGrainStrength; grainSize = presetGrainSize; grainBakeJpeg = presetGrainBake;
             rawStackFactor = ThymeLinearRaw.factorForMode(rawComputeMode);
             rawStackTargetFrames = ThymeLinearRaw.framesForMode(rawComputeMode, rawStackFrames);
             boolean presetMono = ThymeLinearRaw.isMonoMode(rawComputeMode);
@@ -7514,6 +7696,10 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         captureDngLookMetadata = dngLookMetadataEnabled;
         captureLookIntensity = ThymeSettings.normalizeLookIntensity(lookIntensity);
         captureLookBakeJpeg = lookBakeJpeg;
+        captureGrainStrength = ThymeSettings.normalizeGrainStrength(grainStrength);
+        captureGrainSize = ThymeSettings.normalizeGrainSize(grainSize);
+        captureGrainBakeJpeg = grainBakeJpeg;
+        captureGrainSeed = ThymeSettings.GRAIN_OFF.equals(captureGrainStrength) ? 0L : nextGrainSeed();
         captureActiveLutId = activeLutId == null ? "" : activeLutId;
         captureMonoActive = ThymeLinearRaw.isMonoMode(rawComputeMode);
         captureMonoFilter = ThymeSettings.normalizeRawMonoFilter(rawMonoFilter);
@@ -7528,7 +7714,20 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
         ThymeLogger.i(TAG, "LOOK_CAPTURE_SNAPSHOT look=" + captureLook + " intensity=" + captureLookIntensity
                 + " bakeJpeg=" + captureLookBakeJpeg + " activeLutId=" + (captureActiveLutId.isEmpty() ? "none" : captureActiveLutId)
                 + " cubeReady=" + (cube != null) + " dngMetadata=" + captureDngLookMetadata
-                + " monoActive=" + captureMonoActive + " monoFilter=" + captureMonoFilter);
+                + " monoActive=" + captureMonoActive + " monoFilter=" + captureMonoFilter
+                + " grainStrength=" + captureGrainStrength + " grainSize=" + captureGrainSize
+                + " grainBakeJpeg=" + captureGrainBakeJpeg + " grainSeed=" + (captureGrainSeed & 0xFFFFFFFFL));
+    }
+
+    /** Fresh per-shutter 32-bit seed: monotonic sequence mixed with monotonic and wall clocks. */
+    private long nextGrainSeed() {
+        long c = grainSeedSeq.incrementAndGet();
+        long z = System.nanoTime() ^ (System.currentTimeMillis() * 0x9E3779B97F4A7C15L) ^ (c * 0xBF58476D1CE4E5B9L);
+        z ^= (z >>> 30); z *= 0xBF58476D1CE4E5B9L;
+        z ^= (z >>> 27); z *= 0x94D049BB133111EBL;
+        z ^= (z >>> 31);
+        long s = z & 0xFFFFFFFFL;
+        return s == 0L ? 0x108A53L : s;
     }
 
     private void startCapture() {
@@ -7888,6 +8087,11 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             File paired = awaitPairedJpegForPreview(2500L);
             if (paired == null) {
                 ThymeLogger.w(TAG, "MONO_PREVIEW none reason=paired_jpeg_unavailable waitMs=" + (SystemClock.elapsedRealtime() - pw0) + " layout=single_ifd_fallback");
+            } else if (lastPairedJpegBaked && lastPairedJpegGrainBaked) {
+                // v1.3.0: the paired mono JPEG may carry film grain, but the DNG IFD0 preview must
+                // stay grain-free. Never derive IFD0 from a grain-baked paired JPEG.
+                meta.previewJpeg = null;
+                ThymeLogger.i(TAG, "MONO_PREVIEW none reason=grain_baked_paired_jpeg_not_used_for_dng_preview rawPixelsUntouched=true layout=single_ifd_fallback");
             } else {
                 try {
                     PreviewJpegResult pr = buildDngPreviewJpeg(paired, gray);
@@ -8771,6 +8975,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             lastPairedJpegPath = null;
             lastPairedJpegBaked = false;
             lastPairedJpegMono = false;
+            lastPairedJpegGrainBaked = false;
         }
         ThymeLogger.i(TAG, "STAGE doCapture_enter t=" + captureT0);
         captureTimedOut = false;
@@ -8856,28 +9061,59 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                     final boolean snapMono = captureMonoActive && !isJpegOnlyOutput();
                     final String snapMonoFilter = ThymeSettings.normalizeRawMonoFilter(captureMonoFilter);
                     final String bakeMode = ThymeSettings.OUTPUT_JPEG_ONLY.equals(outputMode) ? "jpeg_only" : "dng_jpeg";
+                    final int snapGrainStrength = ThymeSettings.grainStrengthCode(captureGrainStrength);
+                    final int snapGrainSize = ThymeSettings.grainSizeCode(captureGrainSize);
+                    final boolean snapGrainBake = captureGrainBakeJpeg && snapGrainStrength > 0;
+                    final long snapGrainSeed = captureGrainSeed;
                     byte[] nv21 = toNv21(img);
                     File dir = getExternalFilesDir(null);
                     if (dir != null && !dir.exists()) dir.mkdirs();
                     final File jpg = new File(dir, "THYME108_" + System.currentTimeMillis() + ".jpg");
-                    boolean jpegBaked = false;
-                    boolean wantBake = snapMono || (snapBake && snapIntensity > 0 && !ThymeSettings.LOOK_OFF.equals(snapLook));
-                    if (wantBake) {
+                    boolean jpegBaked = false, grainBaked = false;
+                    final boolean wantColorBake = snapMono || (snapBake && snapIntensity > 0 && !ThymeSettings.LOOK_OFF.equals(snapLook));
+                    final boolean wantGrainBake = snapGrainBake;
+                    if (wantColorBake || wantGrainBake) {
                         final Runtime rt = Runtime.getRuntime();
                         long heapBefore = rt.totalMemory() - rt.freeMemory();
                         long bakeStartNs = System.nanoTime();
+                        long nativeNs = -1L;
+                        int grainModeUsed = -1;
                         try {
-                            long nativeNs;
-                            if (snapMono) {
-                                nativeNs = ThymeLookBaker.nativeBakeMatrix(nv21, W, H, ThymeLooks.monoColorMatrix(snapMonoFilter));
-                            } else if (ThymeSettings.LOOK_CUSTOM.equals(snapLook)) {
-                                if (snapCube == null) throw new java.io.IOException("active cube snapshot unavailable");
-                                nativeNs = ThymeLookBaker.nativeBakeCube(nv21, W, H, snapCube.values, snapCube.size,
-                                        snapCube.domainMin, snapCube.domainMax, snapIntensity / 100f);
+                            if (wantColorBake && wantGrainBake) {
+                                // Fused mode 0/1: colour grade then luminance grain in one native traversal.
+                                if (snapMono) {
+                                    nativeNs = ThymeLookBaker.nativeBakeMatrixGrain(nv21, W, H,
+                                            ThymeLooks.monoColorMatrix(snapMonoFilter), snapGrainStrength, snapGrainSize, snapGrainSeed);
+                                    grainModeUsed = 0;
+                                } else if (ThymeSettings.LOOK_CUSTOM.equals(snapLook)) {
+                                    if (snapCube == null) throw new java.io.IOException("active cube snapshot unavailable");
+                                    nativeNs = ThymeLookBaker.nativeBakeCubeGrain(nv21, W, H, snapCube.values, snapCube.size,
+                                            snapCube.domainMin, snapCube.domainMax, snapIntensity / 100f,
+                                            snapGrainStrength, snapGrainSize, snapGrainSeed);
+                                    grainModeUsed = 1;
+                                } else {
+                                    float[] matrix = ThymeLooks.lookColorMatrix(snapLook);
+                                    if (matrix == null) throw new java.io.IOException("unknown built-in look " + snapLook);
+                                    nativeNs = ThymeLookBaker.nativeBakeMatrixGrain(nv21, W, H,
+                                            ThymeLooks.interpolateMatrix(matrix, snapIntensity), snapGrainStrength, snapGrainSize, snapGrainSeed);
+                                    grainModeUsed = 0;
+                                }
+                            } else if (wantColorBake) {
+                                if (snapMono) {
+                                    nativeNs = ThymeLookBaker.nativeBakeMatrix(nv21, W, H, ThymeLooks.monoColorMatrix(snapMonoFilter));
+                                } else if (ThymeSettings.LOOK_CUSTOM.equals(snapLook)) {
+                                    if (snapCube == null) throw new java.io.IOException("active cube snapshot unavailable");
+                                    nativeNs = ThymeLookBaker.nativeBakeCube(nv21, W, H, snapCube.values, snapCube.size,
+                                            snapCube.domainMin, snapCube.domainMax, snapIntensity / 100f);
+                                } else {
+                                    float[] matrix = ThymeLooks.lookColorMatrix(snapLook);
+                                    if (matrix == null) throw new java.io.IOException("unknown built-in look " + snapLook);
+                                    nativeNs = ThymeLookBaker.nativeBakeMatrix(nv21, W, H, ThymeLooks.interpolateMatrix(matrix, snapIntensity));
+                                }
                             } else {
-                                float[] matrix = ThymeLooks.lookColorMatrix(snapLook);
-                                if (matrix == null) throw new java.io.IOException("unknown built-in look " + snapLook);
-                                nativeNs = ThymeLookBaker.nativeBakeMatrix(nv21, W, H, ThymeLooks.interpolateMatrix(matrix, snapIntensity));
+                                // Mode 2: original colour (no look bake) + grain only. U/V bytes untouched.
+                                nativeNs = ThymeLookBaker.nativeBakeGrainY(nv21, W, H, snapGrainStrength, snapGrainSize, snapGrainSeed);
+                                grainModeUsed = 2;
                             }
                             if (nativeNs < 0) throw new java.io.IOException("native look bake returned failure");
                             if (BuildConfig.DEBUG && "1".equals(hapticProp("debug.thyme.look_bake_fail_once").trim()))
@@ -8888,6 +9124,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                             long heapAfter = rt.totalMemory() - rt.freeMemory();
                             double heapDeltaMB = (heapAfter - heapBefore) / 1048576.0;
                             jpegBaked = true;
+                            grainBaked = wantGrainBake;
                             if (snapMono) {
                                 ThymeLogger.event("MONO_JPEG_BAKE", String.format(Locale.US,
                                         "mode=%s filter=%s weights=%s width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f neutralGray=true chromaExpected=128 dngIndependent=true ok=true nativeMs=%.3f transformMs=%.3f encodeMs=%.3f threads=%d",
@@ -8897,7 +9134,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                         (System.nanoTime() - transformEndNs) / 1_000_000.0,
                                         Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()))));
                             }
-                            if (!snapMono) {
+                            if (wantColorBake && !snapMono) {
                                 ThymeLogger.event(TAG, String.format(Locale.US,
                                         "LOOK_JPEG_BAKE mode=%s look=%s lutId=%s intensity=%d width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f dngUntouched=true ok=true nativeMs=%.3f transformMs=%.3f encodeMs=%.3f threads=%d",
                                         bakeMode, snapLook, snapLutId.isEmpty() ? "none" : snapLutId, snapIntensity, W, H,
@@ -8906,13 +9143,59 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                         (System.nanoTime() - transformEndNs) / 1_000_000.0,
                                         Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()))));
                             }
+                            if (wantGrainBake) {
+                                boolean uvUntouched = grainModeUsed == 2;
+                                ThymeLogger.event("GRAIN_JPEG_BAKE", String.format(Locale.US,
+                                        "mode=%d strength=%s size=%s seed=%d width=%d height=%d elapsedMs=%.3f nativeMs=%.3f transformMs=%.3f encodeMs=%.3f heapDeltaMB=%.3f uvUntouched=%s dngUntouched=true colorPath=%s mono=%s ok=true threads=%d",
+                                        grainModeUsed, captureGrainStrength, captureGrainSize, (snapGrainSeed & 0xFFFFFFFFL), W, H,
+                                        elapsedNs / 1_000_000.0, nativeNs / 1_000_000.0,
+                                        (transformEndNs - bakeStartNs) / 1_000_000.0,
+                                        (System.nanoTime() - transformEndNs) / 1_000_000.0, heapDeltaMB,
+                                        uvUntouched, wantColorBake ? "fused" : "none", snapMono,
+                                        Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()))));
+                            }
                         } catch (Throwable bakeErr) {
                             long failNs = System.nanoTime() - bakeStartNs;
-                            ThymeLogger.w(TAG, "LOOK_JPEG_BAKE_FAIL mode=" + bakeMode + " look=" + snapLook
-                                    + " lutId=" + (snapLutId.isEmpty() ? "none" : snapLutId) + " intensity=" + snapIntensity
-                                    + " width=" + W + " height=" + H + " elapsedMs=" + String.format(Locale.US, "%.3f", failNs / 1_000_000.0)
-                                    + " dngUntouched=true mono=" + snapMono + " reason=" + bakeErr + " fallback=" + (snapMono ? "none_no_color_jpeg" : "raw_original"));
-                            if (snapMono) throw bakeErr instanceof java.io.IOException ? (java.io.IOException) bakeErr : new java.io.IOException("mono JPEG bake failed", bakeErr);
+                            String failReason = String.valueOf(bakeErr.getMessage()).replace(' ', '_');
+                            if (wantGrainBake) {
+                                int logMode = grainModeUsed >= 0 ? grainModeUsed : (wantColorBake ? (snapMono ? 0 : (ThymeSettings.LOOK_CUSTOM.equals(snapLook) ? 1 : 0)) : 2);
+                                ThymeLogger.event("GRAIN_JPEG_BAKE", String.format(Locale.US,
+                                        "mode=%d strength=%s size=%s seed=%d width=%d height=%d elapsedMs=%.3f nativeMs=-1 encodeMs=0.000 heapDeltaMB=0.000 uvUntouched=false dngUntouched=true colorPath=%s mono=%s ok=false fallback=%s reason=%s",
+                                        logMode, captureGrainStrength, captureGrainSize, (snapGrainSeed & 0xFFFFFFFFL), W, H,
+                                        failNs / 1_000_000.0, wantColorBake ? "fused" : "none", snapMono,
+                                        wantColorBake ? (snapMono ? "mono_gray_without_grain" : "raw_original") : "raw_original", failReason));
+                            }
+                            if (wantColorBake) {
+                                ThymeLogger.w(TAG, "LOOK_JPEG_BAKE_FAIL mode=" + bakeMode + " look=" + snapLook
+                                        + " lutId=" + (snapLutId.isEmpty() ? "none" : snapLutId) + " intensity=" + snapIntensity
+                                        + " width=" + W + " height=" + H + " elapsedMs=" + String.format(Locale.US, "%.3f", failNs / 1_000_000.0)
+                                        + " dngUntouched=true mono=" + snapMono + " grain=" + wantGrainBake + " reason=" + bakeErr + " fallback=" + (snapMono ? "mono_gray_without_grain" : "raw_original"));
+                            }
+                            if (snapMono) {
+                                if (!wantGrainBake) throw bakeErr instanceof java.io.IOException ? (java.io.IOException) bakeErr : new java.io.IOException("mono JPEG bake failed", bakeErr);
+                                // Grain-fused mono failure: keep DNG, retry neutral grayscale without grain.
+                                try {
+                                    nv21 = null;
+                                    byte[] originalNv21 = toNv21(img);
+                                    long fbStartNs = System.nanoTime();
+                                    long fbNativeNs = ThymeLookBaker.nativeBakeMatrix(originalNv21, W, H, ThymeLooks.monoColorMatrix(snapMonoFilter));
+                                    if (fbNativeNs < 0) throw new java.io.IOException("mono grayscale fallback native failure");
+                                    encodeNv21Jpeg(originalNv21, W, H, jpg, 95);
+                                    long heapAfter = rt.totalMemory() - rt.freeMemory();
+                                    jpegBaked = true; grainBaked = false;
+                                    ThymeLogger.event("MONO_JPEG_BAKE", String.format(Locale.US,
+                                            "mode=%s filter=%s weights=%s width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f neutralGray=true chromaExpected=128 dngIndependent=true ok=false fallback=mono_gray_without_grain nativeMs=%.3f encodeMs=%.3f reason=%s",
+                                            bakeMode, snapMonoFilter, Arrays.toString(ThymeSettings.rawMonoWeights(snapMonoFilter)), W, H,
+                                            (failNs + (System.nanoTime() - fbStartNs)) / 1_000_000.0,
+                                            (heapAfter - heapBefore) / 1048576.0, fbNativeNs / 1_000_000.0,
+                                            (System.nanoTime() - fbStartNs) / 1_000_000.0, failReason));
+                                } catch (Throwable fallbackErr) {
+                                    ThymeLogger.w(TAG, "MONO_JPEG_BAKE_FALLBACK_FAIL mode=" + bakeMode + " dngUntouched=true reason=" + fallbackErr);
+                                    throw fallbackErr instanceof java.io.IOException ? (java.io.IOException) fallbackErr
+                                            : new java.io.IOException("mono JPEG fallback failed", fallbackErr);
+                                }
+                                // Fall through: the no-grain mono JPEG is complete.
+                            } else {
                             // The source Image is still open and the transformed buffer is private to this writer.
                             // Re-read the original planes for the colour-faithful fallback; the graded bytes are discarded.
                             try {
@@ -8922,23 +9205,28 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
                                 encodeNv21Jpeg(originalNv21, W, H, jpg, 95);
                                 long heapAfter = rt.totalMemory() - rt.freeMemory();
                                 jpegBaked = false;
-                                ThymeLogger.event(TAG, String.format(Locale.US,
-                                        "LOOK_JPEG_BAKE mode=%s look=%s lutId=%s intensity=%d width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f dngUntouched=true ok=false fallback=raw_original encodeMs=%.3f reason=%s",
-                                        bakeMode, snapLook, snapLutId.isEmpty() ? "none" : snapLutId, snapIntensity, W, H,
-                                        (failNs + (System.nanoTime() - fbStartNs)) / 1_000_000.0,
-                                        (heapAfter - heapBefore) / 1048576.0, (System.nanoTime() - fbStartNs) / 1_000_000.0,
-                                        String.valueOf(bakeErr.getMessage()).replace(' ', '_')));
+                                grainBaked = false;
+                                if (wantColorBake) {
+                                    ThymeLogger.event(TAG, String.format(Locale.US,
+                                            "LOOK_JPEG_BAKE mode=%s look=%s lutId=%s intensity=%d width=%d height=%d elapsedMs=%.3f heapDeltaMB=%.3f dngUntouched=true ok=false fallback=raw_original encodeMs=%.3f reason=%s",
+                                            bakeMode, snapLook, snapLutId.isEmpty() ? "none" : snapLutId, snapIntensity, W, H,
+                                            (failNs + (System.nanoTime() - fbStartNs)) / 1_000_000.0,
+                                            (heapAfter - heapBefore) / 1048576.0, (System.nanoTime() - fbStartNs) / 1_000_000.0,
+                                            String.valueOf(bakeErr.getMessage()).replace(' ', '_')));
+                                }
                             } catch (Throwable fallbackErr) {
                                 ThymeLogger.w(TAG, "LOOK_JPEG_BAKE_FALLBACK_FAIL mode=" + bakeMode + " look=" + snapLook
                                         + " dngUntouched=true reason=" + fallbackErr);
                                 throw fallbackErr instanceof java.io.IOException ? (java.io.IOException) fallbackErr
                                         : new java.io.IOException("raw JPEG fallback failed", fallbackErr);
                             }
+                            }
                         }
                     } else {
                         encodeNv21Jpeg(nv21, W, H, jpg, 95);
                     }
                     lastPairedJpegBaked = jpegBaked;
+                    lastPairedJpegGrainBaked = grainBaked;
                     lastPairedJpegMono = jpegBaked && snapMono;
                     lastPairedJpegFile = jpg;
                     int jpgOri = ThymeDngWriter.orientationForDeviceRotation(deviceRotation);

@@ -19,8 +19,8 @@ android {
         applicationId = "app.thyme108.compose"
         minSdk = 29
         targetSdk = 33
-        versionCode = 21
-        versionName = "1.2.0-beta"
+        versionCode = 22
+        versionName = "1.3.0-beta"
     }
 
     // Official release signing is supplied only by ephemeral process environment variables.

@@ -563,4 +563,267 @@ final class V110DebugHarness {
             writeResult(host, "batch_b_cache_result.json", result);
         } }, "v110b-cache-test").start();
     }
+
+    // ===================== v1.3.0 film grain native acceptance (DEBUG-only) =====================
+
+    private static byte[] flatNv21(int w, int h, int y, int u, int v) {
+        byte[] nv = new byte[w * h * 3 / 2];
+        Arrays.fill(nv, 0, w * h, (byte) y);
+        int uv = w * h;
+        for (int i = uv; i + 1 < nv.length; i += 2) { nv[i] = (byte) v; nv[i + 1] = (byte) u; }
+        return nv;
+    }
+
+    /** Returns {meanDelta, variance, stddev} of Y(out)-Y(base) over the whole frame. */
+    private static double[] lumaDeltaStats(byte[] out, byte[] base, int w, int h) {
+        long n = (long) w * h;
+        double sum = 0.0, sum2 = 0.0;
+        for (int i = 0; i < n; i++) {
+            double d = (out[i] & 255) - (base[i] & 255);
+            sum += d; sum2 += d * d;
+        }
+        double mean = sum / n;
+        double var = Math.max(0.0, sum2 / n - mean * mean);
+        return new double[]{mean, var, Math.sqrt(var)};
+    }
+
+    private static int uvMaxDiff(byte[] a, byte[] b, int w, int h) {
+        int m = 0;
+        for (int i = w * h; i < a.length && i < b.length; i++) m = Math.max(m, Math.abs((a[i] & 255) - (b[i] & 255)));
+        return m;
+    }
+
+    private static int countDifferentY(byte[] a, byte[] b, int w, int h) {
+        int n = 0;
+        for (int i = 0; i < w * h; i++) if (a[i] != b[i]) n++;
+        return n;
+    }
+
+    /** First horizontal lag whose normalised autocorrelation drops below 0.5. */
+    private static int autocorrHalfLength(byte[] out, byte[] base, int w, int h, int maxLag) {
+        double[] d = new double[w * h];
+        double energy = 0.0;
+        for (int i = 0; i < d.length; i++) { d[i] = (out[i] & 255) - (base[i] & 255); energy += d[i] * d[i]; }
+        if (energy <= 0.0) return 0;
+        for (int lag = 1; lag <= maxLag; lag++) {
+            double num = 0.0, den = 0.0;
+            for (int y = 0; y < h; y++) {
+                int row = y * w;
+                for (int x = 0; x + lag < w; x++) {
+                    double a = d[row + x], b = d[row + x + lag];
+                    num += a * b; den += a * a;
+                }
+            }
+            if (den > 0.0 && num / den < 0.5) return lag;
+        }
+        return maxLag + 1;
+    }
+
+    /**
+     * v1.3.0 acceptance for the organic film-grain core: mode 2 U/V byte identity, response
+     * curve, seed reproducibility/independence, weak&lt;strong variance, coarse autocorrelation
+     * length, zero-mean delta, fused matrix/cube/mono paths and validation-before-mutation.
+     */
+    static void runGrainSuite(final ComposeCameraActivity host) {
+        new Thread(new Runnable() { public void run() {
+            JSONArray checks = new JSONArray();
+            JSONObject result = new JSONObject();
+            try {
+                final int w = 512, h = 512;
+                final byte[] midBase = flatNv21(w, h, 125, 128, 128);
+                JSONObject metrics = new JSONObject();
+
+                // 1) mode 2 pure Y path: U/V byte-for-byte untouched on a colourful frame.
+                int cw = 256, ch = 192;
+                byte[] colorBase = syntheticNv21(cw, ch);
+                byte[] yOnly = Arrays.copyOf(colorBase, colorBase.length);
+                long nsY = ThymeLookBaker.nativeBakeGrainY(yOnly, cw, ch, 2, 1, 424242L);
+                int uvDiffY = uvMaxDiff(yOnly, colorBase, cw, ch);
+                int changedY = countDifferentY(yOnly, colorBase, cw, ch);
+                check(checks, "mode2_y_only_uv_byte_identical", nsY >= 0 && uvDiffY == 0 && changedY > cw * ch / 20,
+                        "nativeNs=" + nsY + " uvMaxByteDiff=" + uvDiffY + " changedY=" + changedY + "/" + (cw * ch));
+                metrics.put("mode2NativeNs256x192", nsY);
+
+                // 2) response curve: shadows and highlights much weaker than midtones.
+                JSONObject curve = new JSONObject();
+                double[] statsDark = null, statsMid = null, statsHigh = null;
+                for (int level : new int[]{10, 125, 240}) {
+                    byte[] base = flatNv21(w, h, level, 128, 128);
+                    byte[] work = Arrays.copyOf(base, base.length);
+                    long ns = ThymeLookBaker.nativeBakeGrainY(work, w, h, 2, 0, 777L);
+                    double[] st = lumaDeltaStats(work, base, w, h);
+                    JSONObject o = new JSONObject();
+                    o.put("level", level); o.put("meanDelta", st[0]); o.put("variance", st[1]); o.put("stddev", st[2]); o.put("nativeNs", ns);
+                    curve.put("y" + level, o);
+                    if (level == 10) statsDark = st; else if (level == 125) statsMid = st; else statsHigh = st;
+                }
+                metrics.put("responseCurve", curve);
+                check(checks, "midtone_std_dominates_shadows_and_highlights",
+                        statsDark != null && statsMid != null && statsHigh != null && statsMid[2] > 0.5
+                                && statsDark[2] < statsMid[2] * 0.5 && statsHigh[2] < statsMid[2] * 0.25,
+                        "std(Y10)=" + (statsDark == null ? -1 : statsDark[2]) + " std(Y125)=" + (statsMid == null ? -1 : statsMid[2]) + " std(Y240)=" + (statsHigh == null ? -1 : statsHigh[2]));
+                check(checks, "mid_plateau_zero_mean_delta", statsMid != null && Math.abs(statsMid[0]) < 0.10,
+                        "meanDeltaAtY125=" + (statsMid == null ? -1 : statsMid[0]));
+
+                // 3) same seed reproducible; different seed differs.
+                byte[] seedA1 = Arrays.copyOf(midBase, midBase.length);
+                byte[] seedA2 = Arrays.copyOf(midBase, midBase.length);
+                byte[] seedB = Arrays.copyOf(midBase, midBase.length);
+                long s1 = ThymeLookBaker.nativeBakeGrainY(seedA1, w, h, 2, 0, 111L);
+                long s2 = ThymeLookBaker.nativeBakeGrainY(seedA2, w, h, 2, 0, 111L);
+                long s3 = ThymeLookBaker.nativeBakeGrainY(seedB, w, h, 2, 0, 222L);
+                boolean reproducible = s1 >= 0 && s2 >= 0 && Arrays.equals(seedA1, seedA2);
+                int seedDiff = countDifferentY(seedA1, seedB, w, h);
+                check(checks, "same_seed_reproducible", reproducible, "seed=111 equal=" + reproducible);
+                check(checks, "different_seed_changes_grain_positions", s3 >= 0 && seedDiff > w * h / 4, "diffBytes=" + seedDiff + "/" + (w * h));
+
+                // 4) weak < strong variance monotonic (same seed, fine).
+                byte[] weak = Arrays.copyOf(midBase, midBase.length);
+                byte[] strong = Arrays.copyOf(midBase, midBase.length);
+                long nsWeak = ThymeLookBaker.nativeBakeGrainY(weak, w, h, 1, 0, 4242L);
+                long nsStrong = ThymeLookBaker.nativeBakeGrainY(strong, w, h, 2, 0, 4242L);
+                double[] weakSt = lumaDeltaStats(weak, midBase, w, h), strongSt = lumaDeltaStats(strong, midBase, w, h);
+                check(checks, "weak_lt_strong_variance_monotonic", nsWeak >= 0 && nsStrong >= 0 && weakSt[1] > 0.01 && strongSt[1] > weakSt[1] * 1.5,
+                        "weakVar=" + weakSt[1] + " strongVar=" + strongSt[1] + " ratio=" + (strongSt[1] / Math.max(1e-9, weakSt[1])));
+                metrics.put("weakFineStd", weakSt[2]); metrics.put("strongFineStd", strongSt[2]);
+
+                // 5) coarse spatial autocorrelation length > fine.
+                byte[] fine = Arrays.copyOf(midBase, midBase.length);
+                byte[] coarse = Arrays.copyOf(midBase, midBase.length);
+                long nsFine = ThymeLookBaker.nativeBakeGrainY(fine, w, h, 2, 0, 9001L);
+                long nsCoarse = ThymeLookBaker.nativeBakeGrainY(coarse, w, h, 2, 1, 9001L);
+                int fineLen = autocorrHalfLength(fine, midBase, w, h, 160);
+                int coarseLen = autocorrHalfLength(coarse, midBase, w, h, 160);
+                double[] coarseSt = lumaDeltaStats(coarse, midBase, w, h);
+                check(checks, "coarse_autocorr_longer_than_fine", nsFine >= 0 && nsCoarse >= 0 && coarseLen > fineLen,
+                        "fineHalfLengthPx=" + fineLen + " coarseHalfLengthPx=" + coarseLen);
+                metrics.put("autocorrHalfFinePx", fineLen); metrics.put("autocorrHalfCoarsePx", coarseLen);
+                metrics.put("nativeNsFine512", nsFine); metrics.put("nativeNsCoarse512", nsCoarse);
+                metrics.put("strongCoarseStd", coarseSt[2]); metrics.put("strongCoarseVar", coarseSt[1]);
+
+                // 5b) seed robustness: every random seed (including values that stressed the first
+                // float-hash draft) must keep the same midtone variance.
+                long[] seedStress = {142315481L, 2616318467L, 2744251709L, 332720336L, 4134809824L,
+                        142340281L, 3674887697L, 0L, 4294967295L};
+                JSONArray seedStds = new JSONArray();
+                boolean seedsOk = true;
+                byte[] seedBase = flatNv21(256, 256, 125, 128, 128);
+                for (long sd : seedStress) {
+                    byte[] sw = Arrays.copyOf(seedBase, seedBase.length);
+                    long sns = ThymeLookBaker.nativeBakeGrainY(sw, 256, 256, 2, 1, sd);
+                    double[] sst = lumaDeltaStats(sw, seedBase, 256, 256);
+                    seedStds.put(sst[2]);
+                    if (sns < 0 || sst[2] < 2.5 || sst[2] > 4.5) seedsOk = false;
+                }
+                check(checks, "random_seed_variance_stable", seedsOk, "std=" + seedStds);
+                metrics.put("seedStressStds", seedStds);
+
+                // 6) fused matrix + grain: chroma identical to the same colour-only bake; luma differs by grain.
+                byte[] mBase = syntheticNv21(cw, ch);
+                byte[] mOnly = Arrays.copyOf(mBase, mBase.length);
+                byte[] mFused = Arrays.copyOf(mBase, mBase.length);
+                float[] warm = ThymeLooks.interpolateMatrix(ThymeLooks.lookColorMatrix(ThymeSettings.LOOK_FILM_WARM), 100);
+                long nsM0 = ThymeLookBaker.nativeBakeMatrix(mOnly, cw, ch, warm);
+                long nsM1 = ThymeLookBaker.nativeBakeMatrixGrain(mFused, cw, ch, warm, 2, 1, 5150L);
+                double[] mDelta = lumaDeltaStats(mFused, mOnly, cw, ch);
+                check(checks, "fused_matrix_mode0_luma_grain_chroma_identical", nsM0 >= 0 && nsM1 >= 0 && uvMaxDiff(mFused, mOnly, cw, ch) == 0 && mDelta[1] > 0.2 && !Arrays.equals(mFused, mOnly),
+                        "uvMaxByteDiff=" + uvMaxDiff(mFused, mOnly, cw, ch) + " lumaDeltaVar=" + mDelta[1] + " nativeFusedNs=" + nsM1);
+                metrics.put("matrixOnlyNs256x192", nsM0); metrics.put("matrixFusedNs256x192", nsM1);
+
+                // 7) fused cube + grain: identity cube isolates the grain; chroma identical to cube-only.
+                ThymeCube idCube = ThymeCube.parse(identityCube(17).getBytes(StandardCharsets.UTF_8), "grain_identity17");
+                byte[] cOnly = Arrays.copyOf(mBase, mBase.length);
+                byte[] cFused = Arrays.copyOf(mBase, mBase.length);
+                long nsC0 = ThymeLookBaker.nativeBakeCube(cOnly, cw, ch, idCube.values, idCube.size, idCube.domainMin, idCube.domainMax, 1f);
+                long nsC1 = ThymeLookBaker.nativeBakeCubeGrain(cFused, cw, ch, idCube.values, idCube.size, idCube.domainMin, idCube.domainMax, 1f, 1, 0, 6161L);
+                double[] cDelta = lumaDeltaStats(cFused, cOnly, cw, ch);
+                check(checks, "fused_cube_mode1_luma_grain_chroma_identical", nsC0 >= 0 && nsC1 >= 0 && uvMaxDiff(cFused, cOnly, cw, ch) == 0 && cDelta[1] > 0.05 && !Arrays.equals(cFused, cOnly),
+                        "uvMaxByteDiff=" + uvMaxDiff(cFused, cOnly, cw, ch) + " lumaDeltaVar=" + cDelta[1] + " nativeFusedNs=" + nsC1);
+
+                // 8) fused mono108 grayscale + grain: neutral chroma, grain visible in luma only.
+                float[] mono = ThymeLooks.monoColorMatrix(ThymeSettings.RAW_MONO_NEUTRAL);
+                byte[] monoOnly = Arrays.copyOf(mBase, mBase.length);
+                byte[] monoFused = Arrays.copyOf(mBase, mBase.length);
+                long nsMo0 = ThymeLookBaker.nativeBakeMatrix(monoOnly, cw, ch, mono);
+                long nsMo1 = ThymeLookBaker.nativeBakeMatrixGrain(monoFused, cw, ch, mono, 2, 1, 7272L);
+                double[] moDelta = lumaDeltaStats(monoFused, monoOnly, cw, ch);
+                double monoChroma = meanChromaDeviation(monoFused, cw, ch);
+                check(checks, "fused_mono_grayscale_plus_grain_neutral_chroma", nsMo0 >= 0 && nsMo1 >= 0 && monoChroma < 1.0 && uvMaxDiff(monoFused, monoOnly, cw, ch) == 0 && moDelta[1] > 0.2,
+                        "meanChromaDevFrom128=" + monoChroma + " lumaDeltaVar=" + moDelta[1] + " nativeFusedNs=" + nsMo1);
+
+                // 9) performance: mode 2 on a larger frame vs colour matrix bake without grain.
+                int bw = 1024, bh = 768;
+                byte[] perfBase = syntheticNv21(bw, bh);
+                long nsPerfMatrix = Long.MAX_VALUE, nsPerfY = Long.MAX_VALUE;
+                for (int rep = 0; rep < 3; rep++) {
+                    byte[] perfM = Arrays.copyOf(perfBase, perfBase.length);
+                    byte[] perfY = Arrays.copyOf(perfBase, perfBase.length);
+                    long tm = ThymeLookBaker.nativeBakeMatrix(perfM, bw, bh, warm);
+                    long ty = ThymeLookBaker.nativeBakeGrainY(perfY, bw, bh, 2, 1, 31337L);
+                    if (tm > 0 && tm < nsPerfMatrix) nsPerfMatrix = tm;
+                    if (ty > 0 && ty < nsPerfY) nsPerfY = ty;
+                }
+                check(checks, "mode2_faster_than_matrix_on_1024x768", nsPerfMatrix > 0 && nsPerfY > 0 && nsPerfY < nsPerfMatrix,
+                        "bestOf3 mode2Ms=" + nsPerfY / 1e6 + " matrixMs=" + nsPerfMatrix / 1e6 + " speedup=" + (nsPerfMatrix / (double) nsPerfY));
+                metrics.put("perf1024x768MatrixNs", nsPerfMatrix); metrics.put("perf1024x768Mode2Ns", nsPerfY);
+
+                // 9b) scale invariance at a larger short edge + YuvImage q95 round-trip diagnostic.
+                int lw = 4096, lh = 2304;
+                byte[] largeBase = flatNv21(lw, lh, 125, 128, 128);
+                byte[] largeWork = Arrays.copyOf(largeBase, largeBase.length);
+                long nsLarge = ThymeLookBaker.nativeBakeGrainY(largeWork, lw, lh, 2, 1, 24680L);
+                double[] largeSt = lumaDeltaStats(largeWork, largeBase, lw, lh);
+                check(checks, "large_frame_short_edge_scale_invariant_variance", nsLarge >= 0 && largeSt[2] > 2.5,
+                        "frame=" + lw + "x" + lh + " std=" + largeSt[2] + " nativeMs=" + nsLarge / 1e6);
+                metrics.put("large4096x2304StrongCoarseStd", largeSt[2]); metrics.put("large4096x2304NativeNs", nsLarge);
+                // 9a) exact capture geometry 12032x9024 on a flat Y=125 frame; sample a central 1024x1024 ROI.
+                int mw = 12032, mh = 9024;
+                byte[] monoGiant = new byte[mw * mh * 3 / 2];
+                Arrays.fill(monoGiant, 0, mw * mh, (byte) 125);
+                Arrays.fill(monoGiant, mw * mh, monoGiant.length, (byte) 128);
+                long nsGiant = ThymeLookBaker.nativeBakeGrainY(monoGiant, mw, mh, 2, 1, 97531L);
+                double gsum = 0.0, gsum2 = 0.0; long gn = 0;
+                for (int gy = 4200; gy < 5224; gy++) for (int gx = 5400; gx < 6424; gx++) {
+                    double dd = (monoGiant[gy * mw + gx] & 255) - 125;
+                    gsum += dd; gsum2 += dd * dd; gn++;
+                }
+                double gmean = gsum / gn, gvar = Math.max(0.0, gsum2 / gn - gmean * gmean);
+                check(checks, "exact_108mp_geometry_strong_coarse_std", nsGiant >= 0 && Math.sqrt(gvar) > 2.5,
+                        "nativeMs=" + nsGiant / 1e6 + " roiStd=" + Math.sqrt(gvar) + " roiMean=" + gmean);
+                metrics.put("exact12032x9024StrongCoarseRoiStd", Math.sqrt(gvar)); metrics.put("exact12032x9024NativeNs", nsGiant);
+                monoGiant = null;
+                int jw = 1024, jh = 768;
+                byte[] jwork = flatNv21(jw, jh, 125, 128, 128);
+                long nsJ = ThymeLookBaker.nativeBakeGrainY(jwork, jw, jh, 2, 1, 13579L);
+                double[] jSt = lumaDeltaStats(jwork, flatNv21(jw, jh, 125, 128, 128), jw, jh);
+                metrics.put("jpegProbeNativeStd", jSt[2]); metrics.put("jpegProbeNativeNs", nsJ);
+                try {
+                    File jf = new File(host.getExternalFilesDir(null), "v110_test/grain_flat_strong_coarse_q95.jpg");
+                    FileOutputStream jo = new FileOutputStream(jf);
+                    new android.graphics.YuvImage(jwork, android.graphics.ImageFormat.NV21, jw, jh, null)
+                            .compressToJpeg(new android.graphics.Rect(0, 0, jw, jh), 95, jo);
+                    jo.flush(); jo.close();
+                    metrics.put("jpegProbeBytes", jf.length());
+                } catch (Throwable je) { metrics.put("jpegProbeError", je.toString()); }
+
+                // 10) validation before mutation.
+                byte[] guard = Arrays.copyOf(midBase, midBase.length);
+                byte[] guardCopy = Arrays.copyOf(guard, guard.length);
+                long bad0 = ThymeLookBaker.nativeBakeGrainY(guard, w, h, 0, 0, 1L);
+                long bad1 = ThymeLookBaker.nativeBakeGrainY(guard, w, h, 3, 0, 1L);
+                long bad2 = ThymeLookBaker.nativeBakeMatrixGrain(guard, w, h, warm, 0, 0, 1L);
+                check(checks, "invalid_grain_args_rejected_without_mutation", bad0 < 0 && bad1 < 0 && bad2 < 0 && Arrays.equals(guard, guardCopy),
+                        "badStrength0=" + bad0 + " badStrength3=" + bad1 + " matrixGrainOff=" + bad2);
+
+                int passed = 0, total = 0;
+                for (int i = 0; i < checks.length(); i++) { total++; if (checks.getJSONObject(i).getBoolean("ok")) passed++; }
+                result.put("ok", passed == total); result.put("passed", passed); result.put("total", total);
+                result.put("checks", checks); result.put("metrics", metrics);
+            } catch (Throwable t) {
+                try { result.put("ok", false); result.put("error", t.toString()); result.put("checks", checks); } catch (Throwable ignored) {}
+                android.util.Log.e(TAG, "GRAIN_SUITE_FAIL", t);
+            }
+            writeResult(host, "grain_result.json", result);
+        } }, "v130-grain-test").start();
+    }
 }

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.2.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="版本 v1.2.0-beta"></a>
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.3.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="版本 v1.3.0-beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="许可证 GPL-3.0"></a>
   <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="技术栈：Kotlin + Jetpack Compose M3E">
   <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="设备：Xiaomi thyme / S5KHMX">
@@ -15,7 +15,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
 
-**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.2.0-beta / versionCode 21 Pre-release** 在 v1.1 滤镜预设、多 LUT 库、实时缩略图条与仅 JPEG 原生烘焙之上，新增 v1.2 108MP 单通道黑白 Linear DNG。它专注单一设备，并非通用相机应用。
+**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.3.0-beta / versionCode 22 Pre-release** 在 v1.1 滤镜/LUT/JPEG 烘焙与 v1.2 108MP mono108 Linear DNG 之上，新增富士风纯亮度有机胶片颗粒。它专注单一设备，并非通用相机应用。
 
 ## 目录
 
@@ -23,6 +23,7 @@
 - [RAW 与成像管线](#raw-与成像管线)
 - [滤镜预设与 LUT 库（v1.1.0-beta）](#滤镜预设与-lut-库v110beta)
 - [108MP 单通道黑白 Linear DNG（v1.2.0-beta）](#108mp-单通道黑白-linear-dngv120beta)
+- [有机胶片颗粒（v1.3.0-beta）](#有机胶片颗粒v130beta)
 - [架构](#架构)
 - [Beta 版能做什么](#beta-版能做什么)
 - [截图导览](#截图导览)
@@ -193,6 +194,16 @@ neutral/red/green 为不同真实拍摄帧，因此每帧先除以同帧中性�
 </p>
 
 上图为 **1000×1000 原生像素、不缩放**的 100% 中心裁切；仓库展示副本压缩为 128 级灰度调色板以控制体积。未压缩与 SOF3 neutral 标板是两次独立实拍（Pearson r 0.9997367，MAE 0.729/255），不声称同帧 bit-exact 编解码对照。
+
+## 有机胶片颗粒（v1.3.0-beta）
+
+**v1.3.0-beta / versionCode 22** 新增可选的富士风纯亮度有机胶片颗粒。设置第 3 页「滤镜预设」新增「胶片颗粒」卡片：强度 **关 / 弱 / 强**、大小 **细 / 粗**，以及独立开关 **直出 JPEG 写入颗粒**。底部滤镜条布局未改；Pro 页 Look 摘要仅在颗粒非关时追加 `· 颗粒 弱/强`。**DNG RAW16 像素与 DNG IFD0 预览始终 100% 无颗粒**，只有 JPEG 写入。
+
+- **统一模型**：两层旋转的无周期 float-hash 值噪声，smoothstep 双线性柔化。频率按短边 `min(w,h)` 归一化为每短边格数：细 **340 / 590**，粗 **170 / 295**；两层权重 **0.78 / 0.30**。中调 8-bit 亮度振幅：弱 **4.0（细）/ 4.2（粗）**，强 **9.5（细）/ 10.0（粗）**。非对称 BT.601 Y 权重在纯黑与 Y≥0.90 为 0，0..0.18 平滑爬升，中调（约 0.16–0.76）保持丰满；每层格点表先去直流，叠加项零均值。每次快门取独立 32-bit seed；GPU 预览用固定 seed，避免实时画面爬噪。
+- **原生烘焙**：`look_bake_jni.c` 新增 **mode 2** 纯 Y 快路径，只改前 `w*h` 字节，从不读写 U/V；**mode 0/1** 在矩阵 / `.cube` 调色后的亮度上同遍历叠加，mono108 中性灰化后同样适用。覆盖 `jpeg_only`、`dng_jpeg` 配对 JPEG、mono108 黑白配对 JPEG。结构化 `GRAIN_JPEG_BAKE` 日志记录 mode、strength、size、seed、宽高、elapsed/native/encode 毫秒、堆增量、`uvUntouched`、`dngUntouched=true`。颗粒烘焙异常时回退原色（或 mono 无颗粒灰阶）JPEG，绝不丢弃 DNG。
+- **GPU 预览**：API 33+ 用 `GRAIN_AGSL` RuntimeShader，`RenderEffect.createChainEffect` 先色彩（原图 / ColorMatrix / `CUBE_AGSL` / mono108 灰阶）再颗粒；API 29–32 保持原色彩预览并关闭颗粒预览，界面如实提示。直方图、波形、假色、ETTR、灰卡仍读未调色分析帧。
+- **持久化与预设**：新增 `grain_strength`（默认 off）、`grain_size`（默认 fine）、`grain_bake_jpeg`（默认 false，独立于 `look_bake_jpeg`）。三者是 schemaVersion=1 预设的可选字段，旧备份可导入，缺省回退 off/fine/false；新导出 47 字段。
+- **Mi 10S 实测（Debug v1.3.0-beta）**：原生 harness **15/15**；mode 2 U/V 逐字节差 **0**；中调 delta 标准差 强细 **3.41**、强粗 **3.60**、暗部 Y=10 **0.51**、高光 Y=240 **0**；弱<强方差单调、粗自相关长度>细、同 seed 可复现、异 seed 不同；精确 12032×9024 强粗 ROI 标准差 **3.44**。真机 108MP mode 2 native **766–798 ms**（含编码总耗时约 **2.23–2.28 s**，堆增量 3.7–4.2 MB），对照纯色彩矩阵 native **1547 ms**（总约 3.05 s）。颗粒 shader 开启时预览 **29.6–29.8 fps**。真实 `jpeg_only` 文件体积相对基线约 **−2.5% … +0.1%**（q95 下低频颗粒不吹爆体积）。设置卡片、颗粒开关预览、分析路径不变性与 mono108 黑白叠加颗粒预览已真机验证。**真实 DNG 对照**：`dng_jpeg`（film_warm + 弱/细 + 双烘焙开关）与 mono108（中性 + 强/粗 + 颗粒烘焙）均已实拍。常规 DNG RAW16 payload 与保留的同帧 B2 raw 临时文件逐字节相同（217,153,536 bytes，SHA-256 `90ef2495…f6768`）；IFD0 预览为未调色 `yuv_fast` RGB。mono108 DNG RAW16 为 217,153,536 bytes（`PhotometricInterpretation=34892`），IFD0 预览为无颗粒 `mono_yuv_fast` 中性灰；mono 配对 JPEG 则带强/粗颗粒（墙面 k4 低通标准差 **3.42**，IFD0 预览仅 **1.77**），证明颗粒只留在 JPEG。
 
 ## 架构
 

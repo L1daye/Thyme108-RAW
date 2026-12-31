@@ -1,5 +1,6 @@
 package app.thyme108.compose.ui.settings
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -340,6 +341,79 @@ private fun LutLibraryRow(
 }
 
 /**
+ * v1.3.0 film grain card: strength off/weak/strong, size fine/coarse, and an independent
+ * bake-to-JPEG switch. Pure luma, zero chroma noise, DNG RAW16 and IFD0 previews stay clean.
+ */
+@Composable
+private fun FilmGrainCard(activity: ComposeCameraActivity, state: CameraState) {
+    val strength = state.grainStrength
+    val size = state.grainSize
+    var bakeLocal by remember { mutableStateOf(state.grainBakeJpeg) }
+    LaunchedEffect(state.grainBakeJpeg) { bakeLocal = state.grainBakeJpeg }
+    val active = strength != "off"
+    val strengthText = when (strength) {
+        "weak" -> "弱"
+        "strong" -> "强"
+        else -> "关"
+    }
+    val sizeText = if (size == "coarse") "粗" else "细"
+    val previewStatus = when {
+        !active -> "关"
+        state.grainRenderMode.startsWith("agsl") -> "实时开"
+        Build.VERSION.SDK_INT >= 33 -> "实时不可用"
+        else -> "需 Android 13+"
+    }
+    ProCard("胶片颗粒", if (active) "$strengthText · $sizeText" else "关") {
+        ProHint("纯单色亮度颗粒（零彩噪）· 中调饱满、暗部与高光收敛 · Android 13+ 实时预览，全版本支持 JPEG 写入。")
+        Text(
+            "强度",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontFamily = FontFamily.Serif,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        ThymeSegment(
+            listOf(SegmentOption("off", "关"), SegmentOption("weak", "弱"), SegmentOption("strong", "强")),
+            strength,
+            height = 40.dp,
+        ) { activity.setting("grainStrength", it) }
+        Text(
+            "大小 · ${if (size == "coarse") "粗 · Large Grain" else "细 · Small Grain"}",
+            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = .42f),
+            fontFamily = FontFamily.Serif,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        ThymeSegment(
+            listOf(SegmentOption("fine", "细"), SegmentOption("coarse", "粗")),
+            size,
+            height = 38.dp,
+            enabled = active,
+        ) { activity.setting("grainSize", it) }
+        if (!active) ProHint("强度为「关」：大小选择柔和置灰，不参与预览或写入。")
+        ProToggleRow(
+            "直出 JPEG 写入颗粒",
+            "独立于「直出 JPEG 应用滤镜」。开启后即使选择原图，也向 jpeg_only、dng_jpeg 配对 JPEG 与 mono108 黑白配对 JPEG 写入颗粒；DNG RAW16 与 IFD0 预览始终无颗粒。",
+            bakeLocal,
+        ) {
+            bakeLocal = it
+            activity.setting("grainBakeJpeg", if (it) "1" else "0")
+        }
+        if (Build.VERSION.SDK_INT < 33) {
+            ProHint("当前 Android ${Build.VERSION.SDK_INT}：实时颗粒预览不可用，预览保持无颗粒；直出 JPEG 写入全版本可用。")
+        } else {
+            ProHint("实时预览使用固定 seed，画面不爬噪；每次快门使用独立随机 seed，连拍颗粒位置不重复。预览状态：${state.grainRenderMode}。")
+        }
+        ProReadout(
+            "颗粒 $strengthText · 大小 $sizeText · 直出 JPEG 写入 ${if (bakeLocal) "开" else "关"} · 实时预览 $previewStatus · 仅 JPEG，DNG 无颗粒",
+            serifNum = true,
+        )
+    }
+}
+
+/**
  * Batch B third settings page: eight built-in film presets + original, full multi-.cube LUT
  * library management, and the two output/metadata switches. All copy uses real Serif; every
  * changing number uses tabularNums(); containers reuse ProCard/SettingsCommon.
@@ -405,7 +479,7 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
             SettingsKicker("LOOK PRESETS · ${displayVersionName(state.versionName)}")
             Text("滤镜预设", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.6).sp)
             Text(
-                "取景预览、8 款内置胶片风格与 3D LUT 库集中管理。JPEG 可按需直出烘焙；DNG RAW16 像素与内嵌预览始终保持原色无损。",
+                "取景预览、8 款内置胶片风格、有机胶片颗粒与 3D LUT 库集中管理。JPEG 可按需直出烘焙；DNG RAW16 像素与内嵌预览始终保持原色无损、无颗粒。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontFamily = FontFamily.Serif,
                 fontSize = 11.5.sp,
@@ -494,6 +568,10 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
                 )
             }
         }
+        Spacer(Modifier.height(12.dp))
+
+        // 1.5 — v1.3.0 organic film grain -----------------------------------------------------
+        FilmGrainCard(activity, state)
         Spacer(Modifier.height(12.dp))
 
         // 2 — Persistent 3D LUT library --------------------------------------------------------
