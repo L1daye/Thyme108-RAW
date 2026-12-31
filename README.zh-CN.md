@@ -236,7 +236,7 @@ APK 内置八支由 **Andrea Volpato** 的 [spektrafilm](https://github.com/andr
 - **复用同一条管线，零重复编码。** `ThymeLutLibrary` 先读取 APK 资产清单，把内置项排在未改动的私有 `files/luts/` 用户库之前。内置读取同样走 16 表上限的 LRU `readCubeCached`、`renderLutStripPreview`、`CUBE_AGSL` GPU 预览及 `nativeBakeCube` / `nativeBakeCubeGrain`，因此 0–100% 强度、融合 O(1) 颗粒与 JPEG 烘焙自动可用，没有第二套编码器。缓存未命中时校验资产长度与 SHA-256。`builtin_*` 为保留前缀，重命名、收藏、移动/重排与删除均被拒绝；用户导入、编辑、排序、删除行为不变。预设 JSON 的 `activeLutId` 沿用既有恢复校验：存在的 `builtin_*` id 正常恢复，缺失/未知 id 回退 `off`。
 - **顺序与界面。** 展开滤镜条顺序为 **原图 → 8 款内置矩阵 → 8 支光谱胶片 → 用户 `.cube`**，短标签 `Provia / Velvia / 400H / C200 / Portra / 250D / Gold / 500T`。`SettingsLookPage` 新增紧凑四列卡 **「光谱胶片预设 · spektrafilm · CC BY-SA 4.0」**，卡内写明作者、来源仓库与许可，点击即可选中，强度、颗粒、JPEG 烘焙仍由原有控件管理。
 - **离线色调对比。** 对合成 ColorChecker 24、宇航员肤色、户外建筑/蓝天与咖啡桌面四类标准 sRGB 图逐一渲染：Provia 中性；Velvia 比 Provia 明显更饱和、蓝色更深；Pro 400H 更清透偏青绿；Portra/Gold 肤色与金黄更暖；Vision3 250D 更暗、带电影青暖调。八支在 ColorChecker 上均为 **0 真黑裁切 / 0 高光白裁切**，真实照片无高光白裁切；Vision3 暗部趾部会压暗部分本就接近纯黑的背景，这是低键胶片响应而非反转错误。对比板在证据 `crops/`。
-- **构建与真机检查。** 最终 `clean assembleRelease assembleDebug` 在 R8、`isShrinkResources=true`、`lintVitalRelease`、`buildThymeSof3 -O3` 下成功。Release APK **6,169,351 B**，较 8f2e189 基线 3,987,212 B 增加 **2,182,139 B（+54.7284%）**，仍低于 7 MiB；八个 cube、manifest 与 license 均完好打包且与源文件逐字节一致。33³ 试验原始体积 11,431,188 B（deflate 约 4.83 MB），因此采用 25³：原始 4,988,409 B，APK 内压缩 **2,154,792 B**。Release DEX 调试标记 **0 命中**、生产标记 **35**；`libthyme_sof3.so` 与 v1.3.0 基线逐字节相同（`F40A08E6…9B6BC0`）。真机内置 **8/8** 载入，严格解析 + LRU、只读拒绝均通过，缓存套件 **24/24**、颗粒套件 **15/15**；LUT 套件 **34/35**，唯一未过为当前设备状态缺少旧版 `legacy_migration_entry` 夹具，新增内置项、用户顺序与 manifest 检查全部通过。
+- **构建与真机检查。** 最终 `clean assembleRelease assembleDebug` 在 R8、`isShrinkResources=true`、`lintVitalRelease`、`buildThymeSof3 -O3` 下成功。**`0e12df2` 的签名之前未签名对照**为 **6,169,351 B**，较 8f2e189 基线 3,987,212 B 增加 **2,182,139 B（+54.7284%）**，低于 7 MiB；最终正式签名包为 **6,198,023 B**（见“已测得的 Release 证据”）。八个 cube、manifest 与 license 均完好打包且与源文件逐字节一致。33³ 试验原始体积 11,431,188 B（deflate 约 4.83 MB），因此采用 25³：原始 4,988,409 B，APK 内压缩 **2,154,792 B**。签名 Release DEX 调试标记 **0 命中**、生产标记 **41**；`libthyme_sof3.so` 与 v1.3.0 基线逐字节相同（`F40A08E6…9B6BC0`）。真机内置 **8/8** 载入，严格解析 + LRU、只读拒绝均通过，缓存套件 **24/24**、颗粒套件 **15/15**；LUT 套件 **34/35**，唯一未过为当前设备状态缺少旧版 `legacy_migration_entry` 夹具，新增内置项、用户顺序与 manifest 检查全部通过。
 - **真实 108MP 证明。** 对 PC 桌面实拍六组 `dng_jpeg`：原图、Provia 100F、Pro 400H、Portra 400、Vision3 250D，以及 **Portra 400 + 强/粗 O(1) 颗粒 + JPEG 烘焙**。带色 JPEG 确实携带对应 LUT；`LOOK_JPEG_BAKE` 记录所选的 `builtin_*` id、`dngUntouched=true`、100% 强度，无颗粒光谱帧变换+编码约 3.8–4.1 s。带颗粒帧日志 `THYME_LOOK_BAKE native mode=cube+grain … grainStrength=2 grainSize=1 grainSeed=925017780 … grainStateless=1 grainAllocBytes=0`，融合 `GRAIN_JPEG_BAKE mode=1 … ok=true dngUntouched=true`（native 4612.78 ms，总计 5861.17 ms，堆增量 17.974 MB）。该 DNG RAW16 payload 为 **217,153,536 B**，SHA-256 **`da0c6e116fa42dd27bd446ebdb3f29d1997900f943c322c0d24b8bd3dc86c4a8`**，与保留的同帧 B2 raw 临时文件逐字节相同；其 IFD0 预览保持中性未调色。光滑墙面 ROI 中，100% 原始像素高通残差标准差由干净 Portra JPEG 的 **0.700** 升至带颗粒 JPEG 的 **0.951（1.359×）**；配对 100×100 的 k4 低通标准差 **1.312 → 1.598（1.218×）**，而 DNG 预览几乎不变 **5.846 → 5.952（1.018×）**。六组原始对、DNG 预览、100% 颗粒裁切与分析 JSON 全部留存证据目录；手机端测试行/文件已清理，tombstones 保持 **64/64 一致**。
 
 ## 架构
@@ -373,7 +373,24 @@ $env:THYME_KEY_PASS = "<key-password>"
 
 ## 已测得的 Release 证据
 
-### v1.2.0-beta 发布前正式包
+### v1.3.0-beta 正式签名发布准备包
+
+当前 Pre-release 为 **`v1.3.0-beta` / versionCode 22**，application id `app.thyme108.compose`。正式本地签名包归档在 Git 之外，是否发布另行决定。
+
+| 项目 | 实测结果 |
+|---|---|
+| 正式本地签名 APK | **6,198,023 bytes**，SHA-256 `527d3f42145ea0f0844141a924c30633e356c373fed662adc99f88788438a09b`。由源码执行 `clean assembleRelease`，含 R8、资源收缩、`lintVitalRelease` 与 NDK `-O3`，由维护者外部正式 keystore 签名。 |
+| 签名之前未签名对照 | 提交 **`0e12df2`** 在正式签名前为 **6,169,351 bytes**，较 `8f2e189` 基线 3,987,212 bytes 增加 **2,182,139 bytes（+54.7284%）**。正式签名块增加 28,672 bytes；签名包较基线增加 **2,210,811 bytes（+55.4475%）**，二者均低于 7 MiB。 |
+| 签名 | `apksigner verify --verbose --print-certs`：**Verifies**；v3=true，v2=false，v1=false，v3.1=false，v4=false。`zipalign -c -P 16 -v 4` 通过。单签名者 `CN=L1daye`，RSA **4096-bit**，证书 SHA-256 `021f5f7ec2d801cbb0b46fb175cbcf09b34fed6cd50a7e2dc3cfa537ad0cd9a7`，与 v1.2.0-beta 相同。 |
+| Badging / 清单 | `aapt2 dump badging`：`app.thyme108.compose`，versionCode 22，versionName `1.3.0-beta`，minSdk 29 / targetSdk 33，compileSdk 37，无 `debuggable`；清单保留 `<queries><package android:name="app.spektralab" /></queries>`。 |
+| Release 隔离 | 单 `classes.dex`（**3,203,264 bytes**，16,469 strings）；调试标记集 **0 命中**；**41** 项生产标记包含未找到应用新文案与格式提醒字符串；既有未引用 JNI 名 `nativeDebugProp` 恰好 **1 处**。 |
+| 打包资产与原生库 | 八支 `assets/luts/builtin_*.cube`、`manifest.json`、`LICENSE-SPEKTRAFILM.txt` 全部存在且与源文件逐字节一致；许可证 SHA-256 `7a492239d6c6dd419f5ab730e43501bf7c2bcf6465003ca1f89ee62854f6b7e3`。`lib/arm64-v8a/libthyme_sof3.so` SHA-256 `f40a08e6bb30c7734a1530f5137bcd7dd7b114d71f9f90b8cf03b46f259b6bc0`，与基线逐字节相同。 |
+| QuickReview SpektraLab 提醒 | Debug 三态真实拍摄在 SpektraLab v1.7.8gn 上通过：`bin3` + SOF3（`compression=7`）直接拉起，`spektraCompactFormat=true` 且无警告；108MP CFA + SOF3 弹出主题化 **当前格式较大 / 当前格式：108MP CFA**，**取消**无 launch 并更新指定 readout，**仍要打开**记录 `SPEKTRA_LAUNCH result=launched` 且 SpektraLab 到前台；`jpeg_only` 的 `spektraButtonEnabled=false`，置灰 **仅 DNG 支持外部暗房冲洗**，点击无 launch。七条新 MediaStore 行与四个私有 JPEG 副本已清理。 |
+| 正式包冷启动冒烟 | 置顶窗口明确授权后卸载 Debug 并安装正式 APK；设备回取 base APK 的 SHA-256 与证书均与归档一致。冷启动日志 `CAMERA_OPENED dt_ms=21`、`CAMERA_PREVIEW_READY configureMs=199 totalOpenMs=221 recoveryAttempts=0`，截图显示实时取景。`logcat -b crash` 为空、项目命中 0；Dropbox 仅有 2026-12-29 的 v20 历史条目。tombstones **64/64 哈希一致**，SELinux `Enforcing`。UID 由 10491 变为 10492；RAW 使用前需在 KernelSU Manager 重新授予 `su`。 |
+
+### 历史记录：v1.2.0-beta 发布前正式包
+
+以下为上一版正式签名包的实测记录，保留作历史证据，不代表当前包。
 
 | 项目 | 实测结果 |
 |---|---|

@@ -236,7 +236,7 @@ APK には **Andrea Volpato** の [spektrafilm](https://github.com/andreavolpato
 - **既存パイプラインを再利用し、エンコーダーを重複させない。** `ThymeLutLibrary` は APK アセットのマニフェストを先に読み、未変更のプライベート `files/luts/` ユーザーライブラリより前に内蔵項目を並べます。内蔵読み込みも 16 表上限の LRU `readCubeCached`、`renderLutStripPreview`、`CUBE_AGSL` GPU プレビュー、`nativeBakeCube`／`nativeBakeCubeGrain` を通るため、0–100% 強度、融合 O(1) グレイン、JPEG ベイクが自動で使え、第二のエンコーダーはありません。キャッシュミス時にアセット長と SHA-256 を検証します。`builtin_*` は予約接頭辞で、リネーム、お気に入り、移動／並べ替え、削除は拒否されます。ユーザーの import／編集／並べ替え／削除は不変です。プリセット JSON の `activeLutId` は既存の復元検査をそのまま使い、存在する `builtin_*` は復元、欠落／未知は `off` にフォールバックします。
 - **順序と UI。** 展開ストリップは **原画 → 8 つの内蔵行列 → 8 本のスペクトルフィルム → ユーザー `.cube`**、短名は `Provia / Velvia / 400H / C200 / Portra / 250D / Gold / 500T`。`SettingsLookPage` に 4 列のコンパクトな **「光谱胶片预设 · spektrafilm · CC BY-SA 4.0」**カードを追加し、作者・リポジトリ・ライセンスを表示、タップで選択でき、強度・グレイン・JPEG ベイクは従来どおりです。
 - **オフライン色評価。** 合成 ColorChecker 24、宇宙飛行士の肌、屋外建築／青空、コーヒーデスクの標準 sRGB 画像で確認。Provia は中立、Velvia は Provia より明らかに高彩度で青が深く、Pro 400H は涼しく青緑寄り、Portra／Gold は肌と金色が暖かく、Vision3 250D は暗めで青暖色の映画的バランスでした。ColorChecker では 8 本すべて **真黒クリップ 0／白クリップ 0**、実写でも白飛びクリップなし。Vision3 の暗部トゥは元から黒い背景の一部を締めますが、反転ミスではなく低キーなフィルム応答です。比較ボードはエビデンス `crops/` にあります。
-- **ビルドと実機。** 最終 `clean assembleRelease assembleDebug` は R8、`isShrinkResources=true`、`lintVitalRelease`、`buildThymeSof3 -O3` で成功。Release APK は **6,169,351 B**、8f2e189 基準 3,987,212 B から **+2,182,139 B（+54.7284%）**、7 MiB 未満です。8 本の cube、manifest、license はすべて同梱されソースとバイト一致。33³ 実験は生 11,431,188 B（deflate 約 4.83 MB）だったため 25³ を採用し、生 4,988,409 B／APK 内圧縮 **2,154,792 B**。Release DEX のデバッグマーカー **0 ヒット**、本番マーカー **35**、`libthyme_sof3.so` は v1.3.0 基準とバイト一致（`F40A08E6…9B6BC0`）。実機で内蔵 **8/8** 読込、厳密解析＋LRU、読み取り専用拒否、キャッシュ **24/24**、グレイン **15/15**。LUT スイートは **34/35** で、唯一の未通過はこの端末状態に旧 `legacy_migration_entry` フィクスチャが無いことによるもので、新しい内蔵・ユーザー順序・manifest 検査はすべて合格です。
+- **ビルドと実機。** 最終 `clean assembleRelease assembleDebug` は R8、`isShrinkResources=true`、`lintVitalRelease`、`buildThymeSof3 -O3` で成功。**`0e12df2` の署名前の未署名対照**は **6,169,351 B**、8f2e189 基準 3,987,212 B から **+2,182,139 B（+54.7284%）**、7 MiB 未満です。最終公式署名パッケージは **6,198,023 B**（「実測された Release エビデンス」を参照）。8 本の cube、manifest、license はすべて同梱されソースとバイト一致。33³ 実験は生 11,431,188 B（deflate 約 4.83 MB）だったため 25³ を採用し、生 4,988,409 B／APK 内圧縮 **2,154,792 B**。署名 Release DEX のデバッグマーカー **0 ヒット**、本番マーカー **41**、`libthyme_sof3.so` は v1.3.0 基準とバイト一致（`F40A08E6…9B6BC0`）。実機で内蔵 **8/8** 読込、厳密解析＋LRU、読み取り専用拒否、キャッシュ **24/24**、グレイン **15/15**。LUT スイートは **34/35** で、唯一の未通過はこの端末状態に旧 `legacy_migration_entry` フィクスチャが無いことによるもので、新しい内蔵・ユーザー順序・manifest 検査はすべて合格です。
 - **実 108MP 証明。** PC デスクを 6 組の `dng_jpeg` で実写：原画、Provia 100F、Pro 400H、Portra 400、Vision3 250D、そして **Portra 400＋強／粗 O(1) グレイン＋JPEG ベイク**。色付き JPEG は対応 LUT を実際に持ち、`LOOK_JPEG_BAKE` は選択した `builtin_*` id、`dngUntouched=true`、100% 強度、クリーンなスペクトルフレームで変換＋エンコード約 3.8–4.1 s を記録。グレイン付きフレームは `THYME_LOOK_BAKE native mode=cube+grain … grainStrength=2 grainSize=1 grainSeed=925017780 … grainStateless=1 grainAllocBytes=0`、融合 `GRAIN_JPEG_BAKE mode=1 … ok=true dngUntouched=true`（native 4612.78 ms、合計 5861.17 ms、ヒープ増分 17.974 MB）。その DNG RAW16 payload は **217,153,536 B**、SHA-256 **`da0c6e116fa42dd27bd446ebdb3f29d1997900f943c322c0d24b8bd3dc86c4a8`** で、保持した同一フレーム B2 raw 一時ファイルとバイト一致し、IFD0 プレビューは中性・未グレードのままでした。滑らかな壁 ROI の 100% 生画素ハイパス残差 std はクリーン Portra JPEG **0.700** → グレイン付き **0.951（1.359×）**、ペア 100×100 の k4 低域 std は **1.312 → 1.598（1.218×）**、一方 DNG プレビューはほぼ不変 **5.846 → 5.952（1.018×）**。6 組の原本ペア、DNG プレビュー、100% グレインクロップ、解析 JSON をエビデンスに保持し、端末のテスト行／ファイルは削除、tombstone は **64/64 一致**でした。
 
 ## アーキテクチャ
@@ -373,7 +373,24 @@ $env:THYME_KEY_PASS = "<key-password>"
 
 ## 実測された Release エビデンス
 
-### v1.2.0-beta リリース準備用の公式署名パッケージ
+### v1.3.0-beta 公式署名リリース準備パッケージ
+
+現在の Pre-release は **`v1.3.0-beta` / versionCode 22**、application id `app.thyme108.compose` です。公式ローカル署名パッケージは Git の外に保管し、公開の可否は別途決定します。
+
+| 項目 | 実測結果 |
+|---|---|
+| 公式ローカル署名 APK | **6,198,023 bytes**、SHA-256 `527d3f42145ea0f0844141a924c30633e356c373fed662adc99f88788438a09b`。ソースから `clean assembleRelease`、R8・リソース縮小・`lintVitalRelease`・NDK `-O3` を含み、メンテナー外部の公式 keystore で署名。 |
+| 署名前の未署名対照 | コミット **`0e12df2`** の公式署名前は **6,169,351 bytes**、`8f2e189` 基準 3,987,212 bytes から **+2,182,139 bytes（+54.7284%）**。署名ブロックで 28,672 bytes 増え、署名済みは基準から **+2,210,811 bytes（+55.4475%）**。いずれも 7 MiB 未満です。 |
+| 署名検証 | `apksigner verify --verbose --print-certs`：**Verifies**、v3=true、v2=false、v1=false、v3.1=false、v4=false。`zipalign -c -P 16 -v 4` 成功。署名者 1、`CN=L1daye`、RSA **4096-bit**、証明書 SHA-256 `021f5f7ec2d801cbb0b46fb175cbcf09b34fed6cd50a7e2dc3cfa537ad0cd9a7`（v1.2.0-beta と同一証明書）。 |
+| Badging／マニフェスト | `aapt2 dump badging`：`app.thyme108.compose`、versionCode 22、versionName `1.3.0-beta`、minSdk 29／targetSdk 33、compileSdk 37、`debuggable` なし。`<queries><package android:name="app.spektralab" /></queries>` を保持。 |
+| Release 分離 | `classes.dex` 1 個（**3,203,264 bytes**、16,469 strings）。デバッグマーカー **0 ヒット**、本番マーカー **41** 項目（未導入アプリ向け新文案と形式警告文字列を含む）。既存の未参照 JNI 名 `nativeDebugProp` はちょうど **1 箇所**。 |
+| 同梱資産とネイティブライブラリー | 8 本の `assets/luts/builtin_*.cube`、`manifest.json`、`LICENSE-SPEKTRAFILM.txt` はすべて存在しソースとバイト一致。ライセンス SHA-256 `7a492239d6c6dd419f5ab730e43501bf7c2bcf6465003ca1f89ee62854f6b7e3`。`lib/arm64-v8a/libthyme_sof3.so` の SHA-256 は `f40a08e6bb30c7734a1530f5137bcd7dd7b114d71f9f90b8cf03b46f259b6bc0` で基準とバイト一致。 |
+| QuickReview SpektraLab ガード | SpektraLab v1.7.8gn で Debug の三状態実写検証に合格。`bin3` + SOF3（`compression=7`）は `spektraCompactFormat=true` で警告なしに直接起動。108MP CFA + SOF3 はテーマ付き **当前格式较大 / 当前格式：108MP CFA** を表示し、**取消** は launch なしで指定 readout に更新、**仍要打开** は `SPEKTRA_LAUNCH result=launched` を記録し SpektraLab を前面化。`jpeg_only` は `spektraButtonEnabled=false`、灰色の **仅 DNG 支持外部暗房冲洗** でタップしても launch なし。新規 MediaStore 7 行とプライベート JPEG コピー 4 件を削除済み。 |
+| 公式パッケージ冷起動スモーク | 最前面ダイアログで許可後に Debug をアンインストールし公式 APK をインストール。端末から取得した base APK の SHA-256 と証明書はアーカイブに一致。冷起動ログは `CAMERA_OPENED dt_ms=21`、`CAMERA_PREVIEW_READY configureMs=199 totalOpenMs=221 recoveryAttempts=0`、ライブビューファインダーのスクリーンショットを取得。`logcat -b crash` は空でプロジェクトヒット 0、Dropbox は 2026-12-29 の v20 歴史エントリーのみ。tombstone は **64/64 ハッシュ一致**、SELinux `Enforcing`。UID は 10491 → 10492 に変化したため、RAW 使用前に KernelSU Manager で `su` を再許可してください。 |
+
+### 歴史的記録：v1.2.0-beta リリース準備用の公式署名パッケージ
+
+以下は前世代の公式署名パッケージの実測記録であり、現在のパッケージではなく歴史的証拠として保持します。
 
 | 項目 | 実測結果 |
 |---|---|
