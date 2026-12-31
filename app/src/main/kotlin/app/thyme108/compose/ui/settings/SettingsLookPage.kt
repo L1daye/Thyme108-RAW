@@ -344,6 +344,15 @@ private fun LutLibraryRow(
  * v1.3.0 film grain card: strength off/weak/strong, size fine/coarse, and an independent
  * bake-to-JPEG switch. Pure luma, zero chroma noise, DNG RAW16 and IFD0 previews stay clean.
  */
+private fun grainPreviewStatusText(mode: String, active: Boolean): String = when {
+    !active -> "关"
+    mode == "agsl_grain_only" -> "仅颗粒实时预览"
+    mode == "agsl_chain_color_grain" -> "已串联色彩与颗粒预览"
+    mode.startsWith("unsupported_api_") -> "当前系统不支持实时颗粒预览（仅 JPEG 写入）"
+    mode == "fallback_none" -> "实时颗粒预览不可用（仅 JPEG 写入）"
+    else -> "等待实时预览"
+}
+
 @Composable
 private fun FilmGrainCard(activity: ComposeCameraActivity, state: CameraState) {
     val strength = state.grainStrength
@@ -357,12 +366,7 @@ private fun FilmGrainCard(activity: ComposeCameraActivity, state: CameraState) {
         else -> "关"
     }
     val sizeText = if (size == "coarse") "粗" else "细"
-    val previewStatus = when {
-        !active -> "关"
-        state.grainRenderMode.startsWith("agsl") -> "实时开"
-        Build.VERSION.SDK_INT >= 33 -> "实时不可用"
-        else -> "需 Android 13+"
-    }
+    val previewStatus = grainPreviewStatusText(state.grainRenderMode, active)
     ProCard("胶片颗粒", if (active) "$strengthText · $sizeText" else "关") {
         ProHint("纯单色亮度颗粒（零彩噪）· 中调饱满、暗部与高光收敛 · Android 13+ 实时预览，全版本支持 JPEG 写入。")
         Text(
@@ -404,7 +408,7 @@ private fun FilmGrainCard(activity: ComposeCameraActivity, state: CameraState) {
         if (Build.VERSION.SDK_INT < 33) {
             ProHint("当前 Android ${Build.VERSION.SDK_INT}：实时颗粒预览不可用，预览保持无颗粒；直出 JPEG 写入全版本可用。")
         } else {
-            ProHint("实时预览使用固定 seed，画面不爬噪；每次快门使用独立随机 seed，连拍颗粒位置不重复。预览状态：${state.grainRenderMode}。")
+            ProHint("实时预览使用固定 seed，画面不爬噪；每次快门使用独立随机 seed，连拍颗粒位置不重复。预览状态：$previewStatus。")
         }
         ProReadout(
             "颗粒 $strengthText · 大小 $sizeText · 直出 JPEG 写入 ${if (bakeLocal) "开" else "关"} · 实时预览 $previewStatus · 仅 JPEG，DNG 无颗粒",

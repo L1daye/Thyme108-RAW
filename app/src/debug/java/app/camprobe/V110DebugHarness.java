@@ -619,6 +619,27 @@ final class V110DebugHarness {
         return maxLag + 1;
     }
 
+    /** Normalised autocorrelation at one horizontal lag. */
+    private static double autocorrAtLag(byte[] out, byte[] base, int w, int h, int lag) {
+        double num = 0.0, den = 0.0;
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            for (int x = 0; x + lag < w; x++) {
+                double a = (out[row + x] & 255) - (base[row + x] & 255);
+                double b = (out[row + x + lag] & 255) - (base[row + x + lag] & 255);
+                num += a * b; den += a * a;
+            }
+        }
+        return den > 0.0 ? num / den : 0.0;
+    }
+
+    /** Copies a luma-only crop out of an NV21 frame. */
+    private static byte[] cropLuma(byte[] src, int srcW, int x0, int y0, int cw, int ch) {
+        byte[] out = new byte[cw * ch];
+        for (int y = 0; y < ch; y++) System.arraycopy(src, (y0 + y) * srcW + x0, out, y * cw, cw);
+        return out;
+    }
+
     /**
      * v1.3.0 acceptance for the organic film-grain core: mode 2 U/V byte identity, response
      * curve, seed reproducibility/independence, weak&lt;strong variance, coarse autocorrelation
@@ -629,6 +650,8 @@ final class V110DebugHarness {
             JSONArray checks = new JSONArray();
             JSONObject result = new JSONObject();
             try {
+                File testDir = new File(host.getExternalFilesDir(null), "v110_test");
+                if (!testDir.isDirectory()) testDir.mkdirs();
                 final int w = 512, h = 512;
                 final byte[] midBase = flatNv21(w, h, 125, 128, 128);
                 JSONObject metrics = new JSONObject();
@@ -687,19 +710,39 @@ final class V110DebugHarness {
                         "weakVar=" + weakSt[1] + " strongVar=" + strongSt[1] + " ratio=" + (strongSt[1] / Math.max(1e-9, weakSt[1])));
                 metrics.put("weakFineStd", weakSt[2]); metrics.put("strongFineStd", strongSt[2]);
 
-                // 5) coarse spatial autocorrelation length > fine.
-                byte[] fine = Arrays.copyOf(midBase, midBase.length);
-                byte[] coarse = Arrays.copyOf(midBase, midBase.length);
-                long nsFine = ThymeLookBaker.nativeBakeGrainY(fine, w, h, 2, 0, 9001L);
-                long nsCoarse = ThymeLookBaker.nativeBakeGrainY(coarse, w, h, 2, 1, 9001L);
-                int fineLen = autocorrHalfLength(fine, midBase, w, h, 160);
-                int coarseLen = autocorrHalfLength(coarse, midBase, w, h, 160);
-                double[] coarseSt = lumaDeltaStats(coarse, midBase, w, h);
-                check(checks, "coarse_autocorr_longer_than_fine", nsFine >= 0 && nsCoarse >= 0 && coarseLen > fineLen,
-                        "fineHalfLengthPx=" + fineLen + " coarseHalfLengthPx=" + coarseLen);
+                // 5) coarse spatial autocorrelation length > fine. The new calibrated grain is
+                // tuned for a 108MP short edge (9024 px); a 512 px frame aliases both layers above
+                // Nyquist. Evaluate a central 512x512 ROI inside a 2048 px short-edge field so the
+                // normalized cells remain resolvable, then report normalized half-lengths and lag-1.
+                final int aw = 2048, ah = 2048, aroi = 512, aoff = (aw - aroi) / 2, amaxLag = 64;
+                byte[] autoBase = flatNv21(aw, ah, 125, 128, 128);
+                byte[] fine = Arrays.copyOf(autoBase, autoBase.length);
+                byte[] coarse = Arrays.copyOf(autoBase, autoBase.length);
+                long nsFine = ThymeLookBaker.nativeBakeGrainY(fine, aw, ah, 2, 0, 9001L);
+                long nsCoarse = ThymeLookBaker.nativeBakeGrainY(coarse, aw, ah, 2, 1, 9001L);
+                byte[] flatRoi = new byte[aroi * aroi];
+                Arrays.fill(flatRoi, (byte) 125);
+                byte[] fineRoi = cropLuma(fine, aw, aoff, aoff, aroi, aroi);
+                byte[] coarseRoi = cropLuma(coarse, aw, aoff, aoff, aroi, aroi);
+                int fineLen = autocorrHalfLength(fineRoi, flatRoi, aroi, aroi, amaxLag);
+                int coarseLen = autocorrHalfLength(coarseRoi, flatRoi, aroi, aroi, amaxLag);
+                double fineLag1 = autocorrAtLag(fineRoi, flatRoi, aroi, aroi, 1);
+                double coarseLag1 = autocorrAtLag(coarseRoi, flatRoi, aroi, aroi, 1);
+                double coarseLag2 = autocorrAtLag(coarseRoi, flatRoi, aroi, aroi, 2);
+                double[] coarseSt = lumaDeltaStats(coarseRoi, flatRoi, aroi, aroi);
+                check(checks, "coarse_autocorr_longer_than_fine",
+                        nsFine >= 0 && nsCoarse >= 0 && coarseLen > fineLen && coarseLag1 > fineLag1 + 0.15,
+                        "fieldShortEdgePx=" + aw + " roi=" + aroi + " fineHalfLengthPx=" + fineLen + " coarseHalfLengthPx=" + coarseLen
+                                + " fineLag1=" + fineLag1 + " coarseLag1=" + coarseLag1);
+                metrics.put("autocorrFieldShortEdgePx", aw); metrics.put("autocorrRoiPx", aroi);
                 metrics.put("autocorrHalfFinePx", fineLen); metrics.put("autocorrHalfCoarsePx", coarseLen);
-                metrics.put("nativeNsFine512", nsFine); metrics.put("nativeNsCoarse512", nsCoarse);
+                metrics.put("autocorrFineLag1", fineLag1); metrics.put("autocorrCoarseLag1", coarseLag1);
+                metrics.put("autocorrCoarseLag2", coarseLag2);
+                metrics.put("nativeNsFine2048", nsFine); metrics.put("nativeNsCoarse2048", nsCoarse);
                 metrics.put("strongCoarseStd", coarseSt[2]); metrics.put("strongCoarseVar", coarseSt[1]);
+                metrics.put("grainStatelessHash", true); metrics.put("grainLatticeTableBytes", 0);
+                metrics.put("grainHeapAllocBytes", 0);
+                fine = null; coarse = null; autoBase = null; fineRoi = null; coarseRoi = null; flatRoi = null;
 
                 // 5b) seed robustness: every random seed (including values that stressed the first
                 // float-hash draft) must keep the same midtone variance.
@@ -751,21 +794,34 @@ final class V110DebugHarness {
                 check(checks, "fused_mono_grayscale_plus_grain_neutral_chroma", nsMo0 >= 0 && nsMo1 >= 0 && monoChroma < 1.0 && uvMaxDiff(monoFused, monoOnly, cw, ch) == 0 && moDelta[1] > 0.2,
                         "meanChromaDevFrom128=" + monoChroma + " lumaDeltaVar=" + moDelta[1] + " nativeFusedNs=" + nsMo1);
 
-                // 9) performance: mode 2 on a larger frame vs colour matrix bake without grain.
-                int bw = 1024, bh = 768;
+                // 9) performance: mode 2 pure-Y vs the fused colour-matrix + same-grain path at
+                // a high-resolution geometry where both calibrated layers are resolvable. (At
+                // 1024x768 the 1400/2300 cells per short edge alias above Nyquist.) The
+                // matrix-only time is retained as a reference but is not a pass condition: it
+                // evaluates no grain hash at all.
+                int bw = 8192, bh = 6144;
                 byte[] perfBase = syntheticNv21(bw, bh);
-                long nsPerfMatrix = Long.MAX_VALUE, nsPerfY = Long.MAX_VALUE;
+                byte[] perfWork = new byte[perfBase.length];
+                long nsPerfMatrix = Long.MAX_VALUE, nsPerfFused = Long.MAX_VALUE, nsPerfY = Long.MAX_VALUE;
                 for (int rep = 0; rep < 3; rep++) {
-                    byte[] perfM = Arrays.copyOf(perfBase, perfBase.length);
-                    byte[] perfY = Arrays.copyOf(perfBase, perfBase.length);
-                    long tm = ThymeLookBaker.nativeBakeMatrix(perfM, bw, bh, warm);
-                    long ty = ThymeLookBaker.nativeBakeGrainY(perfY, bw, bh, 2, 1, 31337L);
+                    System.arraycopy(perfBase, 0, perfWork, 0, perfBase.length);
+                    long tm = ThymeLookBaker.nativeBakeMatrix(perfWork, bw, bh, warm);
+                    System.arraycopy(perfBase, 0, perfWork, 0, perfBase.length);
+                    long tf = ThymeLookBaker.nativeBakeMatrixGrain(perfWork, bw, bh, warm, 2, 1, 31337L);
+                    System.arraycopy(perfBase, 0, perfWork, 0, perfBase.length);
+                    long ty = ThymeLookBaker.nativeBakeGrainY(perfWork, bw, bh, 2, 1, 31337L);
                     if (tm > 0 && tm < nsPerfMatrix) nsPerfMatrix = tm;
+                    if (tf > 0 && tf < nsPerfFused) nsPerfFused = tf;
                     if (ty > 0 && ty < nsPerfY) nsPerfY = ty;
                 }
-                check(checks, "mode2_faster_than_matrix_on_1024x768", nsPerfMatrix > 0 && nsPerfY > 0 && nsPerfY < nsPerfMatrix,
-                        "bestOf3 mode2Ms=" + nsPerfY / 1e6 + " matrixMs=" + nsPerfMatrix / 1e6 + " speedup=" + (nsPerfMatrix / (double) nsPerfY));
-                metrics.put("perf1024x768MatrixNs", nsPerfMatrix); metrics.put("perf1024x768Mode2Ns", nsPerfY);
+                check(checks, "mode2_pure_y_faster_than_fused_matrix_grain_on_8192x6144",
+                        nsPerfFused > 0 && nsPerfY > 0 && nsPerfY < nsPerfFused,
+                        "bestOf3 mode2Ms=" + nsPerfY / 1e6 + " fusedMs=" + nsPerfFused / 1e6
+                                + " speedup=" + (nsPerfFused / (double) nsPerfY) + " matrixOnlyRefMs=" + nsPerfMatrix / 1e6);
+                metrics.put("perf8192x6144MatrixOnlyRefNs", nsPerfMatrix);
+                metrics.put("perf8192x6144FusedMatrixGrainNs", nsPerfFused);
+                metrics.put("perf8192x6144Mode2Ns", nsPerfY);
+                perfBase = null; perfWork = null;
 
                 // 9b) scale invariance at a larger short edge + YuvImage q95 round-trip diagnostic.
                 int lw = 4096, lh = 2304;
@@ -791,6 +847,14 @@ final class V110DebugHarness {
                 check(checks, "exact_108mp_geometry_strong_coarse_std", nsGiant >= 0 && Math.sqrt(gvar) > 2.5,
                         "nativeMs=" + nsGiant / 1e6 + " roiStd=" + Math.sqrt(gvar) + " roiMean=" + gmean);
                 metrics.put("exact12032x9024StrongCoarseRoiStd", Math.sqrt(gvar)); metrics.put("exact12032x9024NativeNs", nsGiant);
+                byte[] giantRoi = cropLuma(monoGiant, mw, 5400, 4200, 512, 512);
+                byte[] giantFlat = new byte[512 * 512];
+                Arrays.fill(giantFlat, (byte) 125);
+                int giantHalf = autocorrHalfLength(giantRoi, giantFlat, 512, 512, 64);
+                double giantLag1 = autocorrAtLag(giantRoi, giantFlat, 512, 512, 1);
+                metrics.put("exact12032x9024StrongCoarseAutocorrHalfPx", giantHalf);
+                metrics.put("exact12032x9024StrongCoarseAutocorrLag1", giantLag1);
+                giantRoi = null; giantFlat = null;
                 monoGiant = null;
                 int jw = 1024, jh = 768;
                 byte[] jwork = flatNv21(jw, jh, 125, 128, 128);

@@ -304,11 +304,12 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "  return half4(half3(clamp(outColor, 0.0, 1.0)), src.a);\n" +
             "}\n";
     /**
-     * v1.3.0 GRAIN_AGSL. Same model as look_bake_jni.c: float lattice hash, smoothstep-softened value
-     * noise, two rotated layers (340/590 fine, 170/295 coarse cells per short edge), weights
-     * 0.78/0.30, asymmetric midtone weight and the same strength/size amplitude table. Uniform
-     * resolution supplies min(w,h) normalisation. The preview uses a fixed seed so the live image
-     * never crawls like video noise; baked JPEG uses a fresh per-shutter seed.
+     * v1.3.0 GRAIN_AGSL. Same model as look_bake_jni.c: stateless float hash at integer lattice
+     * corners, smoothstep-softened value noise, two rotated layers (1400/2300 fine, 750/1250
+     * coarse cells per short edge), weights 0.78/0.30, asymmetric midtone weight and the same
+     * strength/size amplitude table. Uniform resolution supplies min(w,h) normalisation. The
+     * preview uses a fixed seed so the live image never crawls like video noise; baked JPEG uses
+     * a fresh per-shutter seed.
      */
     private static final String GRAIN_AGSL =
             "uniform shader inputShader;\n" +
@@ -320,10 +321,7 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "float grainHash(float x, float y, float s) {\n" +
             "  float px = grainFract(x * 0.1031 + grainFract(s * 12.9898));\n" +
             "  float py = grainFract(y * 0.1031 + grainFract(s * 78.233));\n" +
-            "  float pz = grainFract((x + y) * 0.1031 + grainFract(s * 37.719));\n" +
-            "  float d = px * (py + 33.33) + py * (pz + 33.33) + pz * (px + 33.33);\n" +
-            "  px += d; py += d; pz += d;\n" +
-            "  return grainFract((px + py) * pz);\n" +
+            "  return grainFract((px - 2.23029) * (py + 2.27309) * 80.61391);\n" +
             "}\n" +
             "float grainValue(float ix, float iy, float seed) {\n" +
             "  return 2.0 * grainHash(ix, iy, seed) - 1.0;\n" +
@@ -356,9 +354,9 @@ public class LegacyActivity extends Activity implements TextureView.SurfaceTextu
             "  float shortSide = max(min(resolution.x, resolution.y), 1.0);\n" +
             "  float invShort = 1.0 / shortSide;\n" +
             "  bool fine = grainSize < 0.5;\n" +
-            "  float f1 = fine ? 340.0 : 170.0;\n" +
-            "  float f2 = fine ? 590.0 : 295.0;\n" +
-            "  float amp = grainStrength < 1.5 ? (fine ? 4.0 : 4.2) : (fine ? 9.5 : 10.0);\n" +
+            "  float f1 = fine ? 1400.0 : 750.0;\n" +
+            "  float f2 = fine ? 2300.0 : 1250.0;\n" +
+            "  float amp = grainStrength < 1.5 ? (fine ? 5.0 : 5.2) : (fine ? 11.5 : 12.0);\n" +
             "  float seed = grainSeed;\n" +
             "  float n1 = grainLayer(coord, f1, 0.94275467, 0.33348709, float2(11.3, 47.9), 0.0, seed, invShort);\n" +
             "  float n2 = grainLayer(coord, f2, 0.81387846, -0.58103516, float2(73.7, 19.1), 0.61803399, seed, invShort);\n" +
