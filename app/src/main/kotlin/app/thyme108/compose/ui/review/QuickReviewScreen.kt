@@ -298,7 +298,7 @@ private const val SPEKTRA_LAB_PACKAGE = "app.spektralab"
 private const val SPEKTRA_LAB_MIME_DNG = "image/x-adobe-dng"
 private const val SPEKTRA_LAB_MIME_FALLBACK = "image/*"
 private const val SPEKTRA_LAB_UNAVAILABLE =
-    "未安装 SpektraLab（包名 app.spektralab），安装后即可一键传送 108MP DNG 进行物理光谱显影"
+    "请授权读取应用列表或安装 SpektraLab（包名 app.spektralab），完成后即可传送 DNG 进行物理光谱显影。"
 
 /** Explicit external darkroom handoff: SpektraLab accepts only ACTION_VIEW + content:// + image MIME. */
 private fun buildSpektraLabIntent(dngUri: String, mime: String): Intent =
@@ -492,6 +492,21 @@ private fun quickLookLabel(look: String): String = when (look) {
     "fade_matte" -> "低反差哑光"
     "custom" -> "自定义 .cube"
     else -> "纯净原图"
+}
+
+private fun quickSpektraFormatLabel(rec: QuickReviewRecord): String {
+    val base = when (rec.rawComputeMode) {
+        "off" -> "108MP CFA"
+        "bin2" -> "BIN 2×2"
+        "bin3" -> "BIN 3×3"
+        "stack2" -> "STACK 2×2"
+        "stack3" -> "STACK 3×3"
+        "hdr2" -> "HDR 2×2"
+        "hdr3" -> "HDR 3×3"
+        "mono108" -> "mono108"
+        else -> rec.rawComputeLabel.ifEmpty { rec.rawComputeMode.ifEmpty { "未知格式" } }
+    }
+    return if (rec.compression == 7) base else "$base（未开 SOF3）"
 }
 
 private fun quickShutterText(ns: Long): String {
@@ -755,11 +770,21 @@ fun QuickReviewScreen(
     var deleting by remember { mutableStateOf(false) }
     var lastDeleteError by remember { mutableStateOf("") }
     var spektraNotice by remember { mutableStateOf<String?>(null) }
+    var spektraFormatWarnVisible by remember { mutableStateOf(false) }
     var spektraLastResult by remember { mutableStateOf("idle") }
     var spektraLastType by remember { mutableStateOf("") }
     val rawW = 12032
     val rawH = 9024
     val hasRealDng = !rec.jpegOnly && rec.dngUri.isNotEmpty()
+    val isSpektraCompactFormat = rec.sessionRecord &&
+        (rec.rawComputeMode == "bin3" || rec.rawComputeMode == "stack3") &&
+        rec.compression == 7
+    val spektraFormatLabel = remember(rec) { quickSpektraFormatLabel(rec) }
+    val spektraFormatBody = if (rec.sessionRecord) {
+        "当前格式：$spektraFormatLabel。这不是推荐的 BIN 3×3 / STACK 3×3 + SOF3 组合：手机端 DNG 文件体积与显存开销较大，可能导致 SpektraLab 报 E-1009 显存不足。推荐拍摄时使用 BIN 3×3 或 STACK 3×3 并开启 SOF3 无损压缩，或导入电脑暗房处理。"
+    } else {
+        "历史文件缺少拍摄参数，无法确认是否为 BIN 3×3 / STACK 3×3 + SOF3。非该组合的 DNG 文件体积与显存开销较大（在部分机型上可能导致 SpektraLab 显存不足报错），推荐拍摄时使用 BIN 3×3 或 STACK 3×3 并开启 SOF3 无损压缩。"
+    }
 
     fun spektraUnavailable(reason: String) {
         spektraLastResult = reason
@@ -800,6 +825,23 @@ fun QuickReviewScreen(
             spektraUnavailable("activity_not_found")
         } catch (e: SecurityException) {
             spektraUnavailable("security_exception")
+        }
+    }
+
+    fun cancelSpektraFormatWarn() {
+        spektraFormatWarnVisible = false
+        readout = "已取消跳转到 SpektraLab · 推荐使用 BIN 3×3 / STACK 3×3 + SOF3"
+    }
+
+    fun requestSpektraLabWash() {
+        if (!hasRealDng) {
+            readout = "仅 DNG 支持外部暗房冲洗"
+            return
+        }
+        if (isSpektraCompactFormat) {
+            launchSpektraLabWash()
+        } else {
+            spektraFormatWarnVisible = true
         }
     }
 
@@ -931,11 +973,18 @@ fun QuickReviewScreen(
             .put("spektraFlagGrantReadUriPermission", Intent.FLAG_GRANT_READ_URI_PERMISSION)
             .put("spektraLastType", spektraLastType).put("spektraLastResult", spektraLastResult)
             .put("spektraNotice", spektraNotice ?: "")
+            .put("spektraCompactFormat", isSpektraCompactFormat)
+            .put("spektraFormatWarnVisible", spektraFormatWarnVisible)
         QuickReviewUi.publishSnapshot(info.toString())
     }
 
     BackHandler(enabled = true) {
-        if (confirmVisible) confirmVisible = false else onClose("back")
+        when {
+            spektraFormatWarnVisible -> cancelSpektraFormatWarn()
+            spektraNotice != null -> spektraNotice = null
+            confirmVisible -> confirmVisible = false
+            else -> onClose("back")
+        }
     }
 
     val u = 1f // replaced inside BoxWithConstraints
@@ -1173,7 +1222,7 @@ fun QuickReviewScreen(
                     modifier = Modifier.fillMaxWidth().height((40f * unit).dp),
                     enabled = hasRealDng && !deleting,
                     description = if (hasRealDng) "用 SpektraLab 冲洗：以只读权限把真实 DNG 传送给 app.spektralab" else "仅 DNG 支持外部暗房冲洗",
-                ) { launchSpektraLabWash() }
+                ) { requestSpektraLabWash() }
 
                 // Parameter card
                 Column(
@@ -1361,6 +1410,43 @@ fun QuickReviewScreen(
                 confirmButton = {
                     TextButton(onClick = { spektraNotice = null }) {
                         Text("知道了", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
+        }
+        if (spektraFormatWarnVisible) {
+            AlertDialog(
+                onDismissRequest = { cancelSpektraFormatWarn() },
+                containerColor = cs.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
+                title = {
+                    Text(
+                        if (rec.sessionRecord) "当前格式较大" else "无法确认当前 DNG 格式",
+                        color = cs.onSurface,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
+                    Text(
+                        spektraFormatBody,
+                        color = cs.onSurfaceVariant,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 13.2.sp,
+                        lineHeight = 19.sp,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        spektraFormatWarnVisible = false
+                        launchSpektraLabWash()
+                    }) {
+                        Text("仍要打开", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { cancelSpektraFormatWarn() }) {
+                        Text("取消", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
                     }
                 },
             )
