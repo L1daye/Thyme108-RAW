@@ -10,6 +10,9 @@ import java.util.Arrays;
 final class ThymeCube {
     static final int MAX_BYTES = 4 * 1024 * 1024;
     static final int MAX_SIZE = 33;
+    static final int TLUT_HEADER_BYTES = 16;
+    static final int TLUT_VERSION = 1;
+    private static final byte[] TLUT_MAGIC = {'T', 'H', 'Y', 'M', 'E', 'L', 'U', 'T'};
     final int size;
     final float[] domainMin;
     final float[] domainMax;
@@ -153,5 +156,37 @@ final class ThymeCube {
                 throw new IllegalArgumentException("DOMAIN_MIN/MAX 非法");
         }
         return new ThymeCube(n, min, max, Arrays.copyOf(vals, want * 3));
+    }
+
+    /**
+     * Strict THYMELUT v1 reader for the read-only built-in library. Fixed little-endian header:
+     * 8-byte magic "THYMELUT", uint16 version=1, uint16 grid size 2..33, uint16 flags=0,
+     * uint16 reserved=0; then size^3 RGB triples of uint16 normalized [0,65535] -> [0,1],
+     * R fastest, then G, then B. Domain is implicitly [0,0,0]..[1,1,1]. The decoded table is
+     * the same immutable ThymeCube consumed by AGSL, CPU strip previews and native bake.
+     */
+    static ThymeCube parseTlut(byte[] bytes, String name) {
+        if (bytes == null || bytes.length < TLUT_HEADER_BYTES) throw new IllegalArgumentException("THYMELUT 文件过短");
+        for (int i = 0; i < TLUT_MAGIC.length; i++) {
+            if (bytes[i] != TLUT_MAGIC[i]) throw new IllegalArgumentException("THYMELUT magic 非法");
+        }
+        int version = (bytes[8] & 0xff) | ((bytes[9] & 0xff) << 8);
+        int n = (bytes[10] & 0xff) | ((bytes[11] & 0xff) << 8);
+        int flags = (bytes[12] & 0xff) | ((bytes[13] & 0xff) << 8);
+        int reserved = (bytes[14] & 0xff) | ((bytes[15] & 0xff) << 8);
+        if (version != TLUT_VERSION) throw new IllegalArgumentException("THYMELUT version 不支持: " + version);
+        if (n < 2 || n > MAX_SIZE) throw new IllegalArgumentException("THYMELUT size 必须在 2..33");
+        if (flags != 0) throw new IllegalArgumentException("THYMELUT flags 必须为 0");
+        if (reserved != 0) throw new IllegalArgumentException("THYMELUT reserved 必须为 0");
+        int channels = n * n * n * 3;
+        long expected = (long) TLUT_HEADER_BYTES + (long) channels * 2L;
+        if (bytes.length != expected) throw new IllegalArgumentException("THYMELUT 长度 " + bytes.length + " != " + expected);
+        float[] vals = new float[channels];
+        int p = TLUT_HEADER_BYTES;
+        for (int i = 0; i < channels; i++, p += 2) {
+            int q = (bytes[p] & 0xff) | ((bytes[p + 1] & 0xff) << 8);
+            vals[i] = q / 65535.0f;
+        }
+        return new ThymeCube(n, new float[]{0f, 0f, 0f}, new float[]{1f, 1f, 1f}, vals);
     }
 }

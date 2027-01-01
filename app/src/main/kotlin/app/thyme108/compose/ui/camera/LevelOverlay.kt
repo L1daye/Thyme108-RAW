@@ -151,7 +151,7 @@ private class LevelPathCache(val s: Float) {
 }
 
 @Composable
-fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: Modifier = Modifier, activity: ComposeCameraActivity? = null) {
+fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: Modifier = Modifier, activity: ComposeCameraActivity? = null, suppressOpticalReadout: Boolean = false) {
     if (!state.levelEnabled || !state.levelReady) return
     // Sensor samples stay in local state read inside the Canvas draw lambda only. The activity
     // publishes gravity floats; reading them here never recomposes CameraMainScreen or this
@@ -349,12 +349,19 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
                         // coreBlend's dark under-stroke so they stay legible on bright scenes;
                         // the normal good-lock n blend turns their cores green with the dial.
                         coreBlend(levelArt.bracketsAll, 1.25f, .95f)
-                        val w = readoutOptical.size.width
-                        val plateH = (2 * 3.4f + 15.2f) * s
-                        val plateY = opticalReadoutLocalY * s
-                        drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 10f * s, plateY - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s))
-                        drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 10f * s, plateY - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s), style = Stroke(.8f * s))
-                        drawText(readoutOptical, color = (if (n > .5f) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, plateY - readoutOptical.size.height / 2f))
+                        // v1.4 expanded filter strip owns the lower-right pocket. In portrait its
+                        // category row starts at y450u; the dial itself clears it (bottom <434u),
+                        // while this 22u optical plate would intersect at y453..470u. Yield only
+                        // that plate while expanded; the horizon/dial remains live and other
+                        // rotations keep their measured corridor seat.
+                        if (!suppressOpticalReadout) {
+                            val w = readoutOptical.size.width
+                            val plateH = (2 * 3.4f + 15.2f) * s
+                            val plateY = opticalReadoutLocalY * s
+                            drawRoundRect(Color(0xAD0A0A0E), Offset(-w / 2f - 10f * s, plateY - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s))
+                            drawRoundRect(Color.White.copy(alpha = .22f), Offset(-w / 2f - 10f * s, plateY - plateH / 2f), Size(w + 20f * s, plateH), CornerRadius(11.5f * s), style = Stroke(.8f * s))
+                            drawText(readoutOptical, color = (if (n > .5f) green else ink).copy(alpha = .98f), topLeft = Offset(-w / 2f, plateY - readoutOptical.size.height / 2f))
+                        }
                     }
                     // First thin horizon wing follows the real horizon (uiAngle + roll).
                     withTransform({ translate(cx, cy); rotate(drawAngle, Offset.Zero) }) {

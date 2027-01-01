@@ -129,15 +129,16 @@ final class V110DebugHarness {
                 } catch (Throwable ignored) {}
             }
             int cacheSizeBefore = host.lutLibrary.cubeCacheStats().optInt("size", 0);
-            if (builtinParsed == 8 && cacheSizeBefore <= ThymeLutLibrary.CUBE_CACHE_CAPACITY) builtinCachedHits = 1;
-            check(checks, "builtin_pack_count_and_flags", builtinCount == 8 && builtinReadOnly == 8, "builtinCount=" + builtinCount + " readOnly=" + builtinReadOnly);
-            check(checks, "builtin_pack_strict_parse_lru", builtinParsed == 8 && builtinCachedHits == 1, "parsed=" + builtinParsed + " cache=" + cacheSizeBefore);
+            if (builtinParsed == 20 && cacheSizeBefore <= ThymeLutLibrary.CUBE_CACHE_CAPACITY) builtinCachedHits = 1;
+            check(checks, "builtin_pack_count_and_flags", builtinCount == 20 && builtinReadOnly == 20, "builtinCount=" + builtinCount + " readOnly=" + builtinReadOnly);
+            check(checks, "builtin_pack_strict_parse_lru", builtinParsed == 20 && builtinCachedHits == 1, "parsed=" + builtinParsed + " cache=" + cacheSizeBefore);
             String firstBefore = firstBuiltinId;
             JSONObject bro = new JSONObject(host.renameLut(firstBuiltinId, "should_not_rename"));
             JSONObject bfa = new JSONObject(host.toggleFavoriteLut(firstBuiltinId));
             JSONObject bmo = new JSONObject(host.moveLutOrder(firstBuiltinId, 3));
             JSONObject bde = new JSONObject(host.deleteLut(firstBuiltinId));
-            check(checks, "builtin_readonly_mutations_rejected", !bro.optBoolean("ok") && !bfa.optBoolean("ok") && !bmo.optBoolean("ok") && !bde.optBoolean("ok")
+            JSONObject bfaOff = new JSONObject(host.toggleFavoriteLut(firstBefore));
+            check(checks, "builtin_readonly_mutations_rejected_favorite_allowed", !bro.optBoolean("ok") && bfa.optBoolean("ok") && bfaOff.optBoolean("ok") && !bmo.optBoolean("ok") && !bde.optBoolean("ok")
                     && host.lutLibrary.exists(firstBefore) && firstBefore.equals(host.lutLibrary.get(firstBefore).id), bro.toString());
             ThymeLutLibrary.Entry legacy = null;
             for (int i = 0; i < init.getJSONArray("luts").length(); i++) {
@@ -796,6 +797,323 @@ final class V110DebugHarness {
         byte[] out = new byte[cw * ch];
         for (int y = 0; y < ch; y++) System.arraycopy(src, (y0 + y) * srcW + x0, out, y * cw, cw);
         return out;
+    }
+
+    private static byte[] readAllBytes(java.io.InputStream in) throws Exception {
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } finally { try { in.close(); } catch (Throwable ignored) {} }
+    }
+
+    private static byte[] assetBytes(Context ctx, String name) throws Exception {
+        return readAllBytes(ctx.getAssets().open("luts/" + name));
+    }
+
+    /** A tiny valid THYMELUT identity table for strict parser and malformed-header tests. */
+    private static byte[] tlutIdentity(int n) {
+        int channels = n * n * n * 3;
+        byte[] out = new byte[ThymeCube.TLUT_HEADER_BYTES + channels * 2];
+        byte[] magic = {'T', 'H', 'Y', 'M', 'E', 'L', 'U', 'T'};
+        System.arraycopy(magic, 0, out, 0, 8);
+        out[8] = (byte) ThymeCube.TLUT_VERSION; out[10] = (byte) n;
+        int p = ThymeCube.TLUT_HEADER_BYTES;
+        for (int b = 0; b < n; b++) for (int g = 0; g < n; g++) for (int r = 0; r < n; r++) {
+            int[] q = {Math.round(65535f * r / (n - 1)), Math.round(65535f * g / (n - 1)), Math.round(65535f * b / (n - 1))};
+            for (int c = 0; c < 3; c++, p += 2) {
+                out[p] = (byte) (q[c] & 0xff);
+                out[p + 1] = (byte) ((q[c] >> 8) & 0xff);
+            }
+        }
+        return out;
+    }
+
+    private static double median(long[] values) {
+        long[] a = Arrays.copyOf(values, values.length);
+        Arrays.sort(a);
+        int n = a.length;
+        return (n % 2 == 1 ? a[n / 2] : (a[n / 2 - 1] + a[n / 2]) / 2.0) / 1000000.0;
+    }
+
+    private static double average(long[] values) {
+        double s = 0;
+        for (long v : values) s += v;
+        return s / values.length / 1000000.0;
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteTree(k);
+        }
+        try { f.delete(); } catch (Throwable ignored) {}
+    }
+
+    /**
+     * v1.4.0 Batch 1: exhaustive THYMELUT loading, strict header rejection, LRU-32 boundary,
+     * parse-time benchmark against the original ASCII cube, and a first phase that leaves two
+     * favorite ids in thyme108_prefs for the process-restart verification.
+     */
+    static void runLutV14Suite(final ComposeCameraActivity host) {
+        new Thread(new Runnable() { public void run() {
+            JSONArray checks = new JSONArray();
+            JSONObject result = new JSONObject();
+            List<String> tempIds = new ArrayList<>();
+            int originalUserCount = -1;
+            try {
+                File ext = host.getExternalFilesDir(null);
+                JSONObject init = new JSONObject(host.listLuts());
+                originalUserCount = init.optInt("userCount", 0);
+                int builtinCount = init.optInt("builtinCount", 0);
+                JSONArray arr = init.getJSONArray("luts");
+                List<String> ids = new ArrayList<>();
+                List<String> originalFavorites = new ArrayList<>();
+                JSONObject categories = new JSONObject(), sources = new JSONObject();
+                int readOnly = 0, metadataOk = 0, hintTrue = 0;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.getJSONObject(i);
+                    if (!e.optBoolean("builtIn", false)) continue;
+                    String id = e.getString("id");
+                    ids.add(id);
+                    if (e.optBoolean("readOnly", false)) readOnly++;
+                    if (e.optBoolean("favorite", false)) originalFavorites.add(id);
+                    String src = e.optString("source", ""), cat = e.optString("category", "");
+                    if (e.optString("kind", "").length() > 0 && e.optString("filmProfile", "").length() > 0
+                            && e.optString("processMode", "").length() > 0 && e.optString("sha256", "").matches("[0-9a-f]{64}")
+                            && e.optString("author", "").length() > 0 && e.optString("license", "").equals("CC BY-SA 4.0")
+                            && e.optString("sourceCommit", "").matches("[0-9a-f]{40}")) metadataOk++;
+                    sources.put(src, sources.optInt(src, 0) + 1);
+                    categories.put(cat, categories.optInt(cat, 0) + 1);
+                    if (e.optBoolean("hasHalationHint", false)) hintTrue++;
+                }
+                result.put("builtinCount", builtinCount);
+                result.put("firstEntry", arr.optJSONObject(0));
+                result.put("sources", sources);
+                result.put("categories", categories);
+                result.put("originalFavoriteIds", new JSONArray(originalFavorites));
+                result.put("userCountAtStart", originalUserCount);
+                check(checks, "twenty_builtin_spk_metadata", builtinCount == 20 && ids.size() == 20 && readOnly == 20 && metadataOk == 20
+                        && sources.optInt("SPK", 0) == 20 && sources.optInt("FOTU", 0) == 0
+                        && categories.optInt("neg", 0) == 11 && categories.optInt("slide", 0) == 4 && categories.optInt("cine", 0) == 5
+                        && hintTrue == 0, "ids=" + ids.size() + " readOnly=" + readOnly + " metadata=" + metadataOk + " categories=" + categories);
+
+                // Pure parser edge cases: valid 2^3 little-endian identity, then one fault per header field.
+                byte[] tiny = tlutIdentity(2);
+                ThymeCube t2 = ThymeCube.parseTlut(tiny, "tiny");
+                boolean validTiny = t2.size == 2 && t2.values.length == 24 && t2.values[0] == 0f && t2.values[3] == 1f
+                        && t2.values[4] == 0f && t2.values[7] == 1f && t2.values[12] == 0f && t2.values[23] == 1f;
+                int rejected = 0;
+                int[] offsets = {0, 8, 10, 12, 14};
+                for (int off : offsets) {
+                    byte[] bad = Arrays.copyOf(tiny, tiny.length);
+                    bad[off] = (byte) (off == 0 ? (bad[0] ^ 1) : (off == 8 ? 2 : off == 10 ? 34 : 1));
+                    try { ThymeCube.parseTlut(bad, "bad"); } catch (IllegalArgumentException expected) { rejected++; }
+                }
+                try { ThymeCube.parseTlut(Arrays.copyOf(tiny, tiny.length - 1), "short"); } catch (IllegalArgumentException expected) { rejected++; }
+                byte[] longer = Arrays.copyOf(tiny, tiny.length + 1);
+                try { ThymeCube.parseTlut(longer, "long"); } catch (IllegalArgumentException expected) { rejected++; }
+                check(checks, "tlut_v1_valid_and_strict_rejects", validTiny && rejected == 7, "validTiny=" + validTiny + " rejected=" + rejected + "/7");
+
+                host.lutLibrary.invalidateAllCubeCache();
+                JSONObject c0 = host.lutLibrary.cubeCacheStats();
+                int parsed = 0, identical = 0, finite = 0, hitsSecondPass = 0;
+                long[] parseAllAvg = new long[ids.size()];
+                JSONObject perLut = new JSONObject();
+                for (int i = 0; i < ids.size(); i++) {
+                    String id = ids.get(i);
+                    ThymeCube a = host.lutLibrary.readCubeCached(id);
+                    ThymeCube b = host.lutLibrary.readCubeCached(id);
+                    if (a != null && a.size == 25 && a.values.length == 25 * 25 * 25 * 3) parsed++;
+                    if (a != null && a == b) identical++;
+                    boolean ok = a != null;
+                    if (ok) for (float v : a.values) if (!Float.isFinite(v) || v < 0f || v > 1f) { ok = false; break; }
+                    if (ok) finite++;
+                    byte[] raw = assetBytes(host, id + ".tlut");
+                    for (int w = 0; w < 10; w++) ThymeCube.parseTlut(raw, id); // JIT warmup
+                    long[] ns = new long[50];
+                    for (int k = 0; k < ns.length; k++) {
+                        long t = System.nanoTime();
+                        ThymeCube d = ThymeCube.parseTlut(raw, id);
+                        ns[k] = System.nanoTime() - t;
+                        if (d.size != 25) throw new IllegalStateException("parse size drift");
+                    }
+                    perLut.put(id, new JSONObject().put("avgMs", average(ns)).put("medianMs", median(ns)).put("bytes", raw.length));
+                    parseAllAvg[i] = Math.round(average(ns) * 1000000.0);
+                }
+                JSONObject c1 = host.lutLibrary.cubeCacheStats();
+                for (String id : ids) if (host.lutLibrary.readCubeCached(id) != null) hitsSecondPass++;
+                JSONObject c2 = host.lutLibrary.cubeCacheStats();
+                boolean cacheOk = c1.optInt("capacity", 0) == 32 && c1.optInt("size", 0) == 20
+                        && c1.optLong("hits") - c0.optLong("hits") == 20 && c1.optLong("misses") - c0.optLong("misses") == 20
+                        && c1.optLong("evictions") == c0.optLong("evictions") && hitsSecondPass == 20
+                        && c2.optLong("hits") - c1.optLong("hits") == 20 && c2.optLong("misses") == c1.optLong("misses");
+                check(checks, "all_twenty_builtin_parse_finite_identity", builtinCount == 20 && parsed == 20 && identical == 20 && finite == 20,
+                        "parsed=" + parsed + " identity=" + identical + " finite=" + finite);
+                check(checks, "lru_capacity32_all_hits_second_pass", cacheOk, "afterFill=" + c1 + " afterSecond=" + c2);
+
+                // Boundary proof: 20 builtins + 13 synthetic 2^3 user tables => 33 unique, one eviction at 32.
+                for (int i = 0; i < 13; i++) {
+                    ThymeLutLibrary.Entry e = host.lutLibrary.importBytes(simpleCube(2, "0.5 0.5 0.5").getBytes(StandardCharsets.UTF_8), "v140_cache_probe_" + i + ".cube");
+                    tempIds.add(e.id);
+                }
+                host.lutLibrary.invalidateAllCubeCache();
+                JSONObject l0 = host.lutLibrary.cubeCacheStats();
+                for (String id : ids) host.lutLibrary.readCubeCached(id);
+                for (String id : tempIds) host.lutLibrary.readCubeCached(id);
+                JSONObject l1 = host.lutLibrary.cubeCacheStats();
+                boolean evictAt32 = l1.optInt("size", 0) == 32 && l1.optLong("misses") - l0.optLong("misses") == 33
+                        && l1.optLong("evictions") - l0.optLong("evictions") == 1;
+                host.lutLibrary.readCubeCached(ids.get(0));
+                JSONObject l2 = host.lutLibrary.cubeCacheStats();
+                host.lutLibrary.readCubeCached(ids.get(0));
+                JSONObject l3 = host.lutLibrary.cubeCacheStats();
+                boolean lruOrder = l2.optLong("misses") == l1.optLong("misses") + 1 && l2.optLong("evictions") == l1.optLong("evictions") + 1
+                        && l3.optLong("hits") == l2.optLong("hits") + 1 && l3.optLong("evictions") == l2.optLong("evictions");
+                result.put("lruBoundary", new JSONObject().put("after33", l1).put("afterReloadOldest", l2).put("afterReloadedOldestAgain", l3));
+                check(checks, "lru32_evicts_only_at_33_and_keeps_mru", evictAt32 && lruOrder, "after33=" + l1 + " reload=" + l2 + " hit=" + l3);
+                for (String id : tempIds) host.lutLibrary.delete(id);
+                tempIds.clear();
+                if (originalUserCount == 0) deleteTree(new File(host.getFilesDir(), "luts"));
+
+                // Benchmark the actual original Velvia float cube pushed to external files, plus all 20 TLUTs.
+                JSONObject bench = new JSONObject();
+                bench.put("tlutPerLut", perLut);
+                bench.put("tlutAll20MeanMs", average(parseAllAvg));
+                bench.put("tlutMedianOf20MeansMs", median(parseAllAvg));
+                File ascii = new File(new File(ext, "v140_bench"), "velvia_float.cube");
+                if (ascii.isFile()) {
+                    byte[] asciiBytes = java.nio.file.Files.readAllBytes(ascii.toPath());
+                    for (int w = 0; w < 8; w++) ThymeCube.parse(asciiBytes, "warm_ascii");
+                    long[] ns = new long[15];
+                    for (int k = 0; k < ns.length; k++) {
+                        long t = System.nanoTime();
+                        ThymeCube d = ThymeCube.parse(asciiBytes, "ascii_velvia");
+                        ns[k] = System.nanoTime() - t;
+                        if (d.size != 25) throw new IllegalStateException("ascii size drift");
+                    }
+                    byte[] tlutBytes = assetBytes(host, "builtin_fuji_velvia_100.tlut");
+                    for (int w = 0; w < 100; w++) ThymeCube.parseTlut(tlutBytes, "warm_binary");
+                    long[] nt = new long[100];
+                    for (int k = 0; k < nt.length; k++) {
+                        long t = System.nanoTime();
+                        ThymeCube.parseTlut(tlutBytes, "binary_velvia");
+                        nt[k] = System.nanoTime() - t;
+                    }
+                    double asciiAvg = average(ns), asciiMed = median(ns), tlutAvg = average(nt), tlutMed = median(nt);
+                    bench.put("asciiCube", new JSONObject().put("bytes", asciiBytes.length).put("iterations", ns.length)
+                            .put("avgMs", asciiAvg).put("medianMs", asciiMed).put("minMs", median(new long[]{Arrays.stream(ns).min().getAsLong()})).put("maxMs", median(new long[]{Arrays.stream(ns).max().getAsLong()})));
+                    bench.put("tlutVelvia", new JSONObject().put("bytes", tlutBytes.length).put("iterations", nt.length)
+                            .put("avgMs", tlutAvg).put("medianMs", tlutMed));
+                    bench.put("priorAsciiReferenceMs", 193.0);
+                    bench.put("speedupVsPriorReference", 193.0 / tlutMed);
+                    bench.put("speedupVsSameDeviceAsciiMedian", asciiMed / tlutMed);
+                    check(checks, "tlut_parse_much_faster_than_ascii", tlutMed < asciiMed / 10.0 && asciiBytes.length > 600000,
+                            "asciiMedianMs=" + asciiMed + " tlutMedianMs=" + tlutMed + " priorRef=193");
+                } else {
+                    bench.put("asciiCube", "missing:" + ascii.getAbsolutePath());
+                    check(checks, "ascii_benchmark_fixture_present", false, ascii.getAbsolutePath());
+                }
+                result.put("benchmark", bench);
+
+                // Phase 1 favorites: leave two built-in ids starred; a process restart and second command verify them.
+                String[] targets = {"builtin_kodak_ektar_100", "builtin_kodak_vision3_200t"};
+                JSONObject current = new JSONObject(host.listLuts());
+                JSONArray ca = current.getJSONArray("luts");
+                int starred = 0;
+                for (String target : targets) {
+                    JSONObject found = null;
+                    for (int i = 0; i < ca.length(); i++) if (target.equals(ca.getJSONObject(i).optString("id"))) found = ca.getJSONObject(i);
+                    if (found == null) throw new IllegalStateException("favorite target missing " + target);
+                    if (!found.optBoolean("favorite", false)) {
+                        JSONObject r = new JSONObject(host.toggleFavoriteLut(target));
+                        if (!r.optBoolean("ok", false) || !r.getJSONObject("lut").optBoolean("favorite", false)) throw new IllegalStateException("favorite failed " + target);
+                    }
+                    starred++;
+                }
+                String pref = host.getSharedPreferences(ThymeSettings.PREFS_NAME, Context.MODE_PRIVATE).getString(ThymeSettings.PREF_FAVORITE_BUILTIN_LUT_IDS, "");
+                result.put("favoriteTestIds", new JSONArray(targets));
+                result.put("prefAfterSet", pref);
+                check(checks, "builtin_favorites_set_in_prefs", starred == 2 && pref.contains(targets[0]) && pref.contains(targets[1]), pref);
+                result.put("phase", "favorites-left-set-awaiting-process-restart");
+            } catch (Throwable t) {
+                try { result.put("exception", t.toString()); } catch (Throwable ignored) {}
+            } finally {
+                for (String id : tempIds) try { host.lutLibrary.delete(id); } catch (Throwable ignored) {}
+                if (originalUserCount == 0) deleteTree(new File(host.getFilesDir(), "luts"));
+            }
+            int passed = 0;
+            for (int i = 0; i < checks.length(); i++) if (checks.optJSONObject(i).optBoolean("ok", false)) passed++;
+            try { result.put("checks", checks); result.put("passed", passed); result.put("total", checks.length()); } catch (Throwable ignored) {}
+            writeResult(host, "lut_v14_result.json", result);
+        }}, "thyme-lut14-suite").start();
+    }
+
+    /** Phase 2 after a real force-stop/restart: prove favorites survived, then restore the exact initial set. */
+    static void runLutV14Verify(final ComposeCameraActivity host) {
+        new Thread(new Runnable() { public void run() {
+            JSONArray checks = new JSONArray();
+            JSONObject result = new JSONObject();
+            try {
+                File ext = host.getExternalFilesDir(null);
+                JSONObject first = new JSONObject(new String(java.nio.file.Files.readAllBytes(new File(new File(ext, "v110_test"), "lut_v14_result.json").toPath()), StandardCharsets.UTF_8));
+                JSONArray targets = first.getJSONArray("favoriteTestIds");
+                JSONArray original = first.getJSONArray("originalFavoriteIds");
+                List<String> orig = new ArrayList<>();
+                for (int i = 0; i < original.length(); i++) orig.add(original.getString(i));
+                JSONObject afterRestart = new JSONObject(host.listLuts());
+                JSONArray arr = afterRestart.getJSONArray("luts");
+                JSONArray observed = new JSONArray();
+                int persisted = 0;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.getJSONObject(i);
+                    if (!e.optBoolean("builtIn", false)) continue;
+                    String id = e.getString("id");
+                    if (e.optBoolean("favorite", false)) observed.put(id);
+                    for (int k = 0; k < targets.length(); k++) if (targets.getString(k).equals(id) && e.optBoolean("favorite", false) && e.optBoolean("readOnly", false)) persisted++;
+                }
+                String prefBefore = host.getSharedPreferences(ThymeSettings.PREFS_NAME, Context.MODE_PRIVATE).getString(ThymeSettings.PREF_FAVORITE_BUILTIN_LUT_IDS, "");
+                result.put("favoritesAfterRestart", observed);
+                result.put("prefAfterRestart", prefBefore);
+                check(checks, "two_builtin_favorites_survive_process_restart", persisted == 2 && prefBefore.contains(targets.getString(0)) && prefBefore.contains(targets.getString(1)),
+                        "persisted=" + persisted + " pref=" + prefBefore);
+                int changed = 0;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.getJSONObject(i);
+                    if (!e.optBoolean("builtIn", false)) continue;
+                    String id = e.getString("id");
+                    boolean want = orig.contains(id);
+                    if (e.optBoolean("favorite", false) != want) {
+                        JSONObject r = new JSONObject(host.toggleFavoriteLut(id));
+                        if (!r.optBoolean("ok", false) || r.getJSONObject("lut").optBoolean("favorite", false) != want) throw new IllegalStateException("restore failed " + id);
+                        changed++;
+                    }
+                }
+                JSONObject restored = new JSONObject(host.listLuts());
+                JSONArray ra = restored.getJSONArray("luts");
+                JSONArray observedRestored = new JSONArray();
+                boolean equal = true;
+                for (int i = 0; i < ra.length(); i++) {
+                    JSONObject e = ra.getJSONObject(i);
+                    if (!e.optBoolean("builtIn", false)) continue;
+                    if (e.optBoolean("favorite", false)) observedRestored.put(e.getString("id"));
+                    if (e.optBoolean("favorite", false) != orig.contains(e.getString("id"))) equal = false;
+                }
+                String prefAfter = host.getSharedPreferences(ThymeSettings.PREFS_NAME, Context.MODE_PRIVATE).getString(ThymeSettings.PREF_FAVORITE_BUILTIN_LUT_IDS, "");
+                result.put("restoredFavoriteIds", observedRestored);
+                result.put("prefAfterRestore", prefAfter);
+                check(checks, "favorites_restored_exactly_to_baseline", equal && observedRestored.length() == orig.size(), "changed=" + changed + " restored=" + observedRestored + " pref=" + prefAfter);
+            } catch (Throwable t) {
+                try { result.put("exception", t.toString()); } catch (Throwable ignored) {}
+            }
+            int passed = 0;
+            for (int i = 0; i < checks.length(); i++) if (checks.optJSONObject(i).optBoolean("ok", false)) passed++;
+            try { result.put("checks", checks); result.put("passed", passed); result.put("total", checks.length()); } catch (Throwable ignored) {}
+            writeResult(host, "lut_v14_persist_result.json", result);
+        }}, "thyme-lut14-verify").start();
     }
 
     /**

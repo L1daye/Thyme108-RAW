@@ -1579,6 +1579,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("stripdump".equals(suite)) method = "runStripDump";
         else if ("cache".equals(suite)) method = "runCacheSuite";
         else if ("grain".equals(suite)) method = "runGrainSuite";
+        else if ("luts14".equals(suite)) method = "runLutV14Suite";
+        else if ("luts14verify".equals(suite)) method = "runLutV14Verify";
         else return;
         Class<?> harness = Class.forName("app.camprobe.V110DebugHarness");
         java.lang.reflect.Method entry = harness.getDeclaredMethod(method, ComposeCameraActivity.class);

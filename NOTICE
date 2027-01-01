@@ -94,17 +94,31 @@ without modification, to LICENSE-SPEKTRAFILM.txt at the repository root and
 to app/src/main/assets/luts/LICENSE-SPEKTRAFILM.txt. Its SHA-256 is
 7a492239d6c6dd419f5ab730e43501bf7c2bcf6465003ca1f89ee62854f6b7e3.
 
-The following eight files are direct derivative works (baked offline from
-the upstream spectral model, not supplied by the upstream repository):
+The following twenty binary THYMELUT v1 files are direct derivative works
+(baked offline from all twenty runtime "filming" film profiles at this commit,
+not supplied by the upstream repository). Each carries the same stable id as
+the corresponding earlier .cube derivative where one existed:
 
-  builtin_fuji_provia_100f.cube  (Fujifilm Provia 100F, reversal, direct scan)
-  builtin_fuji_velvia_100.cube   (Fujifilm Velvia 100, reversal, direct scan)
-  builtin_fuji_pro_400h.cube     (Fujifilm Pro 400H + Crystal Archive Type II)
-  builtin_fuji_c200.cube         (Fujifilm C200 + Crystal Archive Type II)
-  builtin_kodak_portra_400.cube  (Kodak Portra 400 + Endura Premier)
-  builtin_kodak_vision3_250d.cube (Kodak Vision3 250D + Kodak Vision 2383)
-  builtin_kodak_gold_200.cube    (Kodak Gold 200 + Endura Premier)
-  builtin_kodak_vision3_500t.cube (Kodak Vision3 500T + Kodak Vision 2383)
+  builtin_fuji_provia_100f.tlut      (Fujifilm Provia 100F, reversal, direct scan)
+  builtin_fuji_velvia_100.tlut       (Fujifilm Velvia 100, reversal, direct scan)
+  builtin_fuji_pro_400h.tlut         (Fujifilm Pro 400H + Crystal Archive Type II)
+  builtin_fuji_c200.tlut             (Fujifilm C200 + Crystal Archive Type II)
+  builtin_kodak_portra_400.tlut      (Kodak Portra 400 + Endura Premier)
+  builtin_kodak_vision3_250d.tlut    (Kodak Vision3 250D + Kodak Vision 2383)
+  builtin_kodak_gold_200.tlut        (Kodak Gold 200 + Endura Premier)
+  builtin_kodak_vision3_500t.tlut    (Kodak Vision3 500T + Kodak Vision 2383)
+  builtin_fuji_xtra_400.tlut         (Fujifilm X-Tra 400 + Crystal Archive Type II)
+  builtin_kodak_ektachrome_100.tlut  (Kodak Ektachrome 100, reversal, direct scan)
+  builtin_kodak_ektar_100.tlut       (Kodak Ektar 100 + Portra Endura)
+  builtin_kodak_kodachrome_64.tlut   (Kodak Kodachrome 64, reversal, direct scan)
+  builtin_kodak_portra_160.tlut      (Kodak Portra 160 + Portra Endura)
+  builtin_kodak_portra_800.tlut      (Kodak Portra 800 + Portra Endura)
+  builtin_kodak_portra_800_push1.tlut (Kodak Portra 800 Push 1 + Portra Endura)
+  builtin_kodak_portra_800_push2.tlut (Kodak Portra 800 Push 2 + Portra Endura)
+  builtin_kodak_ultramax_400.tlut    (Kodak Ultramax 400 + Portra Endura)
+  builtin_kodak_verita_200d.tlut     (Kodak Verita 200D + Kodak Vision 2383)
+  builtin_kodak_vision3_200t.tlut    (Kodak Vision3 200T + Kodak Vision 2383)
+  builtin_kodak_vision3_50d.tlut     (Kodak Vision3 50D + Kodak Vision 2383)
 
 Modifications for this project: deterministic offline baking with
 spektrafilm 0.3.4 at 25x25x25, display-referred sRGB input and sRGB [0,1]
@@ -112,8 +126,13 @@ output, 3.0 stops above midgray, cam16ucs output gamut compression, direct
 film scan for reversal stocks (no negative paper) and matched negative paper
 profiles for negative stocks. The comment/TITLE header of each upstream
 export was rewritten for accurate provenance; numeric LUT rows are preserved
-verbatim. app/src/main/assets/luts/manifest.json records the parameters and
-SHA-256 digests. No spektrafilm source code is vendored in this repository.
+verbatim in the external float masters. The shipped .tlut files are a format
+conversion and quantization: fixed little-endian header "THYMELUT", version 1,
+size 25, flags 0, reserved 0, followed by 25^3 RGB uint16 values normalized
+from [0,65535] to [0,1], R fastest then G then B. The earlier eight ids and
+all eight ColorMatrix ids are preserved. app/src/main/assets/luts/manifest.json
+records the parameters and SHA-256 digests. No spektrafilm source code is
+vendored in this repository.
 
 These LUT assets remain under CC BY-SA 4.0. Attribution to Andrea Volpato
 and the source repository, a link to the license, and an indication of the
@@ -122,7 +141,38 @@ code/artwork remains GPL-3.0; CC BY-SA 4.0 applies to this derived LUT pack.
 Use of the author's name does not imply endorsement.
 
 ====================================================================
-4. Components intentionally not distributed
+4. Fotufilm runtime film profiles and license copies (CC BY-SA 4.0)
+====================================================================
+
+Fotufilm attribution:
+
+  MUAStudio Inc. / Fotufilm
+  https://fotufilm.com
+  https://github.com/DhaliwalX/fotufilm-engine
+  Fixed upstream commit: 39cdc688ab6864daeb7b58e902384a100b2ef9de
+  Runtime profile allowlist: licenses/FILM-PROFILES.json (54 film profiles)
+  License: Creative Commons Attribution-ShareAlike 4.0 International
+           (CC BY-SA 4.0)
+
+The two upstream license/profile documents are copied byte-for-byte, without
+modification, to the repository root and to app/src/main/assets/luts/:
+
+  LICENSE-FOTUFILM-PROFILES.txt  SHA-256 4fe8b23d0c41def11ed191f677c7040eb39bd492b8dc91ef39b96f90d14a9daa
+  LICENSE-CC-BY-SA-4.0.txt       SHA-256 0bdfb0201d1803634f268cdff0993b8349d2c70e956a06dbb667c8dd65254ec5
+
+Batch 1 evaluated the upstream Windows build entry and CMake configuration.
+The 15-minute hard gate stopped the Fotufilm bake: tools/prepare-windows-engine-assets.sh
+requires a macOS/Linux preparation step and build/windows-assets was absent;
+CMake configure failed on missing flatc, with slangc and Vulkan headers also
+absent. Therefore zero Fotufilm LUTs are converted, shipped, or counted as
+available in this package. No synthetic example profile, unauthorized resource,
+or third-party APK was used. If a later batch converts only the allowlisted
+runtime profiles, the intended derivative is a 25^3 uint16 THYMELUT binary
+distributed under the same CC BY-SA 4.0 license, with this attribution and
+commit retained. No Fotufilm source tree is vendored in this repository.
+
+====================================================================
+5. Components intentionally not distributed
 =====================================================================
 
 This repository does not contain or license the Xiaomi proprietary remosaic

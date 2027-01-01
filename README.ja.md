@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.3.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="バージョン v1.3.0-beta"></a>
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.4.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="バージョン v1.4.0-beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="ライセンス GPL-3.0"></a>
   <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="スタック: Kotlin + Jetpack Compose M3E">
   <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="デバイス: Xiaomi thyme / S5KHMX">
@@ -15,11 +15,12 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <strong>日本語</strong></p>
 
-**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ演算出力を加えます。本 **v1.3.0-beta / versionCode 22 プレリリース**は、v1.1 のフィルター／LUT／JPEG ベイクと v1.2 の 108MP mono108 Linear DNG に、フジ調の純輝度オーガニックフィルムグレイン、読み取り専用の spektrafilm スペクトル LUT 8 本、任意の Quick Review → SpektraLab DNG 連携を追加します。特定デバイス向けであり、汎用カメラではありません。
+**Thyme108 RAW は、Xiaomi Mi 10S（`thyme`、S5KHMX）向けのオープンソースなネイティブ Android カメラです。** ベンダーが処理した JPEG だけを正解とするのではなく、フル解像度の Bayer センサーサンプルを真の DNG RAW として保持し、可逆圧縮、キャリブレーション済みメタデータ、任意のネイティブ演算出力を加えます。本 **v1.4.0-beta / versionCode 23 プレリリース（Batch 1）**は、v1.3 の Simplex グレイン、v1.2 の 108MP mono108 Linear DNG、v1.1 のフィルター／LUT／JPEG ベイクに、全 **20** 本の spektrafilm ランタイムフィルムを収めた読み取り専用 `THYMELUT` v1 バイナリライブラリ、分類フィルター、設定に保存される内蔵お気に入りを追加します。Fotufilm 分岐は記録済みの Windows ツールチェーンゲートで停止し、**同梱 FOTU LUT は 0 本**です。合成例や第三者 APK のリソースは含めません。特定デバイス向けであり、汎用カメラではありません。
 
 ## 目次
 
 - [Thyme108 RAW が存在する理由](#thyme108-raw-が存在する理由)
+- [オープンなスペクトル LUT ライブラリと THYMELUT（v1.4.0-beta Batch 1）](#オープンなスペクトル-lut-ライブラリと-thymelutv140-beta-batch-1)
 - [RAW と画像処理パイプライン](#raw-と画像処理パイプライン)
 - [フィルタープリセットと LUT ライブラリ（v1.1.0-beta）](#フィルタープリセットと-lut-ライブラリv110beta)
 - [108MP モノクロ Linear DNG（v1.2.0-beta）](#108mp-モノクロ-linear-dngv120beta)
@@ -34,6 +35,17 @@
 - [セキュリティとプライバシー](#セキュリティとプライバシー)
 - [コントリビューション](#コントリビューション)
 - [ライセンスと帰属表示](#ライセンスと帰属表示)
+
+## オープンなスペクトル LUT ライブラリと THYMELUT（v1.4.0-beta Batch 1）
+
+**v1.4.0-beta / versionCode 23** は Debug 実機検証と **未署名 Release 監査**までの Batch 1 であり、正式署名は Batch 2 統合後まで意図的に延期しています。以下の v1.3 章はその版の歴史的記録で、内蔵 8 本、`.cube` 資産、LRU-16 などの記述は本節で更新されます。
+
+- **THYMELUT v1 と共通デコードモデル。** 内蔵資産は固定リトルエンディアン `.tlut` です。8 バイト magic `THYMELUT`、`uint16 version=1`、`uint16 size=25`、`uint16 flags=0`、`uint16 reserved=0`、続いて `size³ × 3` 個のリトルエンディアン `uint16` RGB（`[0,65535] → [0,1]`、R が最速、次に G、B）、暗黙ドメイン `[0,0,0]..[1,1,1]`。25³ は **93,766 bytes** です。`ThymeCube.parseTlut` は magic/version/size/flags/reserved/厳密な長さを検証し、ユーザー `.cube` と同じ不変 `ThymeCube` を返します。既存の `CUBE_AGSL`、CPU ストリッププレビュー、`nativeBakeCube` / `nativeBakeCubeGrain` をそのまま再利用し、ユーザー `.cube` インポートと `ThymeCube.parse` は不変です。解析済みテーブルの LRU は **32**、内蔵読み込みは資産長と SHA-256 を検証します。
+- **spektrafilm 全 20 本。** **Andrea Volpato / spektrafilm**、上流 `https://github.com/andreavolpato/spektrafilm` の **`3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`** から、25³、display-referred sRGB → sRGB `[0,1]`、`1lut`、`stops_above_midgray=3.0`、`cam16ucs` でオフライン生成します。4 本のリバーサルはネガペーパーなしの直接スキャン、ネガは対応ペーパーを使用。旧 8 id の浮動小数点マスターは数値完全一致、8 個の ColorMatrix id も維持します。追加は X-Tra 400、Ektachrome 100、Ektar 100、Kodachrome 64、Portra 160、Portra 800、Portra 800 Push 1/2、Ultramax 400、Verita 200D、Vision3 200T、50D。新しい Kodak スチルネガは上流 `target_print` の Portra Endura に合わせます。ルートと assets の `LICENSE-SPEKTRAFILM.txt` はバイト不変（`7a492239…f6b7e3`）。バイナリ形式変換と uint16 量子化の変更表示を含め **CC BY-SA 4.0** で同梱します。
+- **精度とオフライン確認。** 要求された 5 本以上の抜き取りより強く、全 20 本を網羅検証しました。最悪ノード／チャンネル誤差 **7.62949e-6**（`1/65535` 未満）、ColorChecker 24 の最悪 ΔE00 **0.002779**（0.01 未満）。浮点マスターと再現用ベイクスクリプトは Git 外の証拠に置き、Git にはバイナリ派生物、manifest、ライセンスのみを収めます。20 本の個別ボードと 4 本の全庫ボードで ColorChecker 24、肌、屋外の空／建築、卓上静物を確認。全レンダーは有限で全黒／全白フレームなし、輝度相関最小 **0.96898**、これら入力での真白クリップなし。利用可能な spektrafilm に白黒ランタイムプロファイルはなく Fotufilm もゲート停止のため、白黒フィルムの量子化標本は取得不能でした。代わりに高彩度リバーサルを含む利用可能な全 20 本を検証しています。
+- **Fotufilm の帰属とハードゲート。** **MUAStudio Inc. / Fotufilm**、`https://fotufilm.com`、`https://github.com/DhaliwalX/fotufilm-engine` の **`39cdc688ab6864daeb7b58e902384a100b2ef9de`**、**CC BY-SA 4.0** を明記します。上流 `licenses/FILM-PROFILES.json` が列挙する 54 本のランタイムフィルムだけが対象です。`LICENSE-FOTUFILM-PROFILES.txt`（`4fe8b23d…a9daa`）と `LICENSE-CC-BY-SA-4.0.txt`（`0bdfb020…54ec5`）をリポジトリ直下と assets にバイト単位で複製しました。Windows の `tools/build-desktop-engine-windows.ps1 -VogelOnly` は macOS/Linux 用 `prepare-windows-engine-assets.sh` が先に生成する `build/windows-assets` が無く失敗し、CMake 設定は `flatc` 不在、加えて `slangc`／Vulkan ヘッダーも不在でした。15 分ゲートにより **変換 0/54、同梱 FOTU 0**。パラメータ推測、合成サンプル、第三者 APK の展開、上流ソースの vendor は行いません。将来変換する場合も対象は許可されたランタイム profile のみで、25³ uint16 `THYMELUT` を同一 CC BY-SA 4.0 で配布する仕様です。現 UI は変換済みとは表示しません。
+- **分類、出典バッジ、お気に入り。** 右下ストリップと LOOK 設定に `all / fav / neg / slide / cine / bw / creative / user`。SPK 20 本は **neg 11 / slide 4 / cine 5**、bw/creative は空、FOTU は 0 です。内蔵スターは `thyme108_prefs` の `favorite_builtin_lut_ids` のみに保存し、読み取り専用 assets やユーザー manifest を書き換えません。設定に分類チップ、塗り／枠スター、`SPK`/`FOTU` 出典バッジを追加。ストリップは 4 姿勢すべてで同じ framebuffer 座席を保ち、カテゴリ文字だけがその場で回転、現在のカテゴリの可視カードのみを構成、単一 `Image` と 180 ms スロットルは不変です。展開時は縦向きの光学レベル読み取りを譲り、0/90/180/270° で RawStackMarker、レベル、手ぶれ注意との衝突を確認しました。
+- **実機検証とパッケージ監査。** Mi 10S Android 13 の最終 clean Debug APK `0d7d8c71…fbe354`（71,140,459 bytes）で `luts14` **7/7**、再起動検証 **2/2**。20/20 の厳密・有限解析、2 周目 20 ヒット、33 個目の一意 id で初めて追い出し、LRU 順序保持、不正 TLUT ヘッダー 7/7 拒否。ウォームアップ後の Velvia 解析中央値 **0.2302 ms**、同機 ASCII `.cube` **58.61 ms**（254.6×）、従来 193 ms 基準では **838.3×**。全 20 本平均 **0.1386 ms**。設定スターは強制停止／再起動と端末再起動をまたいで保持。展開スクロールは **27.70–29.92 fps**、空カードなし、アプリプロセス CPU はジェスチャー＋採取区間で平均 **128.93%**（1 コア基準）、折りたたみ時 **87.19%**。Ektachrome 100、Ektar 100、Kodachrome 64 の実 108MP `dng_jpeg` 3 組はすべて `dngUntouched=true ok=true`、全解像度ペア JPEG のみベイク、RAW16 は完全でファイル末尾に正確に終了しました。最終 **未署名** Release APK は **5,909,905 bytes**、SHA-256 `b782a81a1a5e14e3eb54f6b497595b769c552d8e250331e8cc49b2a7b2dce782`。単一 DEX **3,224,356 bytes / 16,575 strings**、debug ヒット **0**、production マーカー **56**、`nativeDebugProp` ちょうど **1**。24 LUT 資産はソースとバイト一致（20 TLUT 生 1,875,320 B／APK 内圧縮 1,851,006 B、**31.32%**）。DEX 54.56%、ネイティブライブラリ 2.12%、`resources.arsc` 2.31%、manifest＋ライセンス 0.32%、その他 8.31%、コンテナ overhead 62,885 B。JNI ライブラリは不変で 89,488 B `d49490fd…2db76c`。テスト MediaStore 行と私有ファイルを削除し、公式元 prefs をバイト単位で復元しました。詳細なレポートと証拠は `E:\test\thyme\p1dumps\compose_migration\v140_batch1_full_luts\`。
 
 ## Thyme108 RAW が存在する理由
 

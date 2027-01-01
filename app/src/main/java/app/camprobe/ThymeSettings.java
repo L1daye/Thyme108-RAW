@@ -46,6 +46,8 @@ final class ThymeSettings {
     static final String PREF_LOOK_INTENSITY = "look_intensity";
     static final String PREF_LOOK_BAKE_JPEG = "look_bake_jpeg";
     static final String PREF_ACTIVE_LUT_ID = "active_lut_id";
+    /** v1.4.0: JSON array of favorite read-only built-in ids; assets and user manifest stay untouched. */
+    static final String PREF_FAVORITE_BUILTIN_LUT_IDS = "favorite_builtin_lut_ids";
     static final int DEFAULT_LOOK_INTENSITY = 100;
     static final String PREF_DNG_LOOK_METADATA_ENABLED = "dng_look_metadata_enabled";
     /** v1.3.0 organic film grain: pure-luma, midtone-weighted, zero chroma noise. */

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
@@ -42,6 +45,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.camprobe.ComposeCameraActivity
 import app.thyme108.compose.bridge.CameraState
+import app.thyme108.compose.ui.camera.FILTER_CATEGORIES
 import app.thyme108.compose.ui.theme.ThymeMotionTokens
 import app.thyme108.compose.ui.theme.tabularNums
 import java.util.Locale
@@ -91,6 +96,12 @@ private data class LutListItem(
     val builtIn: Boolean,
     val kind: String,
     val description: String,
+    val source: String,
+    val category: String,
+    val filmProfile: String,
+    val printProfile: String,
+    val processMode: String,
+    val hasHalationHint: Boolean,
 )
 
 private fun parseLutList(json: String): List<LutListItem> {
@@ -114,6 +125,12 @@ private fun parseLutList(json: String): List<LutListItem> {
                 builtIn = o.optBoolean("builtIn", false),
                 kind = o.optString("kind", ""),
                 description = o.optString("description", ""),
+                source = o.optString("source", ""),
+                category = o.optString("category", ""),
+                filmProfile = o.optString("filmProfile", ""),
+                printProfile = o.optString("printProfile", ""),
+                processMode = o.optString("processMode", ""),
+                hasHalationHint = o.optBoolean("hasHalationHint", false),
             )
         )
     }
@@ -195,6 +212,143 @@ private fun BuiltinPresetTile(
             )
         }
     }
+}
+
+/** Read-only spectral film tile with SPK/FOTU provenance and a preference-backed favorite star. */
+@Composable
+private fun SpectralLutTile(
+    item: LutListItem,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val bg by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        ThymeMotionTokens.slowEffectsSpring<Color>(),
+        label = "spectralTileBg",
+    )
+    val fg by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        ThymeMotionTokens.slowEffectsSpring<Color>(),
+        label = "spectralTileFg",
+    )
+    val badge = item.source.ifEmpty { "SPK" }
+    Box(
+        modifier
+            .height(86.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .border(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .28f),
+                shape,
+            )
+            .clickable(onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = "光谱胶片 ${item.displayName}，来源 $badge，${if (item.favorite) "已收藏" else "未收藏"}，${if (selected) "已选中" else "点击选择"}"
+            },
+    ) {
+        Text(
+            badge,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+            fontFamily = FontFamily.Serif,
+            fontSize = 8.sp,
+            lineHeight = 10.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 6.dp, top = 6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = .15f) else MaterialTheme.colorScheme.primary.copy(alpha = .12f))
+                .padding(horizontal = 5.dp, vertical = 1.dp),
+        )
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .size(30.dp)
+                .clip(RoundedCornerShape(50))
+                .clickable(onClick = onFavorite)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = if (item.favorite) "取消收藏 ${item.displayName}" else "收藏 ${item.displayName}"
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (item.favorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                contentDescription = null,
+                tint = if (item.favorite) (if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+                else (if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = .72f) else MaterialTheme.colorScheme.onSurfaceVariant),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(
+            Modifier.align(Alignment.Center).fillMaxWidth().padding(start = 3.dp, end = 3.dp, top = 16.dp, bottom = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                item.shortName.ifEmpty { item.displayName },
+                color = fg,
+                fontFamily = FontFamily.Serif,
+                fontSize = 10.8.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (selected) "当前 · ${item.kind.ifEmpty { item.category }}" else item.kind.ifEmpty { item.category },
+                color = fg.copy(alpha = .72f),
+                fontFamily = FontFamily.Serif,
+                fontSize = 8.sp,
+                lineHeight = 10.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpectralCategoryChip(
+    key: String,
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(50)
+    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        "$label $count",
+        color = fg,
+        fontFamily = FontFamily.Serif,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .height(32.dp)
+            .clip(shape)
+            .background(bg, shape)
+            .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = .28f), shape)
+            .clickable(onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = "光谱胶片分类 $label，$count 支"
+                stateDescription = if (selected) "已选中" else "未选中"
+            }
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
@@ -471,6 +625,21 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
     val previewLook = state.previewLook.ifEmpty { "off" }
     val builtinLuts = remember(luts) { luts.filter { it.builtIn } }
     val userLuts = remember(luts) { luts.filterNot { it.builtIn } }
+    var spectralCategory by remember { mutableStateOf("all") }
+    val visibleBuiltins = remember(builtinLuts, spectralCategory) {
+        when (spectralCategory) {
+            "all" -> builtinLuts
+            "fav" -> builtinLuts.filter { it.favorite }
+            "user" -> emptyList()
+            else -> builtinLuts.filter { it.category == spectralCategory }
+        }
+    }
+    fun spectralCount(key: String): Int = when (key) {
+        "all" -> builtinLuts.size
+        "fav" -> builtinLuts.count { it.favorite }
+        "user" -> userLuts.size
+        else -> builtinLuts.count { it.category == key }
+    }
     val intensity = state.lookIntensity.coerceIn(0, 100)
     var sliderLocal by remember { mutableFloatStateOf(intensity.toFloat()) }
     var lastSentIntensity by remember { mutableIntStateOf(intensity) }
@@ -493,7 +662,7 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
             SettingsKicker("LOOK PRESETS · ${displayVersionName(state.versionName)}")
             Text("滤镜预设", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.6).sp)
             Text(
-                "取景预览、8 款内置胶片矩阵、8 支只读光谱胶片 LUT、有机胶片颗粒与用户 3D LUT 库集中管理。JPEG 可按需直出烘焙；DNG RAW16 像素与内嵌预览始终保持原色无损、无颗粒。",
+                "取景预览、8 款内置胶片矩阵、${builtinLuts.size} 支只读 THYMELUT 光谱胶片、有机胶片颗粒与用户 3D LUT 库集中管理。支持分类筛选与内置收藏；JPEG 可按需直出烘焙，DNG RAW16 像素与内嵌预览始终保持原色无损、无颗粒。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontFamily = FontFamily.Serif,
                 fontSize = 11.5.sp,
@@ -584,35 +753,61 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
         }
         Spacer(Modifier.height(12.dp))
 
-        // 1.2 — Read-only spektrafilm spectral pack (CC BY-SA 4.0) ------------------------------
-        ProCard("光谱胶片预设", "spektrafilm · CC BY-SA 4.0") {
-            ProHint("光谱模型与派生 LUT：Andrea Volpato · spektrafilm（https://github.com/andreavolpato/spektrafilm）· CC BY-SA 4.0。内置只读、随 APK 分发；点击即可选中，强度滑杆、O(1) 胶片颗粒与 JPEG 烘焙照常联动，DNG 保持纯净。")
+        // 1.2 — Read-only open spectral film library (THYMELUT, CC BY-SA 4.0) ------------------
+        ProCard("光谱胶片预设", "${builtinLuts.size} 支 · THYMELUT · CC BY-SA 4.0") {
+            ProHint("spektrafilm 光谱模型与派生 LUT：Andrea Volpato · https://github.com/andreavolpato/spektrafilm · CC BY-SA 4.0。本应用将光谱结果离线转换并编码为 25³ uint16 THYMELUT 二进制（固定小端、R→G→B 最快、[0,65535]→[0,1]），以同一 CC BY-SA 4.0 许可分发。内置项只读；点击即可选中，强度滑杆、O(1) 颗粒与 JPEG 烘焙照常联动，DNG 保持纯净。")
+            ProHint("Fotufilm 署名：MUAStudio Inc. · Fotufilm · https://fotufilm.com · 上游 https://github.com/DhaliwalX/fotufilm-engine @ 39cdc688ab6864daeb7b58e902384a100b2ef9de · CC BY-SA 4.0。仅 licenses/FILM-PROFILES.json 的运行时胶片允许转换为 25³ uint16 THYMELUT 同许可分发；本批 Windows 工具链门禁阻断，实际内置 FOTU 0 支，未使用示例或第三方 APK 资源。")
             if (builtinLuts.isEmpty()) {
                 ProHint("内置光谱包未加载，请检查 APK 的 assets/luts/ 清单与完整性。")
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    builtinLuts.chunked(4).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            row.forEach { item ->
-                                BuiltinPresetTile(
-                                    id = item.id,
-                                    label = item.shortName.ifEmpty { item.displayName },
-                                    selected = previewLook == "custom" && state.activeLutId == item.id,
-                                    onClick = {
-                                        notice = ""
-                                        showOpResult(activity.selectLut(item.id))
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(horizontal = 1.dp, vertical = 1.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    items(FILTER_CATEGORIES, key = { it.first }) { (key, label) ->
+                        SpectralCategoryChip(
+                            key = key, label = label, count = spectralCount(key),
+                            selected = spectralCategory == key,
+                            onClick = { spectralCategory = key },
+                        )
+                    }
+                }
+                if (visibleBuiltins.isEmpty()) {
+                    ProHint(
+                        when (spectralCategory) {
+                            "fav" -> "暂无收藏。点击胶片卡片右上角星标即可收藏；星标只写入 thyme108_prefs，不修改只读资产。"
+                            "user" -> "用户自定 .cube 在下方「3D LUT 预设库」管理；它们不计入只读内置光谱胶片。"
+                            "bw" -> "当前内置 SPK 光谱包没有黑白胶片；Fotufilm 黑白项因 Windows 构建门禁未烘焙，本分类为空。"
+                            "creative" -> "当前内置 SPK 光谱包没有创意/特技胶片；Fotufilm 创意项因 Windows 构建门禁未烘焙，本分类为空。"
+                            else -> "此分类暂无已烘焙的内置光谱胶片。"
+                        }
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        visibleBuiltins.chunked(4).forEach { row ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                row.forEach { item ->
+                                    SpectralLutTile(
+                                        item = item,
+                                        selected = previewLook == "custom" && state.activeLutId == item.id,
+                                        onClick = {
+                                            notice = ""
+                                            showOpResult(activity.selectLut(item.id))
+                                        },
+                                        onFavorite = { showOpResult(activity.toggleFavoriteLut(item.id)) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                             }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
             }
-            ProHint("上游 3bb2c2d · 25³ · display-referred sRGB → sRGB [0,1]。反转片 Provia / Velvia 直接透射扫描，不套负片相纸；负片配对应 Crystal Archive、Endura Premier 或 Vision 2383 相纸。")
+            ProHint("SPK 上游 3bb2c2d2801ff68b92019cf1dbcbb133d60832bc · 全 20 支 · 25³ · display-referred sRGB → sRGB [0,1] · cam16ucs · stops 3.0。反转片直接透射扫描，不套负片相纸；负片按各自官方相纸或上游 target_print 配对（Vision 2383、Crystal Archive Type II、Endura Premier、Portra Endura）。")
             ProReadout(
-                "内置光谱 LUT ${builtinLuts.size} 支 · 只读 · 来源 Andrea Volpato / spektrafilm · CC BY-SA 4.0 · 不写入 files/luts/",
+                "内置 THYMELUT ${builtinLuts.size} 支 · SPK ${builtinLuts.count { it.source == "SPK" }} · FOTU ${builtinLuts.count { it.source == "FOTU" }} · 收藏 ${builtinLuts.count { it.favorite }} · 只读 · CC BY-SA 4.0 · 不写入 files/luts/",
                 serifNum = true,
             )
         }
@@ -624,7 +819,7 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
 
         // 2 — Persistent 3D LUT library --------------------------------------------------------
         ProCard("3D LUT 预设库", "${userLuts.size} 个用户导入 · files/luts/") {
-            ProHint("严格解析 Adobe .cube：2–33³、文件 ≤ 4 MB、有限十进制输出 [0,1]。支持一次多选与重复导入；用户库保存在应用私有 files/luts/，可增删改排与收藏；APK 内置的 8 支光谱 LUT 只读，不在此处改写。.cube 实体不写入预设 JSON。")
+            ProHint("严格解析 Adobe .cube：2–33³、文件 ≤ 4 MB、有限十进制输出 [0,1]。支持一次多选与重复导入；用户库保存在应用私有 files/luts/，可增删改排与收藏；APK 内置的 ${builtinLuts.size} 支 THYMELUT 光谱胶片只读，不在此处改写。.cube 实体不写入预设 JSON。")
             ProButton("导入 .cube…", primary = true, modifier = Modifier.fillMaxWidth()) {
                 notice = "已打开系统文件选择器：可单选、多选或重复导入 .cube…"
                 noticeError = false

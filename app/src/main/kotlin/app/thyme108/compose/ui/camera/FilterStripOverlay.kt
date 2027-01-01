@@ -120,6 +120,7 @@ internal data class FilterStripSeat(
     val buttonCy: Float,
     val stripLeft: Float,
     val stripWidth: Float,
+    val categoryTop: Float,
     val sliderTop: Float,
     val cardsTop: Float,
     val groupBottom: Float,
@@ -130,16 +131,18 @@ internal data class FilterStripSeat(
 internal const val FILTER_BUTTON_DIAMETER_U = 40f
 internal const val FILTER_CARD_SIZE_U = 58f
 internal const val FILTER_CARD_GAP_U = 8f
+internal const val FILTER_CATEGORY_H_U = 18f
+internal const val FILTER_CATEGORY_TOP_U = 450f
 internal const val FILTER_SLIDER_H_U = 25f
 internal const val FILTER_SLIDER_GAP_U = 3f
-internal const val FILTER_GROUP_H_U = 86f
+internal const val FILTER_GROUP_H_U = 112f
 internal const val FILTER_EDGE_FADE_U = 16f
 
 private val FILTER_STRIP_FIXED_SEAT = FilterStripSeat(
     readingW = 430f, readingH = 573.333f,
     buttonCx = 396f, buttonCy = 542f,
     stripLeft = 14f, stripWidth = 354f,
-    sliderTop = 476f, cardsTop = 504f, groupBottom = 562f,
+    categoryTop = FILTER_CATEGORY_TOP_U, sliderTop = 476f, cardsTop = 504f, groupBottom = 562f,
     buttonOnRight = true, compact = false,
 )
 
@@ -151,6 +154,15 @@ internal data class StripLut(
     val displayName: String,
     val builtIn: Boolean = false,
     val shortName: String = "",
+    val category: String = "",
+    val source: String = "",
+    val favorite: Boolean = false,
+)
+
+/** Filter-strip classification. "all"/"fav" are views; film kinds come from the manifest. */
+internal val FILTER_CATEGORIES: List<Pair<String, String>> = listOf(
+    "all" to "全部", "fav" to "收藏", "neg" to "负片", "slide" to "反转",
+    "cine" to "电影", "bw" to "黑白", "creative" to "创意", "user" to "自定",
 )
 
 /** mode: 0 = original/off, 1 = built-in ColorMatrix, 2 = library .cube by id. */
@@ -197,17 +209,31 @@ internal fun stripLutAlias(displayName: String, index: Int): String {
     return base
 }
 
-internal fun buildFilterStripItems(luts: List<StripLut>): List<FilterStripItem> = buildList {
-    add(FilterStripItem("look:off", 0, "off", "原图", "原图"))
-    STRIP_BUILTINS.forEach { (id, label) ->
-        add(FilterStripItem("look:$id", 1, id, label, label))
+internal fun buildFilterStripItems(luts: List<StripLut>, category: String = "all"): List<FilterStripItem> = buildList {
+    if (category == "all") {
+        add(FilterStripItem("look:off", 0, "off", "原图", "原图"))
+        STRIP_BUILTINS.forEach { (id, label) ->
+            add(FilterStripItem("look:$id", 1, id, label, label))
+        }
+    }
+    val builtins = when (category) {
+        "all" -> luts.filter { it.builtIn }
+        "fav" -> luts.filter { it.builtIn && it.favorite }
+        "user" -> emptyList()
+        else -> luts.filter { it.builtIn && it.category == category }
+    }
+    val users = when (category) {
+        "all" -> luts.filterNot { it.builtIn }
+        "fav" -> luts.filter { !it.builtIn && it.favorite }
+        "user" -> luts.filterNot { it.builtIn }
+        else -> emptyList()
     }
     // Read-only spectral pack sits between the eight ColorMatrix presets and user imports.
-    luts.filter { it.builtIn }.forEach { lut ->
+    builtins.forEach { lut ->
         val label = lut.shortName.trim().ifEmpty { stripLutAlias(lut.displayName, 0) }
         add(FilterStripItem("lut:${lut.id}", 2, lut.id, label, lut.displayName))
     }
-    luts.filterNot { it.builtIn }.forEachIndexed { i, lut ->
+    users.forEachIndexed { i, lut ->
         add(FilterStripItem("lut:${lut.id}", 2, lut.id, stripLutAlias(lut.displayName, i), lut.displayName))
     }
 }
@@ -226,6 +252,9 @@ private fun readStripLuts(activity: ComposeCameraActivity): List<StripLut> = run
                     displayName = o.optString("displayName", id),
                     builtIn = o.optBoolean("builtIn", false),
                     shortName = o.optString("shortName", ""),
+                    category = o.optString("category", ""),
+                    source = o.optString("source", ""),
+                    favorite = o.optBoolean("favorite", false),
                 )
             )
         }
@@ -613,6 +642,66 @@ private fun LookIntensityControlRow(
     }
 }
 
+/**
+ * One restrained, horizontally scrollable category row above the cards. The footprint stays
+ * horizontal in every pose (so the expanded group never grows into RawStackMarker at 180deg);
+ * only each capsule's text glyph rotates in place, matching the square cards below.
+ */
+@Composable
+private fun StripCategoryRow(
+    selected: String,
+    onSelect: (String) -> Unit,
+    unit: Dp,
+    glyphRotation: Float,
+    modifier: Modifier = Modifier,
+) {
+    val u = unit.value
+    val shape = RoundedCornerShape(50)
+    val state = rememberLazyListState()
+    LazyRow(
+        state = state,
+        modifier = modifier
+            .height((FILTER_CATEGORY_H_U * u).dp)
+            .semantics { contentDescription = "胶片分类筛选" },
+        horizontalArrangement = Arrangement.spacedBy((4f * u).dp),
+        contentPadding = PaddingValues(horizontal = (2f * u).dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items(FILTER_CATEGORIES, key = { it.first }) { (key, label) ->
+            val on = key == selected
+            val bg = if (on) MaterialTheme.colorScheme.primary else Color(0xCC15161C)
+            val fg = if (on) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = .82f)
+            Box(
+                Modifier
+                    .height((FILTER_CATEGORY_H_U * u).dp)
+                    .clip(shape)
+                    .background(bg, shape)
+                    .border((.7f * u).dp, if (on) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = .16f), shape)
+                    .clickable(onClick = { onSelect(key) })
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "分类 $label"
+                        stateDescription = if (on) "已选中" else "未选中"
+                    }
+                    .padding(horizontal = (8f * u).dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = fg,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (8.3f * u).sp,
+                    lineHeight = (10f * u).sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.graphicsLayer { rotationZ = glyphRotation },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun FilterCircleButton(
     expanded: Boolean,
@@ -700,10 +789,12 @@ fun FilterStripOverlay(
         label = "filterStripExpand",
     )
     var luts by remember { mutableStateOf(emptyList<StripLut>()) }
+    var selectedCategory by remember { mutableStateOf("all") }
     LaunchedEffect(expanded, state.lutCount, state.activeLutId, state.lookCubeName) {
         if (expanded) luts = readStripLuts(activity)
+        else selectedCategory = "all"
     }
-    val items = remember(luts) { buildFilterStripItems(luts) }
+    val items = remember(luts, selectedCategory) { buildFilterStripItems(luts, selectedCategory) }
     val previewLook = state.previewLook.ifEmpty { "off" }
     val monoControlled = state.rawMonoActive
     val selectedKey = when {
@@ -749,10 +840,10 @@ fun FilterStripOverlay(
     val cache = remember(activity) { FilterStripPreviewCache(activity) }
     DisposableEffect(cache) { onDispose { cache.close() } }
     val listState = rememberLazyListState()
-    LaunchedEffect(expanded, items.size) {
-        if (expanded && items.isNotEmpty()) {
+    LaunchedEffect(expanded, selectedCategory, items.size, selectedKey) {
+        if (expanded) {
             val idx = items.indexOfFirst { it.key == selectedKey }
-            if (idx > 0) listState.scrollToItem((idx - 1).coerceAtLeast(0))
+            if (idx > 0) listState.scrollToItem((idx - 1).coerceAtLeast(0)) else listState.scrollToItem(0)
         }
     }
 
@@ -776,11 +867,11 @@ fun FilterStripOverlay(
             val showPanel = expanded || progress > .001f
             if (showPanel && !monoControlled) {
                 val p = progress.coerceIn(0f, 1f)
-                val groupH = seat.groupBottom - seat.sliderTop
+                val groupH = seat.groupBottom - seat.categoryTop
                 val slide = (1f - p) * 14f * u * density * (if (seat.buttonOnRight) 1f else -1f)
                 Box(
                     Modifier
-                        .offset(x = (seat.stripLeft * u).dp, y = (seat.sliderTop * u).dp)
+                        .offset(x = (seat.stripLeft * u).dp, y = (seat.categoryTop * u).dp)
                         .size((seat.stripWidth * u).dp, (groupH * u).dp)
                         .graphicsLayer {
                             alpha = p
@@ -791,6 +882,13 @@ fun FilterStripOverlay(
                             transformOrigin = TransformOrigin(if (seat.buttonOnRight) 1f else 0f, .5f)
                         },
                 ) {
+                    StripCategoryRow(
+                        selected = selectedCategory,
+                        onSelect = { selectedCategory = it },
+                        unit = unit,
+                        glyphRotation = glyphRot,
+                        modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
+                    )
                     if (selectedNonOff) {
                         LookIntensityControlRow(
                             value = localIntensity,
@@ -813,6 +911,7 @@ fun FilterStripOverlay(
                             unit = unit,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
+                                .offset(y = ((seat.sliderTop - seat.categoryTop) * u).dp)
                                 .fillMaxWidth()
                                 .height((FILTER_SLIDER_H_U * u).dp)
                                 .graphicsLayer { rotationZ = if (normalized == 180) glyphRot else 0f },
@@ -876,6 +975,22 @@ fun FilterStripOverlay(
                                         else -> activity.selectLut(item.value)
                                     }
                                 },
+                            )
+                        }
+                    }
+                    if (items.isEmpty()) {
+                        Box(
+                            Modifier.align(Alignment.BottomStart).fillMaxWidth().height((FILTER_CARD_SIZE_U * u).dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (selectedCategory == "fav") "暂无收藏 · 在设置 LOOK 页点亮星标" else "此分类暂无内置胶片",
+                                color = Color.White.copy(alpha = .72f),
+                                fontFamily = FontFamily.Serif,
+                                fontSize = (9.2f * u).sp,
+                                lineHeight = (12f * u).sp,
+                                maxLines = 1,
+                                modifier = Modifier.graphicsLayer { rotationZ = if (normalized == 180) glyphRot else 0f },
                             )
                         }
                     }

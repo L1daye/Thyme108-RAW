@@ -37,7 +37,7 @@ final class ThymeLutLibrary {
     static final int MANIFEST_SCHEMA = 1;
     static final int MAX_NAME_CHARS = 96;
     static final int MAX_ENTRIES = 256;
-    static final int MAX_BUILTINS = 16;
+    static final int MAX_BUILTINS = 128;
     static final String BUILTIN_PREFIX = "builtin_";
     static final String ASSET_DIR_NAME = "luts";
     static final String BUILTIN_LICENSE = "CC BY-SA 4.0";
@@ -48,9 +48,10 @@ final class ThymeLutLibrary {
         String id, displayName, fileName;
         String shortName = "", kind = "", description = "", filmProfile = "", printProfile = "";
         String processMode = "", sha256 = "";
+        String source = "", category = "", author = "", license = "", sourceUrl = "", sourceCommit = "";
         int size;
         long bytes, createdAt;
-        boolean favorite, builtIn;
+        boolean favorite, builtIn, hasHalationHint;
         int order;
         String migratedFrom = "";
 
@@ -69,14 +70,20 @@ final class ThymeLutLibrary {
             o.put("builtIn", builtIn);
             if (builtIn) {
                 o.put("shortName", shortName);
+                o.put("sha256", sha256);
                 o.put("kind", kind);
                 o.put("description", description);
                 o.put("filmProfile", filmProfile);
                 if (printProfile != null && !printProfile.isEmpty()) o.put("printProfile", printProfile);
                 o.put("processMode", processMode);
+                o.put("source", source);
+                o.put("category", category);
+                o.put("hasHalationHint", hasHalationHint);
                 o.put("readOnly", true);
-                o.put("author", BUILTIN_AUTHOR);
-                o.put("license", BUILTIN_LICENSE);
+                o.put("author", author);
+                o.put("license", license);
+                o.put("sourceUrl", sourceUrl);
+                o.put("sourceCommit", sourceCommit);
             }
             return o;
         }
@@ -88,8 +95,8 @@ final class ThymeLutLibrary {
     private final List<Entry> entries = new ArrayList<>();
     // Batch B: parsed cube cache for the live filter strip. The table is immutable once parsed;
     // a small access-ordered LRU keeps the Java heap bounded even for a full 256-entry library.
-    static final int CUBE_CACHE_CAPACITY = 16;
-    private final LinkedHashMap<String, ThymeCube> cubeCache = new LinkedHashMap<String, ThymeCube>(16, 0.75f, true) {
+    static final int CUBE_CACHE_CAPACITY = 32;
+    private final LinkedHashMap<String, ThymeCube> cubeCache = new LinkedHashMap<String, ThymeCube>(64, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, ThymeCube> eldest) {
             boolean evict = size() > CUBE_CACHE_CAPACITY;
             if (evict) cubeCacheEvictions++;
@@ -186,21 +193,34 @@ final class ThymeLutLibrary {
         return sb.toString();
     }
 
-    /** Immutable APK-bundled spectral LUT pack; read-only and never written to files/luts. */
+    /** Immutable APK-bundled THYMELUT pack; read-only and never written to files/luts. */
     private void loadBuiltInManifest() throws Exception {
         builtins.clear();
         builtinError = "";
         final byte[] raw;
         try (InputStream in = app.getAssets().open(ASSET_DIR_NAME + "/" + MANIFEST_NAME)) {
-            raw = readAllBounded(in, 256 * 1024);
+            raw = readAllBounded(in, 512 * 1024);
         }
         JSONObject root = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-        if (root.optInt("schemaVersion", -1) != 1) throw new IOException("builtin schemaVersion invalid");
+        if (root.optInt("schemaVersion", -1) != 2) throw new IOException("builtin schemaVersion invalid");
         if (!root.optBoolean("builtIn", false)) throw new IOException("builtin flag missing");
-        if (!BUILTIN_AUTHOR.equals(root.optString("author", ""))) throw new IOException("builtin author invalid");
         if (!BUILTIN_LICENSE.equals(root.optString("license", ""))) throw new IOException("builtin license invalid");
-        String commit = root.optString("sourceCommit", "");
-        if (!commit.matches("[0-9a-f]{40}")) throw new IOException("builtin sourceCommit invalid");
+        if (!"THYMELUT".equals(root.optString("format", "")) || root.optInt("formatVersion", -1) != ThymeCube.TLUT_VERSION
+                || root.optInt("gridSize", -1) != 25) throw new IOException("builtin binary format invalid");
+        Object so = root.opt("sources");
+        if (!(so instanceof JSONArray)) throw new IOException("builtin sources missing");
+        JSONArray sources = (JSONArray) so;
+        Map<String, JSONObject> sourceById = new LinkedHashMap<>();
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject s = sources.optJSONObject(i);
+            if (s == null) throw new IOException("builtin source not object");
+            String sid = s.optString("id", "");
+            if (!sid.matches("[A-Z]{2,8}") || sourceById.put(sid, s) != null) throw new IOException("builtin source id invalid");
+            if (!s.optString("author", "").isEmpty() && !s.optString("sourceCommit", "").matches("[0-9a-f]{40}"))
+                throw new IOException("builtin source commit invalid");
+            if (!BUILTIN_LICENSE.equals(s.optString("license", ""))) throw new IOException("builtin source license invalid");
+        }
+        if (sourceById.isEmpty()) throw new IOException("builtin sources empty");
         Object lo = root.opt("luts");
         if (!(lo instanceof JSONArray)) throw new IOException("builtin luts missing");
         JSONArray arr = (JSONArray) lo;
@@ -216,34 +236,85 @@ final class ThymeLutLibrary {
             String fn = o.getString("fileName");
             if (!id.matches(BUILTIN_PREFIX + "[A-Za-z0-9_]{1,72}") || id.length() > 80)
                 throw new IOException("builtin id invalid");
-            if (!fn.matches("[A-Za-z0-9_-]{1,80}\\.cube") || !fn.equals(id + ".cube"))
+            if (!fn.matches("[A-Za-z0-9_-]{1,80}\\.tlut") || !fn.equals(id + ".tlut"))
                 throw new IOException("builtin fileName invalid");
             if (name.isEmpty() || shortName.isEmpty() || shortName.length() > 24)
                 throw new IOException("builtin name invalid");
             if (!ids.add(id) || !files.add(fn)) throw new IOException("builtin duplicate id/fileName");
             int size = o.getInt("size");
             long bytes = o.getLong("bytes");
-            if (size < 2 || size > ThymeCube.MAX_SIZE) throw new IOException("builtin size invalid");
-            if (bytes <= 0 || bytes > ThymeCube.MAX_BYTES) throw new IOException("builtin bytes invalid");
+            if (size != root.optInt("gridSize") || size < 2 || size > ThymeCube.MAX_SIZE) throw new IOException("builtin size invalid");
+            if (bytes != (long) ThymeCube.TLUT_HEADER_BYTES + (long) size * size * size * 3L * 2L || bytes > ThymeCube.MAX_BYTES)
+                throw new IOException("builtin bytes invalid");
             String sha = o.getString("sha256");
             if (!sha.matches("[0-9a-f]{64}")) throw new IOException("builtin sha256 invalid");
             if (!o.optBoolean("builtIn", false)) throw new IOException("builtin item flag missing");
+            String source = o.optString("source", "");
+            JSONObject src = sourceById.get(source);
+            if (src == null) throw new IOException("builtin source unknown");
+            String category = o.optString("category", "");
+            if (!category.matches("neg|slide|cine|bw|creative")) throw new IOException("builtin category invalid");
             String film = o.optString("filmProfile", "");
             if (!film.matches("[a-z0-9_]{1,80}")) throw new IOException("builtin filmProfile invalid");
-            String print = o.optString("printProfile", "");
+            String print = o.isNull("printProfile") ? "" : o.optString("printProfile", "");
             if (!print.isEmpty() && !print.matches("[a-z0-9_]{1,80}")) throw new IOException("builtin printProfile invalid");
+            String process = o.optString("processMode", "");
+            if (!process.matches("[a-z0-9_]{1,80}")) throw new IOException("builtin processMode invalid");
+            if (!(o.opt("hasHalationHint") instanceof Boolean)) throw new IOException("builtin halation hint invalid");
+            if (!o.optString("author", "").equals(src.optString("author", ""))
+                    || !o.optString("license", "").equals(BUILTIN_LICENSE)
+                    || !o.optString("sourceUrl", "").equals(src.optString("sourceUrl", ""))
+                    || !o.optString("sourceCommit", "").equals(src.optString("sourceCommit", "")))
+                throw new IOException("builtin provenance mismatch");
             Entry e = new Entry();
             e.id = id; e.displayName = name; e.shortName = shortName; e.fileName = fn;
             e.size = size; e.bytes = bytes; e.sha256 = sha; e.builtIn = true;
             e.favorite = false; e.order = i; e.createdAt = 0L;
             e.kind = o.optString("kind", ""); e.description = o.optString("description", "");
-            e.filmProfile = film; e.printProfile = print; e.processMode = o.optString("processMode", "");
+            e.filmProfile = film; e.printProfile = print; e.processMode = process;
+            e.source = source; e.category = category; e.hasHalationHint = o.optBoolean("hasHalationHint", false);
+            e.author = src.optString("author", ""); e.license = BUILTIN_LICENSE;
+            e.sourceUrl = src.optString("sourceUrl", ""); e.sourceCommit = src.optString("sourceCommit", "");
             if (e.description.length() > 240) e.description = e.description.substring(0, 240);
             parsed.add(e);
         }
         builtins.addAll(parsed);
+        loadBuiltinFavorites();
         builtinPackId = root.optString("packId", "");
-        builtinCommit = commit;
+        JSONObject primary = sourceById.get("SPK");
+        if (primary == null) primary = sources.optJSONObject(0);
+        builtinCommit = primary.optString("sourceCommit", "");
+    }
+
+    /** Built-in stars live only in thyme108_prefs; the APK assets and user manifest stay read-only/untouched. */
+    private void loadBuiltinFavorites() {
+        String raw = app.getSharedPreferences(ThymeSettings.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(ThymeSettings.PREF_FAVORITE_BUILTIN_LUT_IDS, "");
+        Set<String> ids = new HashSet<>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) ids.add(arr.optString(i, ""));
+            } catch (Throwable ignored) {}
+        }
+        boolean dirty = false;
+        Set<String> known = new HashSet<>();
+        for (Entry e : builtins) {
+            known.add(e.id);
+            e.favorite = ids.contains(e.id);
+        }
+        for (String id : ids) if (!known.contains(id)) dirty = true;
+        if (dirty) {
+            try { saveBuiltinFavorites(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void saveBuiltinFavorites() throws IOException {
+        JSONArray arr = new JSONArray();
+        for (Entry e : builtins) if (e.favorite) arr.put(e.id);
+        boolean ok = app.getSharedPreferences(ThymeSettings.PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(ThymeSettings.PREF_FAVORITE_BUILTIN_LUT_IDS, arr.toString()).commit();
+        if (!ok) throw new IOException("内置收藏持久化失败");
     }
 
     private void loadManifest() throws Exception {
@@ -436,7 +507,7 @@ final class ThymeLutLibrary {
         Entry e = find(id);
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
         if (e.builtIn) {
-            ThymeCube cube = ThymeCube.parse(readBuiltInBytes(e), e.displayName);
+            ThymeCube cube = ThymeCube.parseTlut(readBuiltInBytes(e), e.displayName);
             if (cube.size != e.size) throw new IOException("LUT 网格尺寸与清单不一致");
             return cube;
         }
@@ -535,7 +606,11 @@ final class ThymeLutLibrary {
         ensureReady();
         Entry e = find(id);
         if (e == null) throw new IllegalArgumentException("LUT 不存在: " + id);
-        if (e.builtIn) throw new IllegalStateException("内置光谱胶片为只读，不能收藏或排序");
+        if (e.builtIn) {
+            e.favorite = !e.favorite;
+            try { saveBuiltinFavorites(); } catch (Throwable t) { e.favorite = !e.favorite; throw t; }
+            return e;
+        }
         e.favorite = !e.favorite;
         try { saveManifest(); } catch (Throwable t) { e.favorite = !e.favorite; throw t; }
         invalidateCubeCache(id);

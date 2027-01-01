@@ -260,7 +260,10 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                     suppressHandshakeWarning = filterStripExpanded && normalizedRotation(state.rotation) == 0,
                     onTapFocus = { nx, ny -> activity.focus(nx * 430f, 48f + ny * 573.333f) },
                 )
-                LevelOverlay(state, unit, onHaptic = { activity.hapticDial(0) }, activity = activity)
+                LevelOverlay(
+                    state, unit, onHaptic = { activity.hapticDial(0) }, activity = activity,
+                    suppressOpticalReadout = filterStripExpanded && normalizedRotation(state.rotation) == 0,
+                )
                 HistogramCard(
                     state, hist, unit, state.rotation,
                     onClick = { activity.histNext() },

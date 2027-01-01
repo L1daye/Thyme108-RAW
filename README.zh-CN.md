@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.3.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="版本 v1.3.0-beta"></a>
+  <a href="RELEASE_NOTES.md"><img src="https://img.shields.io/badge/version-v1.4.0--beta-E4573B?style=flat-square&amp;labelColor=151820" alt="版本 v1.4.0-beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-C7B27D?style=flat-square&amp;labelColor=151820" alt="许可证 GPL-3.0"></a>
   <img src="https://img.shields.io/badge/stack-Kotlin%20%2B%20Jetpack%20Compose%20M3E-8A90E8?style=flat-square&amp;labelColor=151820" alt="技术栈：Kotlin + Jetpack Compose M3E">
   <img src="https://img.shields.io/badge/device-Xiaomi%20thyme%20%2F%20S5KHMX-89A8A3?style=flat-square&amp;labelColor=151820" alt="设备：Xiaomi thyme / S5KHMX">
@@ -15,11 +15,12 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
 
-**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.3.0-beta / versionCode 22 Pre-release** 在 v1.1 滤镜/LUT/JPEG 烘焙与 v1.2 108MP mono108 Linear DNG 之上，新增富士风纯亮度有机胶片颗粒、只读八支 spektrafilm 光谱胶片 LUT 包，以及可选的 Quick Review → SpektraLab DNG 联动。它专注单一设备，并非通用相机应用。
+**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.4.0-beta / versionCode 23 Pre-release，Batch 1** 在 v1.3 Simplex 颗粒、v1.2 mono108 Linear DNG 与 v1.1 滤镜/LUT/JPEG 烘焙之上，新增全部 **20** 支 spektrafilm 运行时胶片的只读 `THYMELUT` v1 紧凑二进制库、分类筛选与持久化内置收藏。Fotufilm 分支因已记录的 Windows 工具链门禁停止，**随包 FOTU LUT 为 0**，未混入示例或第三方 APK 资源。它专注单一设备，并非通用相机应用。
 
 ## 目录
 
 - [为什么存在 Thyme108 RAW](#为什么存在-thyme108-raw)
+- [开放光谱 LUT 库与 THYMELUT（v1.4.0-beta Batch 1）](#开放光谱-lut-库与-thymelutv140-beta-batch-1)
 - [RAW 与成像管线](#raw-与成像管线)
 - [滤镜预设与 LUT 库（v1.1.0-beta）](#滤镜预设与-lut-库v110beta)
 - [108MP 单通道黑白 Linear DNG（v1.2.0-beta）](#108mp-单通道黑白-linear-dngv120beta)
@@ -34,6 +35,17 @@
 - [安全与隐私](#安全与隐私)
 - [参与贡献](#参与贡献)
 - [许可证与署名](#许可证与署名)
+
+## 开放光谱 LUT 库与 THYMELUT（v1.4.0-beta Batch 1）
+
+**v1.4.0-beta / versionCode 23** 本批只做 Debug 真机验收与 **未签名 Release 审计**，正式签名留待 Batch 2 合入。下方 v1.3 章节保留为该版本的历史记录；其中“八支内置胶片 / `.cube` 资产 / LRU-16”等当前口径已被本节取代。
+
+- **THYMELUT v1 与统一解码模型。** 内置资产为固定小端 `.tlut`：8 字节 magic `THYMELUT`、`uint16 version=1`、`uint16 size=25`、`uint16 flags=0`、`uint16 reserved=0`，随后是 `size³ × 3` 个小端 `uint16` RGB，归一化 `[0,65535] → [0,1]`，R 最快、其次 G、最后 B，隐含域 `[0,0,0]..[1,1,1]`。25³ 文件固定 **93,766 bytes**。`ThymeCube.parseTlut` 严格校验 magic/version/size/flags/reserved/精确长度，并产出与用户 `.cube` 相同的不可变 `ThymeCube`，直接复用 `CUBE_AGSL`、CPU 缩略图与原生 `nativeBakeCube` / `nativeBakeCubeGrain`；用户导入与 `ThymeCube.parse` 完全未改。已解析表 LRU 扩为 **32**；内置加载仍校验资产长度与 SHA-256。
+- **spektrafilm 全部 20 支。** 离线烘焙遵循 **Andrea Volpato / spektrafilm** 上游 `https://github.com/andreavolpato/spektrafilm` 的 **`3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`**，采用 25³、display-referred sRGB → sRGB `[0,1]`、`1lut`、`stops_above_midgray=3.0`、`cam16ucs`；四支反转片直扫无相纸，负片配对应相纸。原 8 个 id 与浮点数值保持完全一致，全部 8 个 ColorMatrix id 亦保留。新增为 X-Tra 400、Ektachrome 100、Ektar 100、Kodachrome 64、Portra 160、Portra 800、Portra 800 Push 1/2、Ultramax 400、Verita 200D、Vision3 200T 与 50D；新 Kodak 负片按上游 `target_print` 配 Portra Endura。根目录与资产内 `LICENSE-SPEKTRAFILM.txt` 逐字节不变（`7a492239…f6b7e3`）；以 **CC BY-SA 4.0** 同许可分发，并注明二进制格式转换及 uint16 量化修改。
+- **精度与离线检查。** 对全部 20 支做了穷举往返验证（超过“随机至少五支”要求）：最坏节点/通道误差 **7.62949e-6**，小于 `1/65535`；ColorChecker 24 最坏 ΔE00 **0.002779**，小于 0.01。仓库外证据保留浮点母版与可复现烘焙脚本，Git 只提交二进制衍生文件、manifest 与许可证。20 张单胶片板加 4 张全库板覆盖 ColorChecker 24、肤色、户外天空/建筑与桌面静帧；所有渲染有限、无全黑/全白帧，亮度相关最低 **0.96898**，这些输入上无真白裁剪。可用的 spektrafilm 运行时集合没有黑白胶片，Fotufilm 门禁又未产出，因此黑白片量化样本不可得；改为验证全部 20 支可用胶片（含高饱和反转片）。
+- **Fotufilm 合规与硬门禁。** 固定署名：**MUAStudio Inc. / Fotufilm**、`https://fotufilm.com`、`https://github.com/DhaliwalX/fotufilm-engine` 的 **`39cdc688ab6864daeb7b58e902384a100b2ef9de`**、**CC BY-SA 4.0**。仅上游 `licenses/FILM-PROFILES.json` 列出的 54 支运行时胶片可参与；`LICENSE-FOTUFILM-PROFILES.txt`（`4fe8b23d…a9daa`）与 `LICENSE-CC-BY-SA-4.0.txt`（`0bdfb020…54ec5`）已逐字节复制到仓库根与 assets。Windows 入口 `tools/build-desktop-engine-windows.ps1 -VogelOnly` 因缺少必须由 macOS/Linux `prepare-windows-engine-assets.sh` 预生成的 `build/windows-assets` 失败；CMake 配置因缺少 `flatc` 失败，同时无 `slangc`/Vulkan 头文件。15 分钟门禁据此停止：**转换 0/54、随包 FOTU 资产 0**；未猜参数、未用合成示例、未解包第三方 APK、未 vendor 上游源码。后续若转换，仅允许将运行时 profile 转为 25³ uint16 `THYMELUT` 并以同一 CC BY-SA 4.0 分发；当前 UI 不宣称已完成转换。
+- **分类、来源角标与收藏。** 右下展开滤镜条与 LOOK 设置均提供 `all / fav / neg / slide / cine / bw / creative / user`。SPK 20 支分布为 **neg 11 / slide 4 / cine 5**，bw/creative 为空且 FOTU 为 0。内置星标只写入 `thyme108_prefs` 的 `favorite_builtin_lut_ids`，绝不修改只读 assets 或用户 manifest。设置页新增分类芯片、实心/空心星标与 `SPK`/`FOTU` 来源角标。滤镜条四向保持同一固定 framebuffer 座位：胶囊文字原地旋转、只组合当前分类可见卡片、单 `Image` + 180 ms 节流路径不变；展开时人像方向的光学水平读数让位，避免与新增分类行相撞，并检查 0/90/180/270° 下与 RawStackMarker、水平仪及握手提醒的几何关系。
+- **真机验收与包审计。** Mi 10S Android 13 上最终 clean Debug APK `0d7d8c71…fbe354`（71,140,459 bytes）通过 `luts14` **7/7**、重启验证 **2/2**：20/20 严格有限解析，第二轮 20 次全命中，第 33 个唯一 id 才首次淘汰，LRU 顺序保留，畸形 TLUT 头拒绝 7/7。预热后 Velvia 解析中位 **0.2302 ms**，同机 ASCII `.cube` **58.61 ms**（254.6×），相对此前 193 ms 记录为 **838.3×**；20 支 TLUT 平均 **0.1386 ms**。设置页星标经杀进程重启与整机重启仍保留。展开滑动期间记录 **27.70–29.92 fps**，无空白卡片；应用进程 CPU 平均 **128.93%** 单核（手势+采样窗口），收起基线 **87.19%**。Ektachrome 100、Ektar 100、Kodachrome 64 三组真实 108MP `dng_jpeg` 均记录 `dngUntouched=true ok=true`，只烘焙全分辨率配对 JPEG，DNG RAW16 负载完整且精确结束于文件尾。最终 **未签名** Release APK **5,909,905 bytes**，SHA-256 `b782a81a1a5e14e3eb54f6b497595b769c552d8e250331e8cc49b2a7b2dce782`；单 DEX **3,224,356 bytes / 16,575 strings**，debug 命中 **0**，production 标记 **56**，`nativeDebugProp` 恰 **1**。24 个 LUT 资产与源逐字节一致（20 TLUT 原始 1,875,320 B / APK 内压缩 1,851,006 B，占 **31.32%**）；DEX 54.56%、原生库 2.12%、`resources.arsc` 2.31%、manifest+许可证 0.32%、其他条目 8.31%、容器开销 62,885 B。JNI 库未改，仍 89,488 B `d49490fd…2db76c`。测试 MediaStore 行与私有文件已删除，官方原偏好逐字节恢复。完整报告与证据：`E:\test\thyme\p1dumps\compose_migration\v140_batch1_full_luts\`。
 
 ## 为什么存在 Thyme108 RAW
 
