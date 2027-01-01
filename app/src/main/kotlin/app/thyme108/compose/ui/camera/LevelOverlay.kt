@@ -58,6 +58,8 @@ private const val LEVEL_TOPDOWN_ENTER = 65f
 private const val LEVEL_TOPDOWN_EXIT = 60f
 /** v0.5.3: static dead zone on the filtered gravity vector (L1). Below this the level draws nothing new. */
 private const val LEVEL_STATIC_DEAD_ZONE = 0.0008f
+/** v1.4.0 Batch 2: clear the lower optical arc/labels above the expanded filter-strip category row in landscape. */
+private const val LEVEL_LANDSCAPE_STRIP_LIFT_U = 28f
 
 fun levelAnglesFromGravity(gx: Float, gy: Float, gz: Float, rotation: Int): Pair<Float, Float> {
     val deg = ((rotation % 360) + 360) % 360
@@ -151,7 +153,7 @@ private class LevelPathCache(val s: Float) {
 }
 
 @Composable
-fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: Modifier = Modifier, activity: ComposeCameraActivity? = null, suppressOpticalReadout: Boolean = false) {
+fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: Modifier = Modifier, activity: ComposeCameraActivity? = null, suppressOpticalReadout: Boolean = false, liftForExpandedStrip: Boolean = false) {
     if (!state.levelEnabled || !state.levelReady) return
     // Sensor samples stay in local state read inside the Canvas draw lambda only. The activity
     // publishes gravity floats; reading them here never recomposes CameraMainScreen or this
@@ -227,6 +229,15 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
     // Final seat is +111u: 22u plate => 100..122u (+0.4u centred stroke => 99.6..122.4u),
     // clearing the 90u needle tip, MF loupe at <=79.63u, marker from ~125u and warning at 167u+.
     val landscapeReadout = normalizedRotation(state.rotation).let { it == 90 || it == 270 }
+    // The expanded filter strip owns y450..562u in every pose. In landscape one optical arc maps
+    // to the lower half of the dial and crowds the category capsules. Lift the whole dial artwork
+    // (arcs, ticks, labels, needle, brackets, horizon wings) by 28u only for that combination;
+    // portrait/inverted keep their original measured centre and clean Batch 1 layout.
+    val landscapeStripLift by animateFloatAsState(
+        targetValue = if (liftForExpandedStrip && landscapeReadout) LEVEL_LANDSCAPE_STRIP_LIFT_U else 0f,
+        animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
+        label = "landscapeStripLift",
+    )
     val opticalReadoutLocalY by animateFloatAsState(
         targetValue = if (landscapeReadout) 111f else 175.5f,
         animationSpec = ThymeMotionTokens.noBounceSpatialSpring<Float>(),
@@ -277,7 +288,7 @@ fun LevelOverlay(state: CameraState, unit: Dp, onHaptic: () -> Unit, modifier: M
             val tdLayout: TextLayoutResult = dynamicTextLayouts.getOrPut("t|$tdText") { textMeasurer.measure(tdText, tdStyle) }
             val s = size.width / 430f
             val cx = 215f * s
-            val cy = 286.67f * s
+            val cy = (286.67f - landscapeStripLift) * s
             val normal = if (td) 0f else 1f
             val pitchPtr = Path()
 

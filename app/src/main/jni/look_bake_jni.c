@@ -1,5 +1,6 @@
 /*
- * Thyme108 v1.1.0 Batch A - in-place NV21 look bake core; v1.3.0 adds film grain.
+ * Thyme108 v1.1.0 Batch A - in-place NV21 look bake core; v1.3.0 adds film grain;
+ * v1.4.0 Batch 2 adds optional red halation before the unchanged grain stage.
  *
  * The Java caller owns a freshly copied full-size NV21 buffer from doCapture(). This core never
  * allocates a frame-sized scratch buffer: worker threads own disjoint 2x2 chroma blocks and rewrite
@@ -24,6 +25,14 @@
  *    Large seeds are reduced to 24 fractional bits, multiplied by 1021 and added to each layer's
  *    salt before fract(), so adjacent seeds such as 0 and 1 still produce distinct offsets in
  *    float32. Output is clamped only by the final 0..255 quantiser.
+ *
+ * v1.4.0 red halation (opt-in, independent of colour and grain):
+ *  - After colour matrix/.cube grading, BT.601 Y above a soft knee at 0.72 produces a highlight
+ *    excess map at 1/8 resolution. A 2-pass separable Gaussian (sigma 4px subtle / 6px strong at
+ *    the low-resolution grid) is computed in one float buffer using per-worker row/column scratch.
+ *  - The buffer is bilinearly upsampled and added in RGB as warm orange-red (1.0, 0.22, 0.03)
+ *    BEFORE grain_delta(). It is freed before bake_run returns. The three-layer Simplex grain
+ *    core, its zero heap allocation and grainStateless=1 remain unchanged.
  */
 #include <jni.h>
 #include <stdint.h>
@@ -44,6 +53,14 @@
 #define GRAIN_SIMPLEX_F2 0.36602540378f
 #define GRAIN_SIMPLEX_G2 0.21132486540f
 #define GRAIN_SIMPLEX_GAIN 1.635f
+
+#define HALATION_DOWNSCALE 8
+#define HALATION_MAX_RADIUS 20
+#define HALATION_THRESHOLD 0.72f
+#define HALATION_KNEE_SPAN 0.28f
+#define HALATION_WARM_R 1.0f
+#define HALATION_WARM_G 0.22f
+#define HALATION_WARM_B 0.03f
 
 typedef struct {
     float freq;
@@ -67,6 +84,14 @@ typedef struct {
 } GrainField;
 
 typedef struct {
+    int strength; /* 1 subtle, 2 strong */
+    int lowW, lowH, radius;
+    float sigma, gain;
+    float kernel[HALATION_MAX_RADIUS * 2 + 1];
+    size_t bufferBytes, scratchPeakBytes, peakBytes;
+} HalationField;
+
+typedef struct {
     uint8_t *nv;
     int w, h;
     int mode; /* 0 matrix, 1 cube, 2 grain_y */
@@ -79,6 +104,10 @@ typedef struct {
     int grainSize;
     uint32_t grainSeed;
     GrainField grain;
+    int halationStrength;
+    HalationField halation;
+    float *halationMap;
+    volatile int halationFailed;
     volatile int nextRow;
 } BakeJob;
 
@@ -281,6 +310,220 @@ static inline float lut_channel(const BakeJob *job, float r, float g, float b, i
     return c0 + (c1 - c0) * fb;
 }
 
+/* ---------------- v1.4.0 red halation: colour/LUT -> halation -> grain ---------------- */
+
+static int bake_threads(int rows);
+
+/* Same colour transform as grade_pixel, kept separate so the low-resolution pre-pass can read
+ * the caller's original NV21 without mutating the frame before the main fused traversal. */
+static inline void halation_grade_rgb(const BakeJob *job, float r, float g, float b,
+                                      float *gr, float *gg, float *gb) {
+    if (job->mode == 0) {
+        const float *m = job->matrix;
+        *gr = clamp01(m[0] * r + m[1] * g + m[2] * b + m[3] + m[4] * (1.f / 255.f));
+        *gg = clamp01(m[5] * r + m[6] * g + m[7] * b + m[8] + m[9] * (1.f / 255.f));
+        *gb = clamp01(m[10] * r + m[11] * g + m[12] * b + m[13] + m[14] * (1.f / 255.f));
+    } else if (job->mode == 1) {
+        float lr = clamp01(lut_channel(job, r, g, b, 0));
+        float lg = clamp01(lut_channel(job, r, g, b, 1));
+        float lb = clamp01(lut_channel(job, r, g, b, 2));
+        float t = job->intensity;
+        *gr = r + (lr - r) * t;
+        *gg = g + (lg - g) * t;
+        *gb = b + (lb - b) * t;
+    } else {
+        *gr = r; *gg = g; *gb = b;
+    }
+}
+
+static int halation_prepare(BakeJob *job) {
+    HalationField *h = &job->halation;
+    memset(h, 0, sizeof(*h));
+    job->halationMap = NULL;
+    if (job->halationStrength <= 0) return 0;
+    if (job->halationStrength < 1 || job->halationStrength > 2 || job->mode == 2) return -1;
+    h->strength = job->halationStrength;
+    h->sigma = h->strength == 1 ? 4.0f : 6.0f;
+    h->gain = h->strength == 1 ? 0.22f : 0.42f;
+    h->radius = (int)ceilf(h->sigma * 3.0f);
+    if (h->radius < 1) h->radius = 1;
+    if (h->radius > HALATION_MAX_RADIUS) h->radius = HALATION_MAX_RADIUS;
+    float sum = 0.f;
+    float inv2s2 = 1.f / (2.f * h->sigma * h->sigma);
+    for (int k = -h->radius; k <= h->radius; k++) {
+        float w = expf(-(float)(k * k) * inv2s2);
+        h->kernel[k + h->radius] = w;
+        sum += w;
+    }
+    for (int k = 0; k < h->radius * 2 + 1; k++) h->kernel[k] /= sum;
+    h->lowW = (job->w + HALATION_DOWNSCALE - 1) / HALATION_DOWNSCALE;
+    h->lowH = (job->h + HALATION_DOWNSCALE - 1) / HALATION_DOWNSCALE;
+    if (h->lowW <= 0 || h->lowH <= 0) return -1;
+    size_t count = (size_t)h->lowW * (size_t)h->lowH;
+    if (count > (size_t)-1 / sizeof(float)) return -1;
+    h->bufferBytes = count * sizeof(float);
+    int ntH = bake_threads(h->lowH);
+    int ntV = bake_threads(h->lowW);
+    size_t scratchH = (size_t)ntH * (size_t)h->lowW * sizeof(float);
+    size_t scratchV = (size_t)ntV * (size_t)h->lowH * sizeof(float);
+    h->scratchPeakBytes = scratchH > scratchV ? scratchH : scratchV;
+    h->peakBytes = h->bufferBytes + h->scratchPeakBytes;
+    job->halationMap = (float *)calloc(count, sizeof(float));
+    if (!job->halationMap) return -1;
+    return 0;
+}
+
+static void halation_release(BakeJob *job) {
+    if (job->halationMap) {
+        free(job->halationMap);
+        job->halationMap = NULL;
+    }
+}
+
+static void *halation_extract_worker(void *arg) {
+    BakeJob *job = (BakeJob *)arg;
+    const HalationField *h = &job->halation;
+    const int w = job->w, height = job->h;
+    const size_t ySize = (size_t)w * (size_t)height;
+    const uint8_t *nv = job->nv;
+    for (;;) {
+        int ly = __sync_fetch_and_add(&job->nextRow, 1);
+        if (ly >= h->lowH) break;
+        int y0 = ly * HALATION_DOWNSCALE;
+        int bh = height - y0;
+        if (bh > HALATION_DOWNSCALE) bh = HALATION_DOWNSCALE;
+        for (int lx = 0; lx < h->lowW; lx++) {
+            int x0 = lx * HALATION_DOWNSCALE;
+            int bw = w - x0;
+            if (bw > HALATION_DOWNSCALE) bw = HALATION_DOWNSCALE;
+            unsigned sum = 0;
+            for (int yy = 0; yy < bh; yy++) {
+                const uint8_t *row = nv + (size_t)(y0 + yy) * (size_t)w + (size_t)x0;
+                for (int xx = 0; xx < bw; xx++) sum += row[xx];
+            }
+            int count = bw * bh;
+            int avgY = (int)((sum + (unsigned)(count >> 1)) / (unsigned)count);
+            int sx = x0 + (bw >> 1);
+            if (sx & 1) sx--;
+            int sy = y0 + (bh >> 1);
+            size_t ci = ySize + (size_t)(sy >> 1) * (size_t)w + (size_t)(sx & ~1);
+            int v = nv[ci];
+            int u = nv[ci + 1];
+            float r, g, b, gr, gg, gb;
+            yuv_to_rgb(avgY, u, v, &r, &g, &b);
+            halation_grade_rgb(job, r, g, b, &gr, &gg, &gb);
+            float y = 0.299f * gr + 0.587f * gg + 0.114f * gb;
+            float t = clamp01((y - HALATION_THRESHOLD) / HALATION_KNEE_SPAN);
+            /* Smoothstep soft knee: zero at/below 0.72, C1-continuous rise to full white. */
+            job->halationMap[(size_t)ly * (size_t)h->lowW + (size_t)lx] = t * t * (3.0f - 2.0f * t);
+        }
+    }
+    return NULL;
+}
+
+static void *halation_hblur_worker(void *arg) {
+    BakeJob *job = (BakeJob *)arg;
+    const HalationField *h = &job->halation;
+    const int lw = h->lowW, lh = h->lowH, r = h->radius;
+    float *line = (float *)malloc((size_t)lw * sizeof(float));
+    if (!line) { job->halationFailed = 1; return NULL; }
+    for (;;) {
+        int y = __sync_fetch_and_add(&job->nextRow, 1);
+        if (y >= lh) break;
+        const float *src = job->halationMap + (size_t)y * (size_t)lw;
+        for (int x = 0; x < lw; x++) {
+            float sum = 0.f;
+            for (int k = -r; k <= r; k++) {
+                int sx = x + k;
+                if (sx < 0) sx = 0;
+                if (sx >= lw) sx = lw - 1;
+                sum += src[sx] * h->kernel[k + r];
+            }
+            line[x] = sum;
+        }
+        memcpy(job->halationMap + (size_t)y * (size_t)lw, line, (size_t)lw * sizeof(float));
+    }
+    free(line);
+    return NULL;
+}
+
+static void *halation_vblur_worker(void *arg) {
+    BakeJob *job = (BakeJob *)arg;
+    const HalationField *h = &job->halation;
+    const int lw = h->lowW, lh = h->lowH, r = h->radius;
+    float *col = (float *)malloc((size_t)lh * sizeof(float));
+    if (!col) { job->halationFailed = 1; return NULL; }
+    for (;;) {
+        int x = __sync_fetch_and_add(&job->nextRow, 1);
+        if (x >= lw) break;
+        for (int y = 0; y < lh; y++) col[y] = job->halationMap[(size_t)y * (size_t)lw + (size_t)x];
+        for (int y = 0; y < lh; y++) {
+            float sum = 0.f;
+            for (int k = -r; k <= r; k++) {
+                int sy = y + k;
+                if (sy < 0) sy = 0;
+                if (sy >= lh) sy = lh - 1;
+                sum += col[sy] * h->kernel[k + r];
+            }
+            job->halationMap[(size_t)y * (size_t)lw + (size_t)x] = sum;
+        }
+    }
+    free(col);
+    return NULL;
+}
+
+static void halation_run_workers(BakeJob *job, void *(*worker)(void *), int rows) {
+    job->nextRow = 0;
+    int nt = bake_threads(rows);
+    pthread_t th[BAKE_MAX_THREADS];
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256u * 1024u);
+    int launched = 0;
+    for (int i = 1; i < nt; i++) {
+        if (pthread_create(&th[launched], &attr, worker, job) != 0) break;
+        launched++;
+    }
+    pthread_attr_destroy(&attr);
+    worker(job);
+    for (int i = 0; i < launched; i++) pthread_join(th[i], NULL);
+}
+
+static int halation_build_map(BakeJob *job) {
+    job->halationFailed = 0;
+    halation_run_workers(job, halation_extract_worker, job->halation.lowH);
+    if (job->halationFailed) return -1;
+    halation_run_workers(job, halation_hblur_worker, job->halation.lowH);
+    if (job->halationFailed) return -1;
+    halation_run_workers(job, halation_vblur_worker, job->halation.lowW);
+    return job->halationFailed ? -1 : 0;
+}
+
+static inline float halation_sample(const BakeJob *job, int x, int y) {
+    const HalationField *h = &job->halation;
+    if (h->strength <= 0 || !job->halationMap) return 0.f;
+    float fx = ((float)x + 0.5f) * (1.0f / (float)HALATION_DOWNSCALE) - 0.5f;
+    float fy = ((float)y + 0.5f) * (1.0f / (float)HALATION_DOWNSCALE) - 0.5f;
+    if (fx < 0.f) fx = 0.f;
+    if (fy < 0.f) fy = 0.f;
+    float maxX = (float)(h->lowW - 1), maxY = (float)(h->lowH - 1);
+    if (fx > maxX) fx = maxX;
+    if (fy > maxY) fy = maxY;
+    int x0 = (int)fx, y0 = (int)fy;
+    int x1 = x0 + 1 < h->lowW ? x0 + 1 : x0;
+    int y1 = y0 + 1 < h->lowH ? y0 + 1 : y0;
+    float ax = fx - (float)x0, ay = fy - (float)y0;
+    const float *m = job->halationMap;
+    const int lw = h->lowW;
+    float v00 = m[(size_t)y0 * (size_t)lw + (size_t)x0];
+    float v10 = m[(size_t)y0 * (size_t)lw + (size_t)x1];
+    float v01 = m[(size_t)y1 * (size_t)lw + (size_t)x0];
+    float v11 = m[(size_t)y1 * (size_t)lw + (size_t)x1];
+    float top = v00 + (v10 - v00) * ax;
+    float bottom = v01 + (v11 - v01) * ax;
+    return (top + (bottom - top) * ay) * h->gain;
+}
+
 static inline void grade_pixel(const BakeJob *job, int x, int y, int yin, int u, int v,
                                uint8_t *oy, uint8_t *ou, uint8_t *ov) {
     float r, g, b;
@@ -299,6 +542,13 @@ static inline void grade_pixel(const BakeJob *job, int x, int y, int yin, int u,
         gr = r + (lr - r) * t;
         gg = g + (lg - g) * t;
         gb = b + (lb - b) * t;
+    }
+    if (job->halationStrength > 0) {
+        /* v1.4.0: additive warm orange-red halation strictly after colour/LUT, before grain_delta. */
+        float glow = halation_sample(job, x, y);
+        gr = clamp01(gr + glow * HALATION_WARM_R);
+        gg = clamp01(gg + glow * HALATION_WARM_G);
+        gb = clamp01(gb + glow * HALATION_WARM_B);
     }
     /* Grade outputs are normalized [0,1]; RGB->YUV coefficients below are in 8-bit units. */
     float r8 = gr * 255.f, g8 = gg * 255.f, b8 = gb * 255.f;
@@ -412,6 +662,13 @@ static long bake_run(BakeJob *job) {
     if (job->grainStrength > 0) {
         if (grain_prepare(job) != 0) return -1;
     }
+    job->halationMap = NULL;
+    if (job->halationStrength > 0) {
+        if (halation_prepare(job) != 0 || halation_build_map(job) != 0) {
+            halation_release(job);
+            return -1;
+        }
+    }
     uint64_t t0 = bake_now_ns();
     job->nextRow = 0;
     int rows = job->mode == 2 ? job->h : (job->h >> 1);
@@ -429,21 +686,37 @@ static long bake_run(BakeJob *job) {
     if (job->mode == 2) grain_y_worker(job); else bake_worker(job); /* calling worker participates too */
     for (int i = 0; i < launched; i++) pthread_join(th[i], NULL);
     uint64_t dt = bake_now_ns() - t0;
-    const char *modeName = job->mode == 2 ? "grain_y" : (job->mode == 0 ? (job->grainStrength > 0 ? "matrix+grain" : "matrix") : (job->grainStrength > 0 ? "cube+grain" : "cube"));
+    halation_release(job);
+    char modeName[64];
+    if (job->mode == 2) {
+        snprintf(modeName, sizeof(modeName), "grain_y");
+    } else {
+        const char *base = job->mode == 0 ? "matrix" : "cube";
+        if (job->halationStrength > 0 && job->grainStrength > 0) snprintf(modeName, sizeof(modeName), "%s+halation+grain", base);
+        else if (job->halationStrength > 0) snprintf(modeName, sizeof(modeName), "%s+halation", base);
+        else if (job->grainStrength > 0) snprintf(modeName, sizeof(modeName), "%s+grain", base);
+        else snprintf(modeName, sizeof(modeName), "%s", base);
+    }
     __android_log_print(ANDROID_LOG_INFO, BAKE_TAG,
-                        "native mode=%s width=%d height=%d threads=%d elapsedNs=%llu grainStrength=%d grainSize=%d grainSeed=%u grainMean=%.7f uvUntouched=%s grainStateless=1 grainAllocBytes=0",
+                        "native mode=%s width=%d height=%d threads=%d elapsedNs=%llu grainStrength=%d grainSize=%d grainSeed=%u grainMean=%.7f uvUntouched=%s grainStateless=1 grainAllocBytes=0 halationStrength=%d halationApplied=%s halationLowW=%d halationLowH=%d halationSigma=%.3f halationGain=%.3f halationBufferBytes=%llu halationScratchPeakBytes=%llu halationPeakBytes=%llu halationFreed=true",
                         modeName, job->w, job->h, launched + 1, (unsigned long long)dt,
                         job->grainStrength, job->grainSize, (unsigned)job->grainSeed,
                         0.0,
-                        job->mode == 2 ? "true" : "false");
+                        job->mode == 2 ? "true" : "false",
+                        job->halation.strength, job->halation.strength > 0 ? "true" : "false",
+                        job->halation.lowW, job->halation.lowH, job->halation.sigma, job->halation.gain,
+                        (unsigned long long)job->halation.bufferBytes,
+                        (unsigned long long)job->halation.scratchPeakBytes,
+                        (unsigned long long)job->halation.peakBytes);
     return (long)dt;
 }
 
 /* ---------------- JNI entry points ---------------- */
 
 static jlong bake_matrix_impl(JNIEnv *env, jbyteArray jnv, jint width, jint height, jfloatArray jmatrix,
-                              jint grainStrength, jint grainSize, jlong grainSeed) {
+                              jint halationStrength, jint grainStrength, jint grainSize, jlong grainSeed) {
     if (!jnv || !jmatrix || width <= 0 || height <= 0 || (width & 1) || (height & 1)) return -1;
+    if (halationStrength < 0 || halationStrength > 2) return -1;
     if (grainStrength < 0 || grainStrength > 2 || grainSize < 0 || grainSize > 1) return -1;
     if ((*env)->GetArrayLength(env, jmatrix) < 20) return -1;
     jsize nvLen = (*env)->GetArrayLength(env, jnv);
@@ -454,6 +727,7 @@ static jlong bake_matrix_impl(JNIEnv *env, jbyteArray jnv, jint width, jint heig
     (*env)->GetFloatArrayRegion(env, jmatrix, 0, 20, job.matrix);
     for (int i = 0; i < 20; i++) if (!isfinite(job.matrix[i])) return -1;
     job.w = width; job.h = height; job.mode = 0;
+    job.halationStrength = halationStrength;
     job.grainStrength = grainStrength; job.grainSize = grainSize; job.grainSeed = (uint32_t)grainSeed;
     job.nv = (uint8_t *)(*env)->GetByteArrayElements(env, jnv, NULL);
     if (!job.nv) return -1;
@@ -464,9 +738,10 @@ static jlong bake_matrix_impl(JNIEnv *env, jbyteArray jnv, jint width, jint heig
 
 static jlong bake_cube_impl(JNIEnv *env, jbyteArray jnv, jint width, jint height, jfloatArray jvalues,
                             jint size, jfloatArray jdmin, jfloatArray jdmax, jfloat intensity,
-                            jint grainStrength, jint grainSize, jlong grainSeed) {
+                            jint halationStrength, jint grainStrength, jint grainSize, jlong grainSeed) {
     if (!jnv || !jvalues || !jdmin || !jdmax || width <= 0 || height <= 0 || (width & 1) || (height & 1)) return -1;
     if (size < 2 || size > BAKE_MAX_SIZE || !isfinite(intensity) || intensity < 0.f || intensity > 1.f) return -1;
+    if (halationStrength < 0 || halationStrength > 2) return -1;
     if (grainStrength < 0 || grainStrength > 2 || grainSize < 0 || grainSize > 1) return -1;
     if ((*env)->GetArrayLength(env, jvalues) != size * size * size * 3) return -1;
     if ((*env)->GetArrayLength(env, jdmin) < 3 || (*env)->GetArrayLength(env, jdmax) < 3) return -1;
@@ -484,6 +759,7 @@ static jlong bake_cube_impl(JNIEnv *env, jbyteArray jnv, jint width, jint height
         job.invSpan[i] = 1.f / (mx[i] - mn[i]);
     }
     job.w = width; job.h = height; job.mode = 1; job.lutSize = size; job.intensity = intensity;
+    job.halationStrength = halationStrength;
     job.grainStrength = grainStrength; job.grainSize = grainSize; job.grainSeed = (uint32_t)grainSeed;
     job.lut = (const float *)(*env)->GetFloatArrayElements(env, jvalues, NULL);
     if (!job.lut) return -1;
@@ -498,14 +774,14 @@ static jlong bake_cube_impl(JNIEnv *env, jbyteArray jnv, jint width, jint height
 JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeMatrix(
         JNIEnv *env, jclass cls, jbyteArray jnv, jint width, jint height, jfloatArray jmatrix) {
     (void)cls;
-    return bake_matrix_impl(env, jnv, width, height, jmatrix, 0, 0, 0L);
+    return bake_matrix_impl(env, jnv, width, height, jmatrix, 0, 0, 0, 0L);
 }
 
 JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeCube(
         JNIEnv *env, jclass cls, jbyteArray jnv, jint width, jint height, jfloatArray jvalues,
         jint size, jfloatArray jdmin, jfloatArray jdmax, jfloat intensity) {
     (void)cls;
-    return bake_cube_impl(env, jnv, width, height, jvalues, size, jdmin, jdmax, intensity, 0, 0, 0L);
+    return bake_cube_impl(env, jnv, width, height, jvalues, size, jdmin, jdmax, intensity, 0, 0, 0, 0L);
 }
 
 /* v1.3.0 fused matrix + grain (mode 0), fused cube + grain (mode 1), and Y-only grain (mode 2). */
@@ -514,7 +790,7 @@ JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeMatrixGrain(
         jint grainStrength, jint grainSize, jlong grainSeed) {
     (void)cls;
     if (grainStrength < 1 || grainStrength > 2) return -1;
-    return bake_matrix_impl(env, jnv, width, height, jmatrix, grainStrength, grainSize, grainSeed);
+    return bake_matrix_impl(env, jnv, width, height, jmatrix, 0, grainStrength, grainSize, grainSeed);
 }
 
 JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeCubeGrain(
@@ -523,7 +799,26 @@ JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeCubeGrain(
         jint grainStrength, jint grainSize, jlong grainSeed) {
     (void)cls;
     if (grainStrength < 1 || grainStrength > 2) return -1;
-    return bake_cube_impl(env, jnv, width, height, jvalues, size, jdmin, jdmax, intensity, grainStrength, grainSize, grainSeed);
+    return bake_cube_impl(env, jnv, width, height, jvalues, size, jdmin, jdmax, intensity, 0, grainStrength, grainSize, grainSeed);
+}
+
+/* v1.4.0: colour matrix/.cube + red halation + optional grain in one native call. */
+JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeMatrixHalation(
+        JNIEnv *env, jclass cls, jbyteArray jnv, jint width, jint height, jfloatArray jmatrix,
+        jint halationStrength, jint grainStrength, jint grainSize, jlong grainSeed) {
+    (void)cls;
+    if (halationStrength < 1 || halationStrength > 2) return -1;
+    return bake_matrix_impl(env, jnv, width, height, jmatrix, halationStrength, grainStrength, grainSize, grainSeed);
+}
+
+JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeCubeHalation(
+        JNIEnv *env, jclass cls, jbyteArray jnv, jint width, jint height, jfloatArray jvalues,
+        jint size, jfloatArray jdmin, jfloatArray jdmax, jfloat intensity,
+        jint halationStrength, jint grainStrength, jint grainSize, jlong grainSeed) {
+    (void)cls;
+    if (halationStrength < 1 || halationStrength > 2) return -1;
+    return bake_cube_impl(env, jnv, width, height, jvalues, size, jdmin, jdmax, intensity,
+                          halationStrength, grainStrength, grainSize, grainSeed);
 }
 
 JNIEXPORT jlong JNICALL Java_app_camprobe_ThymeLookBaker_nativeBakeGrainY(

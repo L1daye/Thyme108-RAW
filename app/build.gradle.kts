@@ -152,7 +152,7 @@ val buildThymeSof3 = tasks.register<Exec>("buildThymeSof3") {
             File(thymeJniSourceDir.asFile, "sof3_jni.c").absolutePath,
             File(thymeJniSourceDir.asFile, "linear_raw_jni.c").absolutePath,
             File(thymeJniSourceDir.asFile, "look_bake_jni.c").absolutePath,
-            "-llog",
+            "-llog", "-lm",
         )
     }
 }

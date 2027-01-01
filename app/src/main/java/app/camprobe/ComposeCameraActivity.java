@@ -1581,6 +1581,7 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("grain".equals(suite)) method = "runGrainSuite";
         else if ("luts14".equals(suite)) method = "runLutV14Suite";
         else if ("luts14verify".equals(suite)) method = "runLutV14Verify";
+        else if ("halation".equals(suite)) method = "runHalationSuite";
         else return;
         Class<?> harness = Class.forName("app.camprobe.V110DebugHarness");
         java.lang.reflect.Method entry = harness.getDeclaredMethod(method, ComposeCameraActivity.class);
@@ -2233,6 +2234,8 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
         else if ("grainStrength".equals(key)) configureGrainStrength(value, "setting");
         else if ("grainSize".equals(key)) configureGrainSize(value, "setting");
         else if ("grainBakeJpeg".equals(key)) configureGrainBakeJpeg("1".equals(value) || "true".equalsIgnoreCase(value), "setting");
+        else if ("halationStrength".equals(key)) configureHalationStrength(value, "setting");
+        else if ("halationBakeJpeg".equals(key)) configureHalationBakeJpeg("1".equals(value) || "true".equalsIgnoreCase(value), "setting");
         else if ("activeLutId".equals(key) || "selectLut".equals(key)) { if (value != null && !value.isEmpty()) selectLut(value); }
         else if ("filterStripActive".equals(key)) setFilterStripActive("1".equals(value) || "true".equalsIgnoreCase(value));
         else if ("dngLookMetadataEnabled".equals(key)) configureDngLookMetadata("1".equals(value), "setting");
@@ -2549,6 +2552,10 @@ public class ComposeCameraActivity extends LegacyActivity implements LifecycleOw
             o.put("grainBakeJpeg", getBool("grainBakeJpeg"));
             o.put("grainRenderMode", String.valueOf(getVal("grainRenderMode")));
             o.put("grainError", String.valueOf(getVal("grainLastError")));
+            o.put("halationStrength", ThymeSettings.normalizeHalationStrength(String.valueOf(getVal("halationStrength"))));
+            o.put("halationBakeJpeg", getBool("halationBakeJpeg"));
+            o.put("halationRenderMode", String.valueOf(getVal("halationRenderMode")));
+            o.put("halationError", String.valueOf(getVal("halationLastError")));
             o.put("quickReviewOpen", quickReviewVisible);
             o.put("thumbRefreshSeq", thumbRefreshSeq);
             o.put("captureRecordCount", captureRecordCount());

@@ -201,9 +201,14 @@ private fun LookCard(state: CameraState, onOpenLook: () -> Unit) {
         "strong" -> " · 颗粒 强"
         else -> ""
     }
+    val halation = when (state.halationStrength) {
+        "subtle" -> " · 光晕 轻"
+        "strong" -> " · 光晕 强"
+        else -> ""
+    }
     ProCard("滤镜预设", name) {
         ProHint("内置胶片预设、有机胶片颗粒、3D LUT 库、强度与直出 JPEG 烘焙已集中到独立的「滤镜预设」页；此卡仅显示当前生效状态。")
-        ProReadout("当前：$name · 强度 $intensity% · JPEG 烘焙 $bake · LUT $lutCount 个$grain", serifNum = true)
+        ProReadout("当前：$name · 强度 $intensity% · JPEG 烘焙 $bake · LUT $lutCount 个$halation$grain", serifNum = true)
         ProButton("前往滤镜预设…", primary = true, modifier = Modifier.fillMaxWidth()) { onOpenLook() }
     }
 }
@@ -356,7 +361,7 @@ private fun PresetCard(activity: ComposeCameraActivity, state: CameraState) {
             PresetSlotRow("C2", state.presetC2Name, state.presetC2Saved, activity)
             PresetSlotRow("C3", state.presetC3Name, state.presetC3Saved, activity)
         }
-        ProHint("快照：ISO、快门、EV、对焦、WB K/色调、定时、AEB、LSC、SOF3、峰值、斑马、水平仪、直方图、触感、假色/波形/画幅、minShutter、ETTR、握稳提醒、灰卡、previewLook、dngLookMetadataEnabled、autoQuickReview、focusBracketShots/Step/Direction，以及 rawComputeMode、rawStackFrames、rawMonoFilter、grainStrength、grainSize、grainBakeJpeg。旧 schemaVersion=1 的 23/26/31/34/37/44 字段文件仍可导入；新字段缺失回退 off / 3 / neutral / fine / false；当前导出 47 字段。武装/运行态、自定义 .cube 数据、隐私 EXIF/GPS、动态抖动告警和临时锁定不写入。")
+        ProHint("快照：ISO、快门、EV、对焦、WB K/色调、定时、AEB、LSC、SOF3、峰值、斑马、水平仪、直方图、触感、假色/波形/画幅、minShutter、ETTR、握稳提醒、灰卡、previewLook、dngLookMetadataEnabled、autoQuickReview、focusBracketShots/Step/Direction，以及 rawComputeMode、rawStackFrames、rawMonoFilter、grainStrength、grainSize、grainBakeJpeg、halationStrength、halationBakeJpeg。旧 schemaVersion=1 的 23/26/31/34/37/44/47 字段文件仍可导入；新字段缺失回退 off / 3 / neutral / fine / false；当前导出 49 字段。武装/运行态、自定义 .cube 数据、隐私 EXIF/GPS、动态抖动告警和临时锁定不写入。")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ProButton("导出预设到文件…", primary = true, modifier = Modifier.weight(1f)) { activity.exportPresetsSaf() }
             ProButton("从文件导入预设…", modifier = Modifier.weight(1f)) { activity.importPresetsSaf() }

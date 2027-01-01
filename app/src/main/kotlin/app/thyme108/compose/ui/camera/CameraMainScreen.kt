@@ -263,6 +263,7 @@ fun CameraMainScreen(activity: ComposeCameraActivity, palette: ThymePalette, onP
                 LevelOverlay(
                     state, unit, onHaptic = { activity.hapticDial(0) }, activity = activity,
                     suppressOpticalReadout = filterStripExpanded && normalizedRotation(state.rotation) == 0,
+                    liftForExpandedStrip = filterStripExpanded,
                 )
                 HistogramCard(
                     state, hist, unit, state.rotation,

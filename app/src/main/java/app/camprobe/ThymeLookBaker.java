@@ -24,4 +24,13 @@ final class ThymeLookBaker {
     /** v1.3.0 pure Y-plane luminance grain (mode 2): U/V bytes are never read or written. */
     static native long nativeBakeGrainY(byte[] nv21, int width, int height,
                                         int grainStrength, int grainSize, long grainSeed);
+
+    /** v1.4.0 colour matrix -> red halation -> optional grain; halationStrength 1 subtle, 2 strong. */
+    static native long nativeBakeMatrixHalation(byte[] nv21, int width, int height, float[] matrix,
+                                                int halationStrength, int grainStrength, int grainSize, long grainSeed);
+
+    /** v1.4.0 .cube -> red halation -> optional grain; halationStrength 1 subtle, 2 strong. */
+    static native long nativeBakeCubeHalation(byte[] nv21, int width, int height, float[] values, int size,
+                                              float[] domainMin, float[] domainMax, float intensity,
+                                              int halationStrength, int grainStrength, int grainSize, long grainSeed);
 }

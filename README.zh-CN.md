@@ -15,11 +15,12 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="README.ja.md">日本語</a></p>
 
-**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.4.0-beta / versionCode 23 Pre-release，Batch 1** 在 v1.3 Simplex 颗粒、v1.2 mono108 Linear DNG 与 v1.1 滤镜/LUT/JPEG 烘焙之上，新增全部 **20** 支 spektrafilm 运行时胶片的只读 `THYMELUT` v1 紧凑二进制库、分类筛选与持久化内置收藏。Fotufilm 分支因已记录的 Windows 工具链门禁停止，**随包 FOTU LUT 为 0**，未混入示例或第三方 APK 资源。它专注单一设备，并非通用相机应用。
+**Thyme108 RAW 是一款面向 Xiaomi Mi 10S（`thyme`，S5KHMX）的开源原生 Android 相机。** 它不把厂商处理后的 JPEG 当作唯一事实来源，而是将全分辨率 Bayer 传感器采样保留为真正的 DNG RAW，并在此基础上提供无损压缩、校准后的元数据与可选端侧计算输出。当前 **v1.4.0-beta / versionCode 23 Pre-release，Batch 1（已由 Batch 2 扩展并正式签名）** 在 v1.3 Simplex 颗粒、v1.2 mono108 Linear DNG 与 v1.1 滤镜/LUT/JPEG 烘焙之上，新增全部 **20** 支 spektrafilm 运行时胶片的只读 `THYMELUT` v1 紧凑二进制库、分类筛选与持久化内置收藏。Fotufilm 分支因已记录的 Windows 工具链门禁停止，**随包 FOTU LUT 为 0**，未混入示例或第三方 APK 资源。它专注单一设备，并非通用相机应用。
 
 ## 目录
 
 - [为什么存在 Thyme108 RAW](#为什么存在-thyme108-raw)
+- [红色光晕、布局修复与正式签名 v1.4.0-beta（Batch 2）](#红色光晕布局修复与正式签名-v140-beta-batch-2)
 - [开放光谱 LUT 库与 THYMELUT（v1.4.0-beta Batch 1）](#开放光谱-lut-库与-thymelutv140-beta-batch-1)
 - [RAW 与成像管线](#raw-与成像管线)
 - [滤镜预设与 LUT 库（v1.1.0-beta）](#滤镜预设与-lut-库v110beta)
@@ -36,6 +37,19 @@
 - [参与贡献](#参与贡献)
 - [许可证与署名](#许可证与署名)
 
+## 红色光晕、布局修复与正式签名 v1.4.0-beta（Batch 2）
+
+**Batch 2 完成 v1.4.0-beta / versionCode 23 交付。** 修复 Batch 1 独立验收的两项阻塞缺陷，新增独立的 CineStill 800T 风格红色光晕，并用既有维护者 keystore 正式签名。20 支 spektrafilm `THYMELUT`、8 款 ColorMatrix、Simplex 颗粒、分类收藏、mono108 与滤镜条单 `Image` 缓存全部保留。
+
+- **设置与兼容。** `halation_strength` 为 `off`（默认）/ `subtle` / `strong`；`halation_bake_jpeg` 默认 `false`，与 `look_bake_jpeg`、`grain_bake_jpeg` 完全独立。两者持久化到 `thyme108_prefs`，进入 poll 快照与 `CameraState`，并作为 schemaVersion=1 预设的可选字段：旧预设缺失时安全回退 `off/false`，新导出为 **49** 字段。LOOK 页新增「红色光晕 · Halation」强度分段、独立 JPEG 写入开关、API 提示及预留的逐 LUT `hasHalationHint`（当前 20 支 SPK 全为 false，不伪造任何 Fotufilm 项）。
+- **实时 GPU 预览。** API 33+ 固定顺序 `色彩/LUT → 光晕 → 颗粒`。实际稳定生效的是单 pass 双环 `HALATION_AGSL` 退化路径：BT.601 亮度 Y>0.72 柔膝提取高光，中心样本加两组旋转 8-tap 环（权重 0.18 / 0.52 / 0.30），以暖橙红 `(1.00, 0.22, 0.03)` 加性叠加，再由未改动的 `GRAIN_AGSL` 处理。原因是 `RenderEffect` 为单输入函数树，若没有第二个多输入混合节点，无法把模糊后的高光分支加回原始画面，因此未交付硬件可分离高斯分支。API 29–32 显示明确的“不支持实时光晕预览”提示，JPEG-only 烘焙仍可用；mono108 在预览和中性配对 JPEG 中均抑制彩色光晕。
+- **原生 C JPEG-only 光晕。** `look_bake_jni.c` 在颜色矩阵/LUT 后建立 1/8 分辨率高光超额浮点图（108MP 为 **1504×1128 / 6,786,048 bytes**），做双 pass 可分离高斯（subtle σ 4.0 / 增益 0.22；strong σ 6.0 / 增益 0.42），双线性上采样后以同一暖色在 `grain_delta` 之前加性叠加。每 worker 行/列临时缓冲峰值 **48,128 bytes**，原生峰值总计 **6,834,176 bytes**，返回前释放并记录 `halationFreed=true`。三层旋转 2D Simplex 核心未动，仍记录 `grainStateless=1 grainAllocBytes=0`。
+- **最终 clean Debug 验收。** APK **71,173,227 bytes**，SHA-256 `1c44f61153fbbbe2a02fc9031e2fe813ec84aa2864071f81fe16de840a2ed7c9`。`v110test:halation` **12/12**，既有 `v110test:grain` **17/17**，`luts14` **7/7**。实时预览 FPS：off **29.28–30.12**，subtle **29.64–30.11**，strong **29.71–30.09**。三组真实 108MP `dng_jpeg`（原色、无 LUT、无颗粒）测得：off 仅 JPEG 编码 **1,418.790 ms**、Java 堆增量 **4.512 MB**；subtle 原生 **2,491.145 ms**、端到端烘焙 **4,130.063 ms**、堆 **10.039 MB**；strong 原生 **2,408.207 ms**、端到端 **3,996.245 ms**、堆 **8.902 MB**。另测一组自定义 TLUT + strong 光晕 + strong/coarse 颗粒融合捕获成功：原生 **12,806.181 ms**、端到端 **14,372.151 ms**、堆 **29.910 MB**；该最重融合路径明显更慢，仅如实记录，不外推。`heapDeltaMB` 是 Java 托管堆变动，不是原生光晕缓冲分配量。
+- **RAW/DNG 纯净。** 三张最终 DNG 的 RAW16 均完整写入 **108,576,768** 个样本并精确结束于文件尾，`badRows=0`、`allZeroRows=0`、最大值 1023，高 ISO 孤立零值分别 20 / 10 / 18。RAW16 与 IFD0 预览从不进入 JPEG 烘焙路径，原生与应用日志均为 `dngUntouched=true` / `ifd0Untouched=true`。提取的 IFD0 预览为 RGB JPEG（存储 1504×1128、Orientation 6）。对未调色 IFD0 应用同参数离线光晕模型后，subtle、strong 成片与预测的 MAE 下降，off 对照反而上升（subtle **4.91941→4.90223**；strong **4.96656→4.43874**；off 对匹配 subtle 预测 **4.42909→4.60374**）。白色 LED ROI 的红减绿增量在真实配对 JPEG 中明显，在 IFD0 中幅度小得多；三张是独立自动曝光帧，因此这是方向性隔离证据，不是跨帧字节相等 oracle。
+- **两项阻塞缺陷修复。** 三语 README、Release Notes 与示例中的宿主机绝对路径全部移除（`leakHits=0`）。横屏 90°/270° 且滤镜条展开时，整套光学水平仪上移 **28u**，使下弧与 `10°/0°/10°` 刻度避开 y450u 的分类胶囊行；0°/180° 保持原座位。四向合成 Debug 旋转截图与 100% 光晕裁切拼图已通过 TopMost 对话框完成人工目检并确认合格。
+- **正式本地签名。** `Thyme108-RAW-v1.4.0-beta.apk` **5,938,577 bytes**，SHA-256 `7d2769fdcc219d0fa7150ae7fb744c64164c1681d180e06d5f86316504736207`。`apksigner` 验证 **APK Signature Scheme v3**、RSA **4096**、证书 SHA-256 `021f5f7ec2d801cbb0b46fb175cbcf09b34fed6cd50a7e2dc3cfa537ad0cd9a7`（与 v1.3.0-beta 相同）；v1/v2/v3.1/v4 报告为 false。`aapt2` 确认为 `app.thyme108.compose`、versionCode 23、versionName 1.4.0-beta、minSdk 29 / targetSdk 33 / compileSdk 37、非 debuggable。`zipalign -c -P 16 -v 4` 通过。单 DEX **3,236,880 bytes / 16,650 strings**，debug 命中 **0**，production 标记 **71/71**，`nativeDebugProp` 恰 **1**。24 个 LUT 资产与三份许可均与源一致；重建 `libthyme_sof3.so` **95,672 bytes**，SHA-256 `c4e84bac…3436c45d`。签名包比上一版已签名 v1.3 小 259,446 bytes。Mi 10S 上卸载 Debug 后安装该签名包，恢复原用户偏好并完成冷启动、实时预览、滤镜条展开、光晕设置切换、收藏持久化及 C1 预设保存/应用/重启保留冒烟；无项目崩溃或新增 tombstone。
+- **已知限制。** Fotufilm 仍为 **转换 0/54、随包 0**，沿用已记录的工具链门禁；`hasHalationHint=true` 为 0，不把 CineStill 800T/400D 说成已内置 LUT。光晕是通用风格效果，不宣称烘焙了 Fotufilm profile。Magisk 侧诊断日志收集仍是待办，不声称已覆盖。API 29–32 实时光晕未在旧设备实跑（只实现 UI 降级文案）；已实测实时路径为 Mi 10S Android 13 API 33。四向截图是合成 Debug framebuffer 状态，不是物理旋转轨迹。未 push、未打 tag、未创建 GitHub Release。
+
 ## 开放光谱 LUT 库与 THYMELUT（v1.4.0-beta Batch 1）
 
 **v1.4.0-beta / versionCode 23** 本批只做 Debug 真机验收与 **未签名 Release 审计**，正式签名留待 Batch 2 合入。下方 v1.3 章节保留为该版本的历史记录；其中“八支内置胶片 / `.cube` 资产 / LRU-16”等当前口径已被本节取代。
@@ -45,7 +59,7 @@
 - **精度与离线检查。** 对全部 20 支做了穷举往返验证（超过“随机至少五支”要求）：最坏节点/通道误差 **7.62949e-6**，小于 `1/65535`；ColorChecker 24 最坏 ΔE00 **0.002779**，小于 0.01。仓库外证据保留浮点母版与可复现烘焙脚本，Git 只提交二进制衍生文件、manifest 与许可证。20 张单胶片板加 4 张全库板覆盖 ColorChecker 24、肤色、户外天空/建筑与桌面静帧；所有渲染有限、无全黑/全白帧，亮度相关最低 **0.96898**，这些输入上无真白裁剪。可用的 spektrafilm 运行时集合没有黑白胶片，Fotufilm 门禁又未产出，因此黑白片量化样本不可得；改为验证全部 20 支可用胶片（含高饱和反转片）。
 - **Fotufilm 合规与硬门禁。** 固定署名：**MUAStudio Inc. / Fotufilm**、`https://fotufilm.com`、`https://github.com/DhaliwalX/fotufilm-engine` 的 **`39cdc688ab6864daeb7b58e902384a100b2ef9de`**、**CC BY-SA 4.0**。仅上游 `licenses/FILM-PROFILES.json` 列出的 54 支运行时胶片可参与；`LICENSE-FOTUFILM-PROFILES.txt`（`4fe8b23d…a9daa`）与 `LICENSE-CC-BY-SA-4.0.txt`（`0bdfb020…54ec5`）已逐字节复制到仓库根与 assets。Windows 入口 `tools/build-desktop-engine-windows.ps1 -VogelOnly` 因缺少必须由 macOS/Linux `prepare-windows-engine-assets.sh` 预生成的 `build/windows-assets` 失败；CMake 配置因缺少 `flatc` 失败，同时无 `slangc`/Vulkan 头文件。15 分钟门禁据此停止：**转换 0/54、随包 FOTU 资产 0**；未猜参数、未用合成示例、未解包第三方 APK、未 vendor 上游源码。后续若转换，仅允许将运行时 profile 转为 25³ uint16 `THYMELUT` 并以同一 CC BY-SA 4.0 分发；当前 UI 不宣称已完成转换。
 - **分类、来源角标与收藏。** 右下展开滤镜条与 LOOK 设置均提供 `all / fav / neg / slide / cine / bw / creative / user`。SPK 20 支分布为 **neg 11 / slide 4 / cine 5**，bw/creative 为空且 FOTU 为 0。内置星标只写入 `thyme108_prefs` 的 `favorite_builtin_lut_ids`，绝不修改只读 assets 或用户 manifest。设置页新增分类芯片、实心/空心星标与 `SPK`/`FOTU` 来源角标。滤镜条四向保持同一固定 framebuffer 座位：胶囊文字原地旋转、只组合当前分类可见卡片、单 `Image` + 180 ms 节流路径不变；展开时人像方向的光学水平读数让位，避免与新增分类行相撞，并检查 0/90/180/270° 下与 RawStackMarker、水平仪及握手提醒的几何关系。
-- **真机验收与包审计。** Mi 10S Android 13 上最终 clean Debug APK `0d7d8c71…fbe354`（71,140,459 bytes）通过 `luts14` **7/7**、重启验证 **2/2**：20/20 严格有限解析，第二轮 20 次全命中，第 33 个唯一 id 才首次淘汰，LRU 顺序保留，畸形 TLUT 头拒绝 7/7。预热后 Velvia 解析中位 **0.2302 ms**，同机 ASCII `.cube` **58.61 ms**（254.6×），相对此前 193 ms 记录为 **838.3×**；20 支 TLUT 平均 **0.1386 ms**。设置页星标经杀进程重启与整机重启仍保留。展开滑动期间记录 **27.70–29.92 fps**，无空白卡片；应用进程 CPU 平均 **128.93%** 单核（手势+采样窗口），收起基线 **87.19%**。Ektachrome 100、Ektar 100、Kodachrome 64 三组真实 108MP `dng_jpeg` 均记录 `dngUntouched=true ok=true`，只烘焙全分辨率配对 JPEG，DNG RAW16 负载完整且精确结束于文件尾。最终 **未签名** Release APK **5,909,905 bytes**，SHA-256 `b782a81a1a5e14e3eb54f6b497595b769c552d8e250331e8cc49b2a7b2dce782`；单 DEX **3,224,356 bytes / 16,575 strings**，debug 命中 **0**，production 标记 **56**，`nativeDebugProp` 恰 **1**。24 个 LUT 资产与源逐字节一致（20 TLUT 原始 1,875,320 B / APK 内压缩 1,851,006 B，占 **31.32%**）；DEX 54.56%、原生库 2.12%、`resources.arsc` 2.31%、manifest+许可证 0.32%、其他条目 8.31%、容器开销 62,885 B。JNI 库未改，仍 89,488 B `d49490fd…2db76c`。测试 MediaStore 行与私有文件已删除，官方原偏好逐字节恢复。完整报告与证据：`E:\test\thyme\p1dumps\compose_migration\v140_batch1_full_luts\`。
+- **真机验收与包审计。** Mi 10S Android 13 上最终 clean Debug APK `0d7d8c71…fbe354`（71,140,459 bytes）通过 `luts14` **7/7**、重启验证 **2/2**：20/20 严格有限解析，第二轮 20 次全命中，第 33 个唯一 id 才首次淘汰，LRU 顺序保留，畸形 TLUT 头拒绝 7/7。预热后 Velvia 解析中位 **0.2302 ms**，同机 ASCII `.cube` **58.61 ms**（254.6×），相对此前 193 ms 记录为 **838.3×**；20 支 TLUT 平均 **0.1386 ms**。设置页星标经杀进程重启与整机重启仍保留。展开滑动期间记录 **27.70–29.92 fps**，无空白卡片；应用进程 CPU 平均 **128.93%** 单核（手势+采样窗口），收起基线 **87.19%**。Ektachrome 100、Ektar 100、Kodachrome 64 三组真实 108MP `dng_jpeg` 均记录 `dngUntouched=true ok=true`，只烘焙全分辨率配对 JPEG，DNG RAW16 负载完整且精确结束于文件尾。最终 **未签名** Release APK **5,909,905 bytes**，SHA-256 `b782a81a1a5e14e3eb54f6b497595b769c552d8e250331e8cc49b2a7b2dce782`；单 DEX **3,224,356 bytes / 16,575 strings**，debug 命中 **0**，production 标记 **56**，`nativeDebugProp` 恰 **1**。24 个 LUT 资产与源逐字节一致（20 TLUT 原始 1,875,320 B / APK 内压缩 1,851,006 B，占 **31.32%**）；DEX 54.56%、原生库 2.12%、`resources.arsc` 2.31%、manifest+许可证 0.32%、其他条目 8.31%、容器开销 62,885 B。JNI 库未改，仍 89,488 B `d49490fd…2db76c`。测试 MediaStore 行与私有文件已删除，官方原偏好逐字节恢复。完整报告与证据：本地发布验证包（保留在仓库之外）。
 
 ## 为什么存在 Thyme108 RAW
 
@@ -343,8 +357,8 @@ git clone https://github.com/L1daye/Thyme108-RAW.git
 Set-Location Thyme108-RAW
 
 # Use your own SDK/NDK locations; never commit local.properties.
-$env:ANDROID_HOME = "C:\Android\Sdk"
-$env:ANDROID_NDK_HOME = "C:\Android\Sdk\ndk\28.0.13004108"
+$env:ANDROID_HOME = "<ANDROID_SDK_DIR>"
+$env:ANDROID_NDK_HOME = "<ANDROID_NDK_R28_DIR>"
 
 # Debug: includes the Compose tooling and DEBUG-only diagnostics.
 .\gradlew.bat assembleDebug --stacktrace

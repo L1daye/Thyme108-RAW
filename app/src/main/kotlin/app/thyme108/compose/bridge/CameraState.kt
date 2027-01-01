@@ -224,6 +224,10 @@ class CameraState(val json: JSONObject = JSONObject()) {
     val grainBakeJpeg: Boolean get() = json.optBoolean("grainBakeJpeg", false)
     val grainRenderMode: String get() = json.optString("grainRenderMode", "off")
     val grainError: String get() = json.optString("grainError", "")
+    val halationStrength: String get() = json.optString("halationStrength", "off").let { if (it == "subtle" || it == "strong") it else "off" }
+    val halationBakeJpeg: Boolean get() = json.optBoolean("halationBakeJpeg", false)
+    val halationRenderMode: String get() = json.optString("halationRenderMode", "off")
+    val halationError: String get() = json.optString("halationError", "")
     val quickReviewOpen: Boolean get() = json.optBoolean("quickReviewOpen", false)
     val captureRecordCount: Int get() = json.optInt("captureRecordCount", 0)
     val captureSavedSeq: Long get() = json.optLong("captureSavedSeq", 0L)
@@ -292,6 +296,7 @@ class CameraState(val json: JSONObject = JSONObject()) {
         lookIntensity, lookBakeJpeg, activeLutId, lookLabel, lutCount,
         safCubeSeq, safCubeState, safCubeResult, lookError,
         grainStrength, grainSize, grainBakeJpeg, grainRenderMode, grainError,
+        halationStrength, halationBakeJpeg, halationRenderMode, halationError,
         rawComputeActive, rawComputeLabel, rawComputeMode, rawComputePhase, rawComputeStackFrames,
         rawMonoFilter, rawMonoFilterLabel, rawMonoDisclaimer,
         rawStatsSeq, rotation, shutterIndex, shutterManual, skipJpeg, outputMode, outputModeLabel, dngFeaturesAvailable,

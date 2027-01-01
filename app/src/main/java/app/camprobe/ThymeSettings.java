@@ -58,6 +58,11 @@ final class ThymeSettings {
     static final String GRAIN_FINE = "fine", GRAIN_COARSE = "coarse";
     static final String[] GRAIN_STRENGTHS = {GRAIN_OFF, GRAIN_WEAK, GRAIN_STRONG};
     static final String[] GRAIN_SIZES = {GRAIN_FINE, GRAIN_COARSE};
+    /** v1.4.0 Batch 2: CineStill-800T-style warm red halation; independent of look/grain baking. */
+    static final String PREF_HALATION_STRENGTH = "halation_strength";
+    static final String PREF_HALATION_BAKE_JPEG = "halation_bake_jpeg";
+    static final String HALATION_OFF = "off", HALATION_SUBTLE = "subtle", HALATION_STRONG = "strong";
+    static final String[] HALATION_STRENGTHS = {HALATION_OFF, HALATION_SUBTLE, HALATION_STRONG};
     static final String PREF_AUTO_QUICK_REVIEW = "auto_quick_review";
     /** v0.9.15 batch 4: conservative focus-bracket configuration. Armed/running state is never persisted. */
     static final String PREF_FOCUS_BRACKET_SHOTS = "focus_bracket_shots";
@@ -273,6 +278,31 @@ final class ThymeSettings {
 
     static boolean getGrainBakeJpeg(SharedPreferences p) {
         return p.getBoolean(PREF_GRAIN_BAKE_JPEG, false);
+    }
+
+    static boolean isValidHalationStrength(String value) {
+        for (String v : HALATION_STRENGTHS) if (v.equals(value)) return true;
+        return false;
+    }
+
+    static String normalizeHalationStrength(String value) {
+        return isValidHalationStrength(value) ? value : HALATION_OFF;
+    }
+
+    static String getHalationStrength(SharedPreferences p) {
+        return normalizeHalationStrength(p.getString(PREF_HALATION_STRENGTH, HALATION_OFF));
+    }
+
+    static boolean getHalationBakeJpeg(SharedPreferences p) {
+        return p.getBoolean(PREF_HALATION_BAKE_JPEG, false);
+    }
+
+    /** Native/AGSL halation code: 0 off, 1 subtle, 2 strong. */
+    static int halationStrengthCode(String value) {
+        String v = normalizeHalationStrength(value);
+        if (HALATION_SUBTLE.equals(v)) return 1;
+        if (HALATION_STRONG.equals(v)) return 2;
+        return 0;
     }
 
     /** Native/AGSL strength code: 0 off, 1 weak, 2 strong. */

@@ -21,7 +21,8 @@ final class ThymePresets {
             "lookIntensity", "lookBakeJpeg", "activeLutId",
             "focusBracketShots", "focusBracketStep", "focusBracketDirection",
             "rawComputeMode", "rawStackFrames", "rawMonoFilter", "outputMode",
-            "grainStrength", "grainSize", "grainBakeJpeg"));
+            "grainStrength", "grainSize", "grainBakeJpeg",
+            "halationStrength", "halationBakeJpeg"));
     static final Set<String> PARAMS = new LinkedHashSet<>();
     static { PARAMS.addAll(REQUIRED_PARAMS); PARAMS.addAll(OPTIONAL_PARAMS); }
     private static final Set<String> TOP = new LinkedHashSet<>(Arrays.asList("schemaVersion", "kind", "app", "exportedAt", "slots"));
@@ -223,6 +224,16 @@ final class ThymePresets {
             if (!(p.opt("grainBakeJpeg") instanceof Boolean)) throw new JSONException("grainBakeJpeg 必须为布尔值");
             clean.put("grainBakeJpeg", p.getBoolean("grainBakeJpeg"));
         } else clean.put("grainBakeJpeg", false);
+        if (p.has("halationStrength")) {
+            if (!(p.opt("halationStrength") instanceof String)) throw new JSONException("halationStrength 必须为字符串");
+            String hs = p.getString("halationStrength");
+            if (!ThymeSettings.isValidHalationStrength(hs)) throw new JSONException("halationStrength 只能为 off/subtle/strong");
+            clean.put("halationStrength", hs);
+        } else clean.put("halationStrength", ThymeSettings.HALATION_OFF);
+        if (p.has("halationBakeJpeg")) {
+            if (!(p.opt("halationBakeJpeg") instanceof Boolean)) throw new JSONException("halationBakeJpeg 必须为布尔值");
+            clean.put("halationBakeJpeg", p.getBoolean("halationBakeJpeg"));
+        } else clean.put("halationBakeJpeg", false);
         return clean;
     }
 

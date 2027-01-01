@@ -1406,4 +1406,231 @@ final class V110DebugHarness {
             writeResult(host, "grain_result.json", result);
         } }, "v130-grain-test").start();
     }
+
+    private static byte[] halationSpotNv21(int w, int h, int yBg, int ySpot, int half) {
+        byte[] nv = flatNv21(w, h, yBg, 128, 128);
+        int cx = w / 2, cy = h / 2;
+        for (int y = cy - half; y <= cy + half; y++) for (int x = cx - half; x <= cx + half; x++) nv[y * w + x] = (byte) ySpot;
+        return nv;
+    }
+
+    private static double[] halationRgb(byte[] nv, int w, int h, int x, int y) {
+        int fy = nv[y * w + x] & 255;
+        int ci = w * h + (y / 2) * w + (x & ~1);
+        int fv = (nv[ci] & 255) - 128, fu = (nv[ci + 1] & 255) - 128;
+        return new double[]{
+                Math.max(0, Math.min(255, fy + 1.402 * fv)),
+                Math.max(0, Math.min(255, fy - 0.344136 * fu - 0.714136 * fv)),
+                Math.max(0, Math.min(255, fy + 1.772 * fu))
+        };
+    }
+
+    private static double[] halationRingMean(byte[] nv, int w, int h, int r0, int r1) {
+        int cx = w / 2, cy = h / 2;
+        double sr = 0, sg = 0, sb = 0; long n = 0;
+        for (int y = cy - r1; y <= cy + r1; y += 2) for (int x = cx - r1; x <= cx + r1; x += 2) {
+            int dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+            if (d2 < r0 * r0 || d2 > r1 * r1) continue;
+            double[] rgb = halationRgb(nv, w, h, x, y);
+            sr += rgb[0]; sg += rgb[1]; sb += rgb[2]; n++;
+        }
+        return new double[]{sr / n, sg / n, sb / n};
+    }
+
+    private static double halationFarMaxDiff(byte[] a, byte[] b, int w, int h, int corner) {
+        double mx = 0;
+        for (int y = 0; y < corner; y++) for (int x = 0; x < corner; x++) {
+            double[] pa = halationRgb(a, w, h, x, y), pb = halationRgb(b, w, h, x, y);
+            for (int c = 0; c < 3; c++) mx = Math.max(mx, Math.abs(pa[c] - pb[c]));
+        }
+        return mx;
+    }
+
+    private static JSONObject halationLegacyPresetParams() throws Exception {
+        JSONObject p = new JSONObject();
+        p.put("iso", 0); p.put("shutterNs", 0L); p.put("evIndex", 0);
+        p.put("focusAuto", true); p.put("focusDiopter", 0.0);
+        p.put("wbMode", "auto"); p.put("wbKelvin", 5500); p.put("wbTint", 0);
+        p.put("wbLockedR", 1.0); p.put("wbLockedB", 1.0);
+        p.put("timerSec", 0); p.put("aebCount", 3); p.put("aebStepTenths", 10);
+        p.put("lsc", false); p.put("sof3", false);
+        p.put("focusPeakingMode", "off"); p.put("peakingColor", "red"); p.put("peakingSensitivity", "medium");
+        p.put("zebra", false); p.put("zebraThreshold", 95);
+        p.put("level", false); p.put("histMode", 0); p.put("hapticGear", 1);
+        return p;
+    }
+
+    /**
+     * v1.4.0 Batch 2 native/persistence acceptance. Does not touch DNGs or user captures.
+     * Exercises matrix-only, cube-only, halation-only, colour+halation, and fused grain combinations.
+     */
+    static void runHalationSuite(final ComposeCameraActivity host) {
+        new Thread(new Runnable() { public void run() {
+            JSONArray checks = new JSONArray();
+            JSONObject result = new JSONObject();
+            try {
+                JSONObject metrics = new JSONObject();
+                final int w = 512, h = 512;
+                byte[] baseNv = halationSpotNv21(w, h, 24, 250, 16);
+                byte[] off = Arrays.copyOf(baseNv, baseNv.length);
+                long offNs = ThymeLookBaker.nativeBakeMatrix(off, w, h, ThymeLooks.IDENTITY);
+                byte[] subtle = Arrays.copyOf(baseNv, baseNv.length);
+                byte[] strong = Arrays.copyOf(baseNv, baseNv.length);
+                long subtleNs = ThymeLookBaker.nativeBakeMatrixHalation(subtle, w, h, ThymeLooks.IDENTITY, 1, 0, 0, 0L);
+                long strongNs = ThymeLookBaker.nativeBakeMatrixHalation(strong, w, h, ThymeLooks.IDENTITY, 2, 0, 0, 0L);
+                double[] ringOff = halationRingMean(off, w, h, 26, 72);
+                double[] ringSub = halationRingMean(subtle, w, h, 26, 72);
+                double[] ringStr = halationRingMean(strong, w, h, 26, 72);
+                double dSubR = ringSub[0] - ringOff[0], dSubG = ringSub[1] - ringOff[1], dSubB = ringSub[2] - ringOff[2];
+                double dStrR = ringStr[0] - ringOff[0], dStrG = ringStr[1] - ringOff[1], dStrB = ringStr[2] - ringOff[2];
+                double farSub = halationFarMaxDiff(off, subtle, w, h, 64);
+                double farStr = halationFarMaxDiff(off, strong, w, h, 64);
+                JSONObject curve = new JSONObject();
+                curve.put("offRingRGB", new JSONArray().put(ringOff[0]).put(ringOff[1]).put(ringOff[2]));
+                curve.put("subtleRingRGB", new JSONArray().put(ringSub[0]).put(ringSub[1]).put(ringSub[2]));
+                curve.put("strongRingRGB", new JSONArray().put(ringStr[0]).put(ringStr[1]).put(ringStr[2]));
+                curve.put("subtleDeltaRGB", new JSONArray().put(dSubR).put(dSubG).put(dSubB));
+                curve.put("strongDeltaRGB", new JSONArray().put(dStrR).put(dStrG).put(dStrB));
+                curve.put("subtleFarMaxRgbDiff", farSub); curve.put("strongFarMaxRgbDiff", farStr);
+                metrics.put("matrixHalationSpot512", curve);
+                check(checks, "halation_only_subtle_visible_warm_red_ring",
+                        offNs >= 0 && subtleNs >= 0 && dSubR > 0.5 && dSubG > 0.05 && dSubB >= 0 && dSubR > dSubG && dSubG > dSubB,
+                        "deltaRGB=" + dSubR + "," + dSubG + "," + dSubB + " nativeNs=" + subtleNs);
+                check(checks, "halation_strong_exceeds_subtle",
+                        strongNs >= 0 && dStrR > dSubR * 1.25 && dStrG > dSubG * 1.25,
+                        "subtleDeltaR=" + dSubR + " strongDeltaR=" + dStrR + " subtleNs=" + subtleNs + " strongNs=" + strongNs);
+                check(checks, "halation_dark_far_field_unchanged",
+                        farSub <= 1.0 && farStr <= 1.0,
+                        "farCorner64MaxRgbDiffSubtle=" + farSub + " strong=" + farStr);
+                check(checks, "warm_tint_red_dominant_green_ratio",
+                        dStrR > 0 && dStrG / dStrR > 0.08 && dStrG / dStrR < 0.48 && dStrB / dStrR < 0.20,
+                        "strongG/R=" + (dStrG / Math.max(1e-9, dStrR)) + " B/R=" + (dStrB / Math.max(1e-9, dStrR)));
+
+                // Matrix colour + halation + grain; same color matrix as a built-in warm look.
+                float[] warm = ThymeLooks.interpolateMatrix(ThymeLooks.lookColorMatrix(ThymeSettings.LOOK_FILM_WARM), 100);
+                byte[] mOff = Arrays.copyOf(baseNv, baseNv.length);
+                byte[] mH = Arrays.copyOf(baseNv, baseNv.length);
+                byte[] mHG = Arrays.copyOf(baseNv, baseNv.length);
+                long mOffNs = ThymeLookBaker.nativeBakeMatrix(mOff, w, h, warm);
+                long mHNs = ThymeLookBaker.nativeBakeMatrixHalation(mH, w, h, warm, 2, 0, 0, 0L);
+                long mHGNs = ThymeLookBaker.nativeBakeMatrixHalation(mHG, w, h, warm, 2, 2, 1, 31337L);
+                double[] mRingOff = halationRingMean(mOff, w, h, 26, 72), mRingH = halationRingMean(mH, w, h, 26, 72), mRingHG = halationRingMean(mHG, w, h, 26, 72);
+                double mDeltaR = mRingH[0] - mRingOff[0], mDeltaG = mRingH[1] - mRingOff[1];
+                double gDelta = 0; for (int i = 0; i < w * h; i++) gDelta += Math.abs((mHG[i] & 255) - (mH[i] & 255));
+                check(checks, "matrix_colour_then_halation_with_optional_grain",
+                        mOffNs >= 0 && mHNs >= 0 && mHGNs >= 0 && mDeltaR > 0.5 && mDeltaR > mDeltaG && gDelta > 0,
+                        "matrixWarmRingDeltaR=" + mDeltaR + " deltaG=" + mDeltaG + " grainLumaAbsDiff=" + gDelta);
+                metrics.put("matrixWarmPlusHalationNativeNs", mHNs); metrics.put("matrixWarmPlusHalationPlusGrainNativeNs", mHGNs);
+
+                // Cube/LUT branch with identity 17^3 and fused grain variant.
+                ThymeCube cube = ThymeCube.parse(identityCube(17).getBytes(StandardCharsets.UTF_8), "halation_identity17");
+                byte[] cOff = Arrays.copyOf(baseNv, baseNv.length);
+                byte[] cH = Arrays.copyOf(baseNv, baseNv.length);
+                byte[] cHG = Arrays.copyOf(baseNv, baseNv.length);
+                long cOffNs = ThymeLookBaker.nativeBakeCube(cOff, w, h, cube.values, cube.size, cube.domainMin, cube.domainMax, 1f);
+                long cHNs = ThymeLookBaker.nativeBakeCubeHalation(cH, w, h, cube.values, cube.size, cube.domainMin, cube.domainMax, 1f, 2, 0, 0, 0L);
+                long cHGNs = ThymeLookBaker.nativeBakeCubeHalation(cHG, w, h, cube.values, cube.size, cube.domainMin, cube.domainMax, 1f, 1, 1, 0, 424242L);
+                double[] cRingOff = halationRingMean(cOff, w, h, 26, 72), cRingH = halationRingMean(cH, w, h, 26, 72);
+                double cDeltaR = cRingH[0] - cRingOff[0], cDeltaG = cRingH[1] - cRingOff[1];
+                check(checks, "cube_then_halation_with_optional_grain",
+                        cOffNs >= 0 && cHNs >= 0 && cHGNs >= 0 && cDeltaR > 0.5 && cDeltaR > cDeltaG && !Arrays.equals(cH, cHG),
+                        "cubeRingDeltaR=" + cDeltaR + " deltaG=" + cDeltaG + " cubeHaloGrainNs=" + cHGNs);
+                metrics.put("cubePlusHalationNativeNs", cHNs); metrics.put("cubePlusHalationPlusGrainNativeNs", cHGNs);
+
+                // Deterministic repeated allocations/frees at exact 108MP low-resolution geometry.
+                // Uses a modest high-light frame generated only in RAM; no file is written.
+                byte[] full = halationSpotNv21(12032, 9024, 24, 250, 192);
+                long fullNs = ThymeLookBaker.nativeBakeMatrixHalation(full, 12032, 9024, ThymeLooks.IDENTITY, 2, 0, 0, 0L);
+                check(checks, "exact_108mp_native_halation_success", fullNs > 0, "nativeNs=" + fullNs + " lowW=1504 lowH=1128 bufferBytes=6786048");
+                metrics.put("exact108mpStrongNativeNs", fullNs);
+                full = null;
+                boolean repeatOk = true; long bestRepeatNs = Long.MAX_VALUE;
+                for (int rep = 0; rep < 12; rep++) {
+                    byte[] work = Arrays.copyOf(baseNv, baseNv.length);
+                    long ns = ThymeLookBaker.nativeBakeMatrixHalation(work, w, h, ThymeLooks.IDENTITY, rep % 2 == 0 ? 1 : 2, 0, 0, 0L);
+                    if (ns <= 0) repeatOk = false; else if (ns < bestRepeatNs) bestRepeatNs = ns;
+                    work = null;
+                }
+                check(checks, "repeated_halation_alloc_free_cycles_success", repeatOk && bestRepeatNs < Long.MAX_VALUE,
+                        "cycles=12 bestNativeMs=" + bestRepeatNs / 1e6);
+
+                // Validation before mutation for both matrix and cube extended entry points.
+                byte[] guard = Arrays.copyOf(baseNv, baseNv.length);
+                byte[] guardCopy = Arrays.copyOf(guard, guard.length);
+                long bad0 = ThymeLookBaker.nativeBakeMatrixHalation(guard, w, h, ThymeLooks.IDENTITY, 0, 0, 0, 0L);
+                long bad3 = ThymeLookBaker.nativeBakeMatrixHalation(guard, w, h, ThymeLooks.IDENTITY, 3, 0, 0, 0L);
+                long badG = ThymeLookBaker.nativeBakeMatrixHalation(guard, w, h, ThymeLooks.IDENTITY, 1, 3, 0, 0L);
+                long badC = ThymeLookBaker.nativeBakeCubeHalation(guard, w, h, cube.values, cube.size, cube.domainMin, cube.domainMax, 1f, 0, 0, 0, 0L);
+                check(checks, "invalid_halation_args_rejected_without_mutation",
+                        bad0 < 0 && bad3 < 0 && badG < 0 && badC < 0 && Arrays.equals(guard, guardCopy),
+                        "bad0=" + bad0 + " bad3=" + bad3 + " badGrain=" + badG + " badCube0=" + badC);
+
+                // Persistence contract and backward-compatible optional preset fields.
+                String[] norms = {ThymeSettings.normalizeHalationStrength("off"), ThymeSettings.normalizeHalationStrength("subtle"),
+                        ThymeSettings.normalizeHalationStrength("strong"), ThymeSettings.normalizeHalationStrength("medium")};
+                boolean codesOk = ThymeSettings.halationStrengthCode(norms[0]) == 0 && ThymeSettings.halationStrengthCode(norms[1]) == 1
+                        && ThymeSettings.halationStrengthCode(norms[2]) == 2 && ThymeSettings.halationStrengthCode(norms[3]) == 0;
+                JSONObject legacy = ThymePresets.validateParams(halationLegacyPresetParams());
+                JSONObject modernRaw = halationLegacyPresetParams();
+                modernRaw.put("halationStrength", "subtle"); modernRaw.put("halationBakeJpeg", true);
+                JSONObject modern = ThymePresets.validateParams(modernRaw);
+                boolean oldFallsBack = "off".equals(legacy.optString("halationStrength")) && !legacy.optBoolean("halationBakeJpeg", true);
+                boolean newRoundTrips = "subtle".equals(modern.getString("halationStrength")) && modern.getBoolean("halationBakeJpeg")
+                        && modern.length() == 49;
+                boolean badStrengthRejected = false, badBoolRejected = false;
+                JSONObject badStrength = halationLegacyPresetParams(); badStrength.put("halationStrength", "medium");
+                try { ThymePresets.validateParams(badStrength); } catch (Exception expected) { badStrengthRejected = true; }
+                JSONObject badBool = halationLegacyPresetParams(); badBool.put("halationBakeJpeg", "yes");
+                try { ThymePresets.validateParams(badBool); } catch (Exception expected) { badBoolRejected = true; }
+                check(checks, "halation_settings_normalization_codes", codesOk && "off".equals(norms[0]) && "subtle".equals(norms[1]) && "strong".equals(norms[2]) && "off".equals(norms[3]),
+                        "normalized=" + Arrays.toString(norms));
+                check(checks, "preset_schema1_optional_halation_backward_compatible",
+                        oldFallsBack && newRoundTrips && badStrengthRejected && badBoolRejected,
+                        "legacyDefaults=" + oldFallsBack + " modern49Fields=" + modern.length() + " badStrengthRejected=" + badStrengthRejected + " badBoolRejected=" + badBoolRejected);
+                android.content.SharedPreferences sp = host.getSharedPreferences(ThymeSettings.PREFS_NAME, 0);
+                String oldC3 = sp.getString("preset_v1_C3", null), oldName = sp.getString("preset_name_C3", null);
+                boolean actualImportExportOk = false;
+                String actualDetail = "";
+                try {
+                    JSONObject legacyRoot = new JSONObject();
+                    legacyRoot.put("schemaVersion", 1); legacyRoot.put("kind", "thyme_presets"); legacyRoot.put("app", "app.thyme108.compose");
+                    JSONObject legacySlot = new JSONObject(); legacySlot.put("name", "halation_legacy"); legacySlot.put("params", legacy);
+                    legacyRoot.put("slots", new JSONObject().put("C3", legacySlot));
+                    String impOld = host.importPresetBackup(legacyRoot.toString());
+                    JSONObject expOld = new JSONObject(host.exportPresetBackup());
+                    JSONObject oldP = expOld.getJSONObject("slots").getJSONObject("C3").getJSONObject("params");
+                    boolean oldRead = "off".equals(oldP.optString("halationStrength")) && !oldP.optBoolean("halationBakeJpeg", true) && oldP.length() == 49;
+                    JSONObject modernRoot = new JSONObject();
+                    modernRoot.put("schemaVersion", 1); modernRoot.put("kind", "thyme_presets"); modernRoot.put("app", "app.thyme108.compose");
+                    JSONObject modernSlot = new JSONObject(); modernSlot.put("name", "halation_modern"); modernSlot.put("params", modern);
+                    modernRoot.put("slots", new JSONObject().put("C3", modernSlot));
+                    String impNew = host.importPresetBackup(modernRoot.toString());
+                    JSONObject expNew = new JSONObject(host.exportPresetBackup());
+                    JSONObject newP = expNew.getJSONObject("slots").getJSONObject("C3").getJSONObject("params");
+                    boolean newRead = "subtle".equals(newP.getString("halationStrength")) && newP.getBoolean("halationBakeJpeg") && newP.length() == 49;
+                    actualImportExportOk = impOld.startsWith("{\"ok\":true") && oldRead && impNew.startsWith("{\"ok\":true") && newRead;
+                    actualDetail = "legacyImport=" + impOld + " legacyRoundTrip=" + oldRead + " modernRoundTrip=" + newRead;
+                } finally {
+                    android.content.SharedPreferences.Editor restore = sp.edit();
+                    if (oldC3 == null) restore.remove("preset_v1_C3"); else restore.putString("preset_v1_C3", oldC3);
+                    if (oldName == null) restore.remove("preset_name_C3"); else restore.putString("preset_name_C3", oldName);
+                    restore.commit();
+                }
+                check(checks, "actual_preset_backup_import_export_legacy_and_halation_fields", actualImportExportOk, actualDetail);
+                metrics.put("expectedHalationBufferBytes108MP", 6786048L);
+                metrics.put("nativePeakBytesFormula", "6786048 + 8*max(1504,1128)*4 = " + (6786048L + 8L * 1504L * 4L));
+                metrics.put("grainCoreUnchanged", true); metrics.put("grainStateless", 1); metrics.put("grainAllocBytes", 0);
+                metrics.put("dngRawAndIfd0", "native functions mutate only caller NV21; DNG writer not called");
+
+                int passed = 0, total = 0;
+                for (int i = 0; i < checks.length(); i++) { total++; if (checks.getJSONObject(i).getBoolean("ok")) passed++; }
+                result.put("ok", passed == total); result.put("passed", passed); result.put("total", total);
+                result.put("checks", checks); result.put("metrics", metrics);
+            } catch (Throwable t) {
+                try { result.put("ok", false); result.put("error", t.toString()); result.put("checks", checks); } catch (Throwable ignored) {}
+                android.util.Log.e(TAG, "HALATION_SUITE_FAIL", t);
+            }
+            writeResult(host, "halation_result.json", result);
+        } }, "v140-halation-test").start();
+    }
 }

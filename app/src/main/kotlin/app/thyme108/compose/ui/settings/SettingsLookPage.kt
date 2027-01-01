@@ -510,9 +510,76 @@ private fun grainPreviewStatusText(mode: String, active: Boolean): String = when
     !active -> "关"
     mode == "agsl_grain_only" -> "仅颗粒实时预览"
     mode == "agsl_chain_color_grain" -> "已串联色彩与颗粒预览"
+    mode == "agsl_chain_halation_grain" -> "已串联红色光晕与颗粒预览"
+    mode == "agsl_chain_color_halation_grain" -> "已串联色彩/LUT → 光晕 → 颗粒预览"
     mode.startsWith("unsupported_api_") -> "当前系统不支持实时颗粒预览（仅 JPEG 写入）"
     mode == "fallback_none" -> "实时颗粒预览不可用（仅 JPEG 写入）"
     else -> "等待实时预览"
+}
+
+private fun halationPreviewStatusText(mode: String, active: Boolean): String = when {
+    !active -> "关"
+    mode == "agsl_halation_only" -> "仅红色光晕实时预览"
+    mode == "agsl_chain_color_halation" -> "已串联色彩/LUT 与红色光晕预览"
+    mode == "agsl_chain_halation_grain" -> "已串联红色光晕与颗粒预览"
+    mode == "agsl_chain_color_halation_grain" -> "已串联色彩/LUT → 光晕 → 颗粒预览"
+    mode == "suppressed_mono108" -> "mono108 黑白模式已抑制彩色光晕"
+    mode.startsWith("unsupported_api_") -> "当前系统不支持实时光晕预览（仅 JPEG 写入）"
+    mode == "fallback_none" -> "实时光晕预览不可用（仅 JPEG 写入）"
+    else -> "等待实时预览"
+}
+
+/**
+ * v1.4.0 Batch 2 halation: independent off/subtle/strong control and JPEG-only bake switch.
+ * hasHalationHint remains a per-LUT manifest/JSON hint (all 20 SPK entries are false; future
+ * licensed Fotufilm CineStill 800T/400D entries can opt into a UI hint without changing schema).
+ */
+@Composable
+private fun HalationCard(activity: ComposeCameraActivity, state: CameraState) {
+    val strength = state.halationStrength
+    var bakeLocal by remember { mutableStateOf(state.halationBakeJpeg) }
+    LaunchedEffect(state.halationBakeJpeg) { bakeLocal = state.halationBakeJpeg }
+    val active = strength != "off"
+    val strengthText = when (strength) {
+        "subtle" -> "轻 · Subtle"
+        "strong" -> "强 · Strong"
+        else -> "关"
+    }
+    val previewStatus = halationPreviewStatusText(state.halationRenderMode, active)
+    ProCard("红色光晕 · Halation", if (active) strengthText else "关") {
+        ProHint("CineStill 800T 风格暖橙红扩散：在色彩/LUT 之后提取 BT.601 Y > 0.72 的柔膝高光，经高斯扩散后以 R 1.00 / G 0.22 / B 0.03 加性叠加，再施加颗粒。只改变实时预览与 JPEG，DNG RAW16 与 IFD0 始终保持纯净。")
+        Text(
+            "强度",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontFamily = FontFamily.Serif,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        ThymeSegment(
+            listOf(SegmentOption("off", "关"), SegmentOption("subtle", "轻"), SegmentOption("strong", "强")),
+            strength,
+            height = 40.dp,
+        ) { activity.setting("halationStrength", it) }
+        ProToggleRow(
+            "直出 JPEG 写入红色光晕",
+            "独立于「直出 JPEG 应用滤镜」与「直出 JPEG 写入颗粒」。开启后，即使未开启滤镜烘焙或颗粒，也可单独向 jpeg_only / dng_jpeg 配对 JPEG 写入光晕；有 LUT 时顺序固定为 色彩/LUT → 光晕 → 颗粒。mono108 黑白配对 JPEG 不叠加彩色光晕；DNG RAW16 与 IFD0 预览始终无光晕。",
+            bakeLocal,
+        ) {
+            bakeLocal = it
+            activity.setting("halationBakeJpeg", if (it) "1" else "0")
+        }
+        if (Build.VERSION.SDK_INT < 33) {
+            ProHint("当前 Android ${Build.VERSION.SDK_INT}：不支持实时光晕预览，取景保持无光晕；JPEG-only 原生烘焙在 API 29+ 可用，开启上方开关后仍可写入 JPEG。")
+        } else {
+            ProHint("实时预览采用单 pass 双环 AGSL 近似可分离高斯，固定暖橙红染色并加性叠加；烘焙使用原生 C -O3 的 1/8 分辨率高光超额浮点图、双 pass 可分离高斯与双线性上采样。预览状态：$previewStatus。")
+        }
+        ProHint("hasHalationHint 提示位已预留：当前 20 支 spektrafilm 均为 false；Fotufilm 仍为 0/54，未烘焙的 CineStill 800T/400D 不会伪装为内置 LUT。光晕是独立的通用红色光晕效果，不改变所选 LUT 的色彩矩阵。")
+        ProReadout(
+            "光晕 $strengthText · 直出 JPEG 写入 ${if (bakeLocal) "开" else "关"} · 实时预览 $previewStatus · 仅 JPEG，DNG 无光晕",
+            serifNum = true,
+        )
+    }
 }
 
 @Composable
@@ -662,7 +729,7 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
             SettingsKicker("LOOK PRESETS · ${displayVersionName(state.versionName)}")
             Text("滤镜预设", fontSize = 28.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.6).sp)
             Text(
-                "取景预览、8 款内置胶片矩阵、${builtinLuts.size} 支只读 THYMELUT 光谱胶片、有机胶片颗粒与用户 3D LUT 库集中管理。支持分类筛选与内置收藏；JPEG 可按需直出烘焙，DNG RAW16 像素与内嵌预览始终保持原色无损、无颗粒。",
+                "取景预览、8 款内置胶片矩阵、${builtinLuts.size} 支只读 THYMELUT 光谱胶片、CineStill 800T 风格红色光晕、有机胶片颗粒与用户 3D LUT 库集中管理。支持分类筛选与内置收藏；JPEG 可按需直出烘焙，DNG RAW16 像素与内嵌预览始终保持原色无损、无光晕、无颗粒。",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontFamily = FontFamily.Serif,
                 fontSize = 11.5.sp,
@@ -811,6 +878,10 @@ fun SettingsLookPage(activity: ComposeCameraActivity, state: CameraState) {
                 serifNum = true,
             )
         }
+        Spacer(Modifier.height(12.dp))
+
+        // 1.4 — v1.4.0 red halation, then v1.3.0 organic film grain ---------------------------
+        HalationCard(activity, state)
         Spacer(Modifier.height(12.dp))
 
         // 1.5 — v1.3.0 organic film grain -----------------------------------------------------
